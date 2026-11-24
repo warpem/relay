@@ -459,6 +459,12 @@ public abstract class ReadOnlyJob : IIdentifiable, IAudited, IAnnotated, IViewIt
     /// <inheritdoc cref="Job.EventLabel"/>
     public string EventLabel(EventType type) => _job.EventLabel(type);
 
+    /// <summary>Whether this job type can continue a stopped run in place instead of starting over.</summary>
+    public bool SupportsContinuation => _job.SupportsContinuation;
+
+    /// <summary>Null if the stopped job can be continued now; otherwise the reason it can't.</summary>
+    public string WhyCannotContinue() => _job.WhyCannotContinue();
+    
     /// <summary>
     /// Gets a value indicating whether this job processes data in multiple iterations.
     /// Iterative jobs produce intermediate results during execution.
