@@ -37,7 +37,6 @@
         if (_catalog != Session.CatalogVersion || _version != Session.PlotVersion)
         {
             _catalog = Session.CatalogVersion; _version = Session.PlotVersion;
-            _radius = NiceCeiling(Session.Movies.Where(WarpSession.HasAstigmatism).Select(m => Math.Abs(m.Astigmatism)).DefaultIfEmpty(.1).Max());
             _dataChanged = true;
         }
         if (_selected != (Movie?.Index ?? -1)) { _selected = Movie?.Index ?? -1; _viewChanged = true; }
@@ -65,13 +64,23 @@
         {
             _dataChanged = false;
             // Preserve desktop Warp's axial convention: Δ*cos(2θ), Δ*sin(2θ), positive Y downward.
-            var points = Session.Movies.Where(WarpSession.HasAstigmatism).Select(m => { var (x, y) = WarpSession.AstigmatismVector(m); return new object[] {
-                m.Index, x, y, Session.StatusColor(m), m.AstigmatismAngle, m.Astigmatism }; }).ToArray();
-            await _module.InvokeVoidAsync("setData", _canvasId, points, _radius, _selected, Ellipse);
-            _viewChanged = false;
+            var points = Session.Movies.Where(WarpSession.HasAstigmatism).Select(m => { var (x, y) = WarpSession.AstigmatismVector(m); return new PlotPoint(
+                m.Index, x, y, Session.StatusColor(m), m.AstigmatismAngle, m.Astigmatism); }).ToArray();
+            // Most new plot versions only change which tasks run: every point goes to the browser again only when one changed.
+            if (_sent == null || !points.AsSpan().SequenceEqual(_sent))
+            {
+                // The scale comes from the points sent: computed before the render, it could miss a publish that landed since.
+                _radius = NiceCeiling(points.Select(p => Math.Abs(p.Magnitude)).DefaultIfEmpty(.1).Max());
+                await _module.InvokeVoidAsync("setData", _canvasId, points.Select(p => new object[] { p.Index, p.X, p.Y, p.Color, p.Angle, p.Magnitude }).ToArray(), _radius, _selected, Ellipse);
+                _sent = points;
+                _viewChanged = false;
+            }
         }
-        else if (_viewChanged) { _viewChanged = false; await _module.InvokeVoidAsync("setView", _canvasId, _radius, _selected, Ellipse); }
+        if (_viewChanged) { _viewChanged = false; await _module.InvokeVoidAsync("setView", _canvasId, _radius, _selected, Ellipse); }
     }
+    /// <summary>A movie as the plot draws it; <see cref="_sent"/> holds the points the browser has.</summary>
+    private readonly record struct PlotPoint(int Index, double X, double Y, string Color, double Angle, double Magnitude);
+    private PlotPoint[] _sent;
     // 1-2-5 steps keep the scale label round while every movie stays inside the plot.
     private static double NiceCeiling(double value)
     {

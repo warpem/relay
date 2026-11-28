@@ -21,12 +21,13 @@ else
                     <img src="@Files.GetUrl(Path.Combine(Export.Space.RootDirectory, sample.Thumbnail))" alt="" loading="lazy" />
                     @if (sample.X.Length > 0)
                     {
-                        // Positions are in the average's pixels, in the thumbnail's frame as the micrograph viewer draws them.
+                        // Positions are in the average's pixels, counting rows from its first, which the thumbnail (like the
+                        // micrograph viewer) shows at the bottom.
                         double radius = (double)(m.Settings.Diameter / m.Settings.TargetPixelSize) / 2;
                         <svg viewBox="0 0 @sample.Width @sample.Height" preserveAspectRatio="none" aria-hidden="true">
                             @for (int i = 0; i < sample.X.Length; i++)
                             {
-                                <circle cx="@Invariant(sample.X[i])" cy="@Invariant(sample.Y[i])" r="@Invariant(radius)" />
+                                <circle cx="@Invariant(sample.X[i])" cy="@Invariant(sample.Height - 1 - sample.Y[i])" r="@Invariant(radius)" />
                             }
                         </svg>
                     }

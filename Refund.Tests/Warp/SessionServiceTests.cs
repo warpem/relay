@@ -7,7 +7,7 @@ using Warp;
 
 namespace Refund.Tests.Warp;
 
-public sealed class SessionServiceTests
+public sealed partial class SessionServiceTests
 {
     [Fact]
     public void ConcurrentConsumersShareOneCatalog()
@@ -33,6 +33,17 @@ public sealed class SessionServiceTests
         File.AppendAllText(gain,"changed");
         s.Apply(s.Settings);
         Assert.True(s.Movies[0].Stale.HasFlag(WarpStage.Motion));
+    }
+    [Fact]
+    public void ALinkedGainReferenceIsMeasuredByTheFileItLeadsTo()
+    {
+        if(OperatingSystem.IsWindows())return;
+        using var f=new Fixture();string gain=Path.Combine(f.Root,"gain.mrc"),link=Path.Combine(f.Root,"gain-link.mrc");
+        File.WriteAllText(gain,"x");File.CreateSymbolicLink(link,gain);
+        f.Session.Apply(f.Session.Settings with{CorrectGain=true,GainPath=link});f.AddMovie();
+        // A gain reference made anew behind its link redoes processing.
+        File.AppendAllText(gain,"changed");f.Session.Apply(f.Session.Settings);
+        Assert.True(f.Session.Movies[0].Stale.HasFlag(WarpStage.Motion));
     }
     [Fact]
     public void HistogramAddsOnceExpandsLinearlyAndWarmRestoresWithoutStars()
@@ -73,15 +84,66 @@ public sealed class SessionServiceTests
         Invoke(f.Session,"DiscoverBatch",CancellationToken.None);Assert.Empty(f.Session.Movies);
         var candidates=Field<Dictionary<string,(long Length,long WriteTicks,DateTime Observed)>>(f.Session,"_candidates");
         foreach(string key in candidates.Keys.ToArray()){var c=candidates[key];candidates[key]=(c.Length,c.WriteTicks,DateTime.UtcNow.AddSeconds(-5));}
-        Directory.CreateDirectory(f.Session.Settings.OutputPath);Directory.CreateDirectory(Path.Combine(f.Session.Settings.OutputPath,"input"));
+        f.OutputFolders();
         SetField(f.Session,"_nextDiscovery",DateTime.MinValue);Invoke(f.Session,"DiscoverBatch",CancellationToken.None);
         Invoke(f.Session,"Publish");Assert.Equal(2,f.Session.Movies.Count);Assert.Equal(2,f.Session.Movies.Select(m=>m.ProcessingPath).Distinct().Count());
     }
     [Fact]
+    public void LinkedMoviesAreMeasuredByTheMovieTheyLeadTo()
+    {
+        if(OperatingSystem.IsWindows())return;
+        using var f=new Fixture();var (link,target)=f.LinkMovie(2000);
+        // The minimum size is above the link's own (the length of the path it holds) and below the movie's.
+        f.Session.Apply(f.Session.Settings with{InputPath=Path.GetDirectoryName(link)!,InputPattern="*.mrc",MinimumFileSizeMb=.001m});
+        f.OutputFolders();
+        Discover(f.Session);Discover(f.Session);
+        var movie=Assert.Single(Field<List<WarpMovie>>(f.Session,"_movies"));
+        Assert.Equal(link,movie.InputPath);Assert.Equal(2000,movie.SourceLength);Assert.Equal(new FileInfo(target).LastWriteTimeUtc.Ticks,movie.SourceWriteTicks);
+        // A movie that changes behind its link starts over, once it stays unchanged.
+        movie.Done=WarpStage.Motion;movie.Completed["motion"]=1;File.AppendAllText(target,"more");
+        Discover(f.Session,settled:false);Assert.False(movie.InputReady);Assert.Empty(movie.Completed);Assert.Equal(2004,movie.SourceLength);
+        Discover(f.Session,settled:false);Assert.False(movie.InputReady);
+        Discover(f.Session);Assert.True(movie.InputReady);
+    }
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RelativeLinksReachedThroughALinkedFolderAreMeasuredByTheirMovie(bool decoy)
+    {
+        // ln -sr links (../raw/x) in a folder that InputPath reaches through a link: joined to the link's path as text, the
+        // target is a path that does not exist, or (decoy) another file.
+        if(OperatingSystem.IsWindows())return;
+        using var f=new Fixture();
+        string real=Path.Combine(f.Root,"real"),links=Path.Combine(real,"links");Directory.CreateDirectory(Path.Combine(real,"raw"));Directory.CreateDirectory(links);
+        File.WriteAllBytes(Path.Combine(real,"raw","exposure.mrc"),new byte[2000]);
+        File.CreateSymbolicLink(Path.Combine(links,"exposure.mrc"),"../raw/exposure.mrc");
+        if(decoy){Directory.CreateDirectory(Path.Combine(f.Root,"raw"));File.WriteAllBytes(Path.Combine(f.Root,"raw","exposure.mrc"),new byte[5000]);}
+        // Links leading nowhere, to themselves, or to a folder are not movies.
+        File.CreateSymbolicLink(Path.Combine(links,"broken.mrc"),"../raw/missing.mrc");
+        File.CreateSymbolicLink(Path.Combine(links,"loop.mrc"),"loop.mrc");
+        File.CreateSymbolicLink(Path.Combine(links,"folder.mrc"),"../raw");
+        string alias=Path.Combine(f.Root,"movies");Directory.CreateSymbolicLink(alias,links);
+        f.Session.Apply(f.Session.Settings with{InputPath=alias,InputPattern="*.mrc"});
+        f.OutputFolders();
+        Discover(f.Session);Discover(f.Session);
+        var movie=Assert.Single(Field<List<WarpMovie>>(f.Session,"_movies"));
+        Assert.Equal("exposure.mrc",movie.Name);Assert.Equal(2000,movie.SourceLength);
+        Assert.Equal(new FileInfo(Path.Combine(real,"raw","exposure.mrc")).LastWriteTimeUtc.Ticks,movie.SourceWriteTicks);
+    }
+    [Fact]
+    public void RowsRestoredWhileTheirMovieSettlesAreTakenUpAgain()
+    {
+        // Reset for a changed movie just before processing stopped: the wait for the file to settle is not saved.
+        using var f=new Fixture();var movie=f.AddMovie();File.WriteAllText(movie.InputPath,"raw");var source=new FileInfo(movie.InputPath);
+        movie.SourceLength=source.Length;movie.SourceWriteTicks=source.LastWriteTimeUtc.Ticks;movie.Completed.Clear();movie.Done=0;movie.InputReady=false;
+        f.Session.SetDisposition([0],WarpDisposition.Auto);f.Manager.Remove(f.Identity);var restored=f.Manager.GetOrCreate(f.Identity);
+        Discover(restored,settled:false);Assert.False(restored.Movies[0].InputReady);
+        Discover(restored);Assert.True(restored.Movies[0].InputReady);
+    }
+    [Fact]
     public async Task CancelledRunCreatesNoTasks()
     {
-        using var f=new Fixture();using var cancelled=new CancellationTokenSource();cancelled.Cancel();
-        await f.Manager.RunAsync(f.Identity,f.Session.Settings,cancelled.Token);
+        using var f=new Fixture();await f.StartAndStop();
         Assert.False(f.Session.Running);Assert.Empty(Directory.EnumerateFiles(f.Identity.QueueDirectory,"*.json",SearchOption.AllDirectories));
     }
     [Theory]
@@ -93,16 +155,42 @@ public sealed class SessionServiceTests
         File.WriteAllText(movie.InputPath,"raw");var source=new FileInfo(movie.InputPath);
         movie.SourceLength=source.Length;movie.SourceWriteTicks=source.LastWriteTimeUtc.Ticks;
         movie.Completed.Clear();movie.Done=0;
-        var layout=new QueueLayout(f.Identity.QueueDirectory);layout.EnsureDirectories();var queue=new TaskQueue(layout);
-        Invoke(f.Session,"Dispatch",queue,CancellationToken.None);
+        f.Dispatch();
         var pending=Field<System.Collections.IDictionary>(f.Session,"_inflight");string task=(string)pending.Keys.Cast<object>().Single();
-        if(sourceChanged){File.AppendAllText(movie.InputPath,"changed");File.WriteAllText(Path.Combine(layout.Done,task+".json"),"{}");}
-        else File.WriteAllText(Path.Combine(layout.Poisoned,task+".json"),new TaskItem{TaskId=task,Error="GPU worker failed"}.ToJson());
-        Invoke(f.Session,"CollectCompletions",layout,CancellationToken.None);
+        if(sourceChanged){File.AppendAllText(movie.InputPath,"changed");f.Finished(task);}
+        else f.Finished(task,"GPU worker failed");
+        f.Collect();
         Invoke(f.Session,"RefreshStates");Invoke(f.Session,"Publish");
         Assert.Empty(pending);Assert.Equal("",movie.ActiveStage);
         if(sourceChanged){Assert.False(movie.InputReady);Assert.Equal(WarpStage.None,movie.Done);Assert.Empty(movie.Completed);}
         else{Assert.True(movie.Failed);Assert.Contains("GPU worker failed",movie.Error);}
+    }
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TasksOfLinkedMoviesCompareTheMovieBehindTheLink(bool movieChanged)
+    {
+        if(OperatingSystem.IsWindows())return;
+        using var f=new Fixture();var (link,target)=f.LinkMovie(2000);var movie=f.AddMovie();var source=new FileInfo(target);
+        movie.InputPath=link;movie.SourceLength=source.Length;movie.SourceWriteTicks=source.LastWriteTimeUtc.Ticks;movie.Completed.Clear();movie.Done=0;
+        f.Dispatch();
+        var task=Assert.Single(f.PendingTasks());
+        if(movieChanged)File.AppendAllText(target,"more");
+        f.Finished(task.TaskId,"GPU worker failed");
+        f.Collect();
+        // The failure is that of the movie as it was; a movie that changed meanwhile starts over instead.
+        Assert.Equal(!movieChanged,movie.InputReady);Assert.Equal(!movieChanged,movie.Failed);
+    }
+    [Fact]
+    public void FinishedStagesAreKeptWhenTheMovieCannotBeFoundAsTheyFinish()
+    {
+        using var f=new Fixture();var movie=f.ProcessedMovie();movie.Completed.Clear();movie.Done=0;
+        f.Dispatch();f.Finished(Assert.Single(f.PendingTasks()).TaskId);
+        // The movie is away for a moment (an NFS hiccup, a file being moved back): that says nothing about what the worker made.
+        File.Move(movie.InputPath,movie.InputPath+".away");
+        f.Collect();
+        Assert.Equal(WarpStage.Motion|WarpStage.Ctf,movie.Done);Assert.Equal(4,movie.Completed.Count);
+        Assert.True(movie.InputReady);Assert.False(movie.Failed);Assert.Equal(3.1,movie.Ctf,6);
     }
     [Fact]
     public async Task IdleNotificationsDoNotDirtyCheckpointOrPlotArrays()
@@ -307,7 +395,7 @@ public sealed class SessionServiceTests
     {
         using var f=new Fixture();f.AddMovie();var redone=f.AddMovie();redone.Completed["ctf"]^=1;
         Invoke(f.Session,"RefreshStates");
-        SetField(f.Session,"<Running>k__BackingField",true);
+        f.SetRunning(true);
         var completions=Field<Queue<DateTime>>(f.Session,"_completions");
         Invoke(f.Session,"RefreshStates");Assert.Empty(completions);
         redone.Completed["ctf"]^=1;
@@ -351,8 +439,8 @@ public sealed class SessionServiceTests
     {
         using var f=new Fixture();var movie=f.AddMovie();
         movie.Completed.Clear();movie.Done=0;movie.AveragePath=Path.Combine(f.Root,"average.mrc");
-        var layout=new QueueLayout(f.Identity.QueueDirectory);layout.EnsureDirectories();
-        Invoke(f.Session,"Dispatch",new TaskQueue(layout),CancellationToken.None);
+        var layout=f.Layout;
+        f.Dispatch();
         var task=TaskItem.FromJson(File.ReadAllText(Assert.Single(Directory.GetFiles(layout.Pending,"*.json"))));
         Assert.Single(task.Main.Where(c=>c.Name==WorkerCommandNames.LoadStack&&(string)c.Content[0]==movie.InputPath));
         Assert.Single(task.Main.Where(c=>c.Name==WorkerCommandNames.MovieProcessMovement));
@@ -367,8 +455,8 @@ public sealed class SessionServiceTests
     public void CtfOnlyEditDoesNotRepeatMovementOrAveraging()
     {
         using var f=new Fixture();f.AddMovie();f.Session.Apply(f.Session.Settings with{CtfMax=3});
-        var layout=new QueueLayout(f.Identity.QueueDirectory);layout.EnsureDirectories();
-        Invoke(f.Session,"Dispatch",new TaskQueue(layout),CancellationToken.None);
+        var layout=f.Layout;
+        f.Dispatch();
         var task=TaskItem.FromJson(File.ReadAllText(Assert.Single(Directory.GetFiles(layout.Pending,"*.json"))));
         Assert.Single(task.Main.Where(c=>c.Name==WorkerCommandNames.MovieProcessCTF));
         Assert.DoesNotContain(task.Main,c=>c.Name==WorkerCommandNames.MovieProcessMovement||c.Name==WorkerCommandNames.MovieExportMovie);
@@ -379,23 +467,16 @@ public sealed class SessionServiceTests
     [InlineData(true)]
     public void MovieTaskRecordsEveryFinishedStageEvenWhenALaterOneFails(bool failsInCtf)
     {
-        using var f=new Fixture();var movie=f.AddMovie();movie.Completed.Clear();movie.Done=0;movie.EnhancedPixelSize=5;
-        File.WriteAllText(movie.InputPath,"raw");var source=new FileInfo(movie.InputPath);movie.SourceLength=source.Length;movie.SourceWriteTicks=source.LastWriteTimeUtc.Ticks;
-        movie.ProcessingPath=Path.Combine(f.Root,"processed.eer");
-        var metadata=new Movie(movie.ProcessingPath,f.Root,[]){OptionsMovement=new(),OptionsCTF=new(),MeanFrameMovement=1.2m,CTFResolutionEstimate=3.1m};metadata.SaveMeta();
-        movie.MetadataPath=metadata.XMLPath;movie.AveragePath=metadata.AveragePath;
-        Directory.CreateDirectory(Path.GetDirectoryName(movie.AveragePath)!);File.WriteAllText(movie.AveragePath,"image");
-        MovieJunk.WriteMask(metadata.MaskPath,new bool[16*16],16,16);
-        var layout=new QueueLayout(f.Identity.QueueDirectory);layout.EnsureDirectories();Invoke(f.Session,"Dispatch",new TaskQueue(layout),CancellationToken.None);
-        var task=TaskItem.FromJson(File.ReadAllText(Assert.Single(Directory.GetFiles(layout.Pending,"*.json"))));
+        using var f=new Fixture();var movie=f.ProcessedMovie();movie.Completed.Clear();movie.Done=0;movie.EnhancedPixelSize=5;
+        var layout=f.Layout;f.Dispatch();var task=Assert.Single(f.PendingTasks());
         if(failsInCtf)
         {
             // The worker got through motion, averaging and junk detection before CTF estimation failed.
             task.CompletedCommands=Array.FindIndex(task.Main,c=>c.Name==WorkerCommandNames.MovieProcessCTF);task.Error="CTF failed";
             File.WriteAllText(Path.Combine(layout.Poisoned,task.TaskId+".json"),task.ToJson());
         }
-        else File.WriteAllText(Path.Combine(layout.Done,task.TaskId+".json"),task.ToJson());
-        Invoke(f.Session,"CollectCompletions",layout,CancellationToken.None);
+        else f.Finished(task.TaskId);
+        f.Collect();
         var keys=Field<Dictionary<string,ulong>>(f.Session,"_stageKeys");
         // Without a model, a movie's task ends after CTF estimation: denoising waits for the first model.
         // Junk detection sets no result flag of its own: the micrograph is not enhanced yet.
@@ -409,7 +490,7 @@ public sealed class SessionServiceTests
     [Fact]
     public void NewParticleBoundsRedoOnlyExtractionAndTravelWithItsCommand()
     {
-        using var f=new Fixture();var movie=f.AddMovie();movie.Picks=2;movie.Particles=2;movie.EnhancedPixelSize=5;
+        using var f=new Fixture();var movie=f.AddMovie();movie.Picks=2;movie.Particles=2;movie.EnhancedPixelSize=movie.EnhancedPixelSizeY=5;
         movie.ProcessingPath=Path.Combine(f.Root,"0.eer");movie.ParticleStackPath=Path.Combine(f.Root,"particles","0_warp.mrcs");
         var bounds=new WarpParticleBounds(.6,1,0,null);
         Assert.Equal("Redo extraction for 1 micrograph. Picking is not redone.",f.Session.GetParticleBoundsImpact(bounds));
@@ -417,23 +498,24 @@ public sealed class SessionServiceTests
         f.Session.Apply(f.Session.Settings with{ParticleBounds=bounds});
         Assert.Equal(WarpStage.Extract,movie.Stale);
         Assert.True(f.Session.HasCurrentParticleMetrics(movie));Assert.False(f.Session.HasCurrentExtraction(movie));
-        var layout=new QueueLayout(f.Identity.QueueDirectory);layout.EnsureDirectories();
-        Invoke(f.Session,"Dispatch",new TaskQueue(layout),CancellationToken.None);
-        var task=Assert.Single(PendingTasks(layout));
+        f.Dispatch();
+        var task=Assert.Single(f.PendingTasks());
         var export=Assert.Single(task.Main.Where(c=>c.Name==WorkerCommandNames.MovieExportParticlesFromStar));
         Assert.Equal(new object[]{.6,1.0,0.0,double.MaxValue,movie.ExtractedStarPath},export.Content[4..]);
+        // Extraction alone extracts the picks there are, in the pixels they were picked in.
+        Assert.Equal(new object[]{movie.ParticleStarPath,5f},export.Content[2..4]);
         Assert.EndsWith("0_warp.star",movie.ExtractedStarPath);
         Assert.DoesNotContain(task.Main,c=>c.Name is WorkerCommandNames.MicrographPickBlobs or WorkerCommandNames.MovieDenoise or WorkerCommandNames.MovieProcessCTF);
     }
     [Fact]
     public void BoundsThatKeepNoPicksFinishExtractionWithoutAWorkerAndRemoveTheOldStack()
     {
-        using var f=new Fixture();var movie=f.AddMovie();movie.Picks=2;movie.Particles=2;
+        // With a model: without one, a movie without training halves would export its average again to collect them.
+        using var f=new Fixture();InstallModel(f.Session,f.Root,1);var movie=f.AddMovie();movie.Picks=2;movie.Particles=2;
         movie.ParticleStackPath=Path.Combine(f.Root,"0_warp.mrcs");File.WriteAllText(movie.ParticleStackPath,"stack");File.WriteAllText(movie.ExtractedStarPath,"list");
         f.Session.Apply(f.Session.Settings with{ParticleBounds=new(.95,1,0,null)});
-        var layout=new QueueLayout(f.Identity.QueueDirectory);layout.EnsureDirectories();
-        Invoke(f.Session,"Dispatch",new TaskQueue(layout),CancellationToken.None);
-        Assert.Empty(PendingTasks(layout));
+        f.Dispatch();
+        Assert.Empty(f.PendingTasks());
         Invoke(f.Session,"RefreshStates");
         Assert.Equal(WarpStage.None,movie.Stale);Assert.Equal(0,movie.Particles);Assert.True(f.Session.HasCurrentExtraction(movie));
         Assert.False(File.Exists(movie.ParticleStackPath));Assert.False(File.Exists(movie.ExtractedStarPath));
@@ -450,7 +532,7 @@ public sealed class SessionServiceTests
     [Fact]
     public void TriedBoundsShowTheirPicksWhileTheMonitorShowsWhatWasExtracted()
     {
-        using var f=new Fixture();var movie=f.AddMovie();movie.Picks=2;movie.Particles=1;movie.EnhancedPixelSize=5;
+        using var f=new Fixture();var movie=f.AddMovie();movie.Picks=2;movie.Particles=1;movie.EnhancedPixelSize=movie.EnhancedPixelSizeY=5;
         movie.ParticleStackPath=Path.Combine(f.Root,"0_warp.mrcs");
         File.WriteAllText(movie.ExtractedStarPath,"data_particles\n\nloop_\n_rlnCoordinateX #1\n_rlnCoordinateY #2\n_rlnAutopickFigureOfMerit #3\n_wrpAutopickPower #4\n30 40 0.9 0.5\n");
         var tried=new WarpParticleBounds(0,.6,0,null);
@@ -536,16 +618,15 @@ public sealed class SessionServiceTests
     [Fact]
     public void RescalingRedoesOnlyExtractionAndTravelsWithItsCommand()
     {
-        using var f=new Fixture();var movie=f.AddMovie();movie.Picks=2;movie.Particles=2;movie.EnhancedPixelSize=5;
+        using var f=new Fixture();var movie=f.AddMovie();movie.Picks=2;movie.Particles=2;movie.EnhancedPixelSize=movie.EnhancedPixelSizeY=5;
         movie.ProcessingPath=Path.Combine(f.Root,"0.eer");movie.ParticleStackPath=Path.Combine(f.Root,"particles","0_warp.mrcs");
         var rescaled=f.Session.Settings with{RescaleParticles=true,RescaledBox=f.Session.Settings.Box/4};
         Assert.Equal("Redo extraction.",f.Session.GetSettingsImpact(rescaled));
         Assert.Equal(f.Session.Settings.Box/4,rescaled.ParticleBox);Assert.Equal(f.Session.Settings.TargetPixelSize*4,rescaled.ParticlePixelSize);
         f.Session.Apply(rescaled);
         Assert.Equal(WarpStage.Extract,movie.Stale);
-        var layout=new QueueLayout(f.Identity.QueueDirectory);layout.EnsureDirectories();
-        Invoke(f.Session,"Dispatch",new TaskQueue(layout),CancellationToken.None);
-        var export=Assert.Single(Assert.Single(PendingTasks(layout)).Main.Where(c=>c.Name==WorkerCommandNames.MovieExportParticlesFromStar));
+        f.Dispatch();
+        var export=Assert.Single(Assert.Single(f.PendingTasks()).Main.Where(c=>c.Name==WorkerCommandNames.MovieExportParticlesFromStar));
         var options=(ProcessingOptionsParticleExport)export.Content[1];
         Assert.Equal(f.Session.Settings.Box,options.BoxSize);Assert.Equal(f.Session.Settings.Box/4,options.BoxSizeResample);
         // Off again, extraction made without rescaling is current: the option joins the key only when on.
@@ -570,9 +651,8 @@ public sealed class SessionServiceTests
         using var f=new Fixture();var training=f.AddMovie();var other=f.AddMovie();
         training.TrainingPairReady=true;
         foreach(var m in new[]{training,other}){m.Completed["ctf"]^=1;m.Completed.Remove("denoise");m.Completed.Remove("pick");m.Completed.Remove("extract");m.Done=WarpStage.Motion;}
-        var layout=new QueueLayout(f.Identity.QueueDirectory);layout.EnsureDirectories();
-        Invoke(f.Session,"Dispatch",new TaskQueue(layout),CancellationToken.None);
-        var tasks=PendingTasks(layout);
+        f.Dispatch();
+        var tasks=f.PendingTasks();
         Assert.True(Assert.Single(tasks,t=>t.TaskId.Contains($"-{training.Index:D8}-")).Priority);
         Assert.False(Assert.Single(tasks,t=>t.TaskId.Contains($"-{other.Index:D8}-")).Priority);
     }
@@ -602,9 +682,8 @@ public sealed class SessionServiceTests
     public void WithModelOneTaskRunsTheWholeMovieFromOneRawRead()
     {
         using var f=new Fixture();InstallModel(f.Session,f.Root,1);var movie=f.AddMovie();movie.Completed.Clear();movie.Done=0;movie.EnhancedPixelSize=5;
-        var layout=new QueueLayout(f.Identity.QueueDirectory);layout.EnsureDirectories();
-        Invoke(f.Session,"Dispatch",new TaskQueue(layout),CancellationToken.None);
-        var task=Assert.Single(PendingTasks(layout));
+        f.Dispatch();
+        var task=Assert.Single(f.PendingTasks());
         Assert.Single(task.Main.Where(c=>c.Name==WorkerCommandNames.LoadStack));
         foreach(string name in new[]{WorkerCommandNames.MovieProcessMovement,WorkerCommandNames.MovieExportMovie,WorkerCommandNames.MovieProcessCTF,
             WorkerCommandNames.MovieDenoise,WorkerCommandNames.MicrographPickBlobs,WorkerCommandNames.MovieExportParticlesFromStar})
@@ -615,9 +694,8 @@ public sealed class SessionServiceTests
     {
         using var f=new Fixture();InstallModel(f.Session,f.Root,1);var movie=f.AddMovie();movie.Completed.Clear();movie.Done=0;movie.EnhancedPixelSize=5;
         movie.ProcessingPath=Path.Combine(f.Root,"movie.eer");movie.AveragePath=Path.Combine(f.Root,"average","movie.mrc");
-        var layout=new QueueLayout(f.Identity.QueueDirectory);layout.EnsureDirectories();
-        Invoke(f.Session,"Dispatch",new TaskQueue(layout),CancellationToken.None);
-        var previews=Assert.Single(PendingTasks(layout)).Main.Where(c=>c.Name==WorkerCommandNames.MicrographCreatePreview)
+        f.Dispatch();
+        var previews=Assert.Single(f.PendingTasks()).Main.Where(c=>c.Name==WorkerCommandNames.MicrographCreatePreview)
             .Select(c=>((string)c.Content[0],(string)c.Content[1],(string)c.Content[3])).ToArray();
         var metadata=new Movie(movie.ProcessingPath);string denoised=metadata.AverageDenoisedPath,average=WarpSession.PreviewPath(movie.AveragePath);
         // Once junk is found, the average's preview is drawn again and the denoised one is drawn with the junk left out of their contrast.
@@ -629,9 +707,8 @@ public sealed class SessionServiceTests
     {
         using var f=new Fixture();f.Session.Apply(f.Session.Settings with{DetectJunk=false});InstallModel(f.Session,f.Root,1);
         var movie=f.AddMovie();movie.Completed.Clear();movie.Done=0;movie.EnhancedPixelSize=5;movie.ProcessingPath=Path.Combine(f.Root,"movie.eer");
-        var layout=new QueueLayout(f.Identity.QueueDirectory);layout.EnsureDirectories();
-        Invoke(f.Session,"Dispatch",new TaskQueue(layout),CancellationToken.None);
-        var previews=Assert.Single(PendingTasks(layout)).Main.Where(c=>c.Name==WorkerCommandNames.MicrographCreatePreview).ToArray();
+        f.Dispatch();
+        var previews=Assert.Single(f.PendingTasks()).Main.Where(c=>c.Name==WorkerCommandNames.MicrographCreatePreview).ToArray();
         Assert.Equal(2,previews.Length);
         Assert.All(previews,c=>Assert.Equal("",c.Content[3]));
     }
@@ -639,9 +716,8 @@ public sealed class SessionServiceTests
     public void WithoutModelTheMovieStopsAfterCtf()
     {
         using var f=new Fixture();var movie=f.AddMovie();movie.Completed.Clear();movie.Done=0;movie.EnhancedPixelSize=5;
-        var layout=new QueueLayout(f.Identity.QueueDirectory);layout.EnsureDirectories();
-        Invoke(f.Session,"Dispatch",new TaskQueue(layout),CancellationToken.None);
-        var task=Assert.Single(PendingTasks(layout));
+        f.Dispatch();
+        var task=Assert.Single(f.PendingTasks());
         Assert.Single(task.Main.Where(c=>c.Name==WorkerCommandNames.MovieProcessCTF));
         Assert.DoesNotContain(task.Main,c=>c.Name is WorkerCommandNames.MovieDenoise or WorkerCommandNames.MicrographPickBlobs or WorkerCommandNames.MovieExportParticlesFromStar);
     }
@@ -650,12 +726,11 @@ public sealed class SessionServiceTests
     {
         using var f=new Fixture();f.Session.Apply(f.Session.Settings with{TrainCount=2});
         var rows=Field<List<WarpMovie>>(f.Session,"_movies");
-        for(int i=0;i<101;i++){var m=f.AddMovie();m.Completed.Clear();m.Done=0;m.ProcessingPath=Path.Combine(f.Root,$"processing-{i}.eer");}
+        for(int i=0;i<101;i++)f.Unprocessed();
         // Only the first and the hundredth-and-first are dispatched beyond the sample: everything else is held back.
         foreach(var m in rows.Skip(3).Take(97))m.InputReady=false;
-        var layout=new QueueLayout(f.Identity.QueueDirectory);layout.EnsureDirectories();
-        Invoke(f.Session,"Dispatch",new TaskQueue(layout),CancellationToken.None);
-        bool Halves(int index)=>PendingTasks(layout).Where(t=>t.Main.Any(c=>c.Name==WorkerCommandNames.MovieExportMovie&&(string)c.Content[0]==rows[index].ProcessingPath))
+        f.Dispatch();
+        bool Halves(int index)=>f.PendingTasks().Where(t=>t.Main.Any(c=>c.Name==WorkerCommandNames.MovieExportMovie&&(string)c.Content[0]==rows[index].ProcessingPath))
             .Select(t=>((ProcessingOptionsMovieExport)t.Main.First(c=>c.Name==WorkerCommandNames.MovieExportMovie).Content[1]).DoDenoise).Single();
         Assert.True(Halves(0));Assert.True(Halves(1));Assert.False(Halves(2));Assert.True(Halves(100));
     }
@@ -664,10 +739,9 @@ public sealed class SessionServiceTests
     {
         using var f=new Fixture();f.Session.Apply(f.Session.Settings with{TrainCount=2});
         var rows=Field<List<WarpMovie>>(f.Session,"_movies");
-        for(int i=0;i<4;i++){var m=f.AddMovie();m.Completed.Clear();m.Done=0;m.ProcessingPath=Path.Combine(f.Root,$"processing-{i}.eer");}
-        var layout=new QueueLayout(f.Identity.QueueDirectory);layout.EnsureDirectories();
-        Invoke(f.Session,"Dispatch",new TaskQueue(layout),CancellationToken.None);
-        bool Priority(int index)=>PendingTasks(layout).Single(t=>t.Main.Any(c=>c.Name==WorkerCommandNames.MovieExportMovie&&(string)c.Content[0]==rows[index].ProcessingPath)).Priority;
+        for(int i=0;i<4;i++)f.Unprocessed();
+        f.Dispatch();
+        bool Priority(int index)=>f.PendingTasks().Single(t=>t.Main.Any(c=>c.Name==WorkerCommandNames.MovieExportMovie&&(string)c.Content[0]==rows[index].ProcessingPath)).Priority;
         Assert.True(Priority(0));Assert.True(Priority(1));Assert.False(Priority(2));Assert.False(Priority(3));
     }
     [Fact]
@@ -675,9 +749,8 @@ public sealed class SessionServiceTests
     {
         using var f=new Fixture();f.Session.Apply(f.Session.Settings with{TrainCount=2});InstallModel(f.Session,f.Root,1);
         var movie=f.AddMovie();movie.Completed.Clear();movie.Done=0;movie.EnhancedPixelSize=6;movie.ProcessingPath=Path.Combine(f.Root,"processing.eer");
-        var layout=new QueueLayout(f.Identity.QueueDirectory);layout.EnsureDirectories();
-        Invoke(f.Session,"Dispatch",new TaskQueue(layout),CancellationToken.None);
-        Assert.False(Assert.Single(PendingTasks(layout)).Priority);
+        f.Dispatch();
+        Assert.False(Assert.Single(f.PendingTasks()).Priority);
     }
     [Fact]
     public void TrainingProgressComesFromTheWorkersProgressFile()
@@ -694,15 +767,15 @@ public sealed class SessionServiceTests
         using var f=new Fixture();f.Session.Apply(f.Session.Settings with{TrainCount=1});
         var sample=f.AddMovie();sample.TrainingPairReady=true;sample.ProcessingPath=Path.Combine(f.Root,"sample.eer");
         var waiting=f.AddMovie();waiting.Completed.Clear();waiting.Done=0;waiting.ProcessingPath=Path.Combine(f.Root,"waiting.eer");
-        var layout=new QueueLayout(f.Identity.QueueDirectory);layout.EnsureDirectories();var queue=new TaskQueue(layout);
+        var layout=f.Layout;var queue=new TaskQueue(layout);
         // A movie task already waiting when training is queued is taken back; none are issued while it trains.
         var earlier=new TaskItem{TaskId="earlier-movie",Stage="motion"};queue.Enqueue(earlier);
         var inflight=Field<System.Collections.IDictionary>(f.Session,"_inflight");var type=inflight.GetType().GetGenericArguments()[1];
         inflight["earlier-movie"]=Activator.CreateInstance(type,waiting.Index,"motion",0UL,"",0L,0L,null,0,false)!;waiting.ActiveStage="motion";
-        Invoke(f.Session,"Dispatch",queue,CancellationToken.None);
-        Assert.Equal("train",Assert.Single(PendingTasks(layout)).Stage);Assert.Equal("",waiting.ActiveStage);
-        Invoke(f.Session,"Dispatch",queue,CancellationToken.None);
-        Assert.Single(PendingTasks(layout));
+        f.Dispatch();
+        Assert.Equal("train",Assert.Single(f.PendingTasks()).Stage);Assert.Equal("",waiting.ActiveStage);
+        f.Dispatch();
+        Assert.Single(f.PendingTasks());
     }
     [Fact]
     public void FineTuningLeavesProcessingRunning()
@@ -710,20 +783,18 @@ public sealed class SessionServiceTests
         using var f=new Fixture();f.Session.Apply(f.Session.Settings with{TrainCount=1});InstallModel(f.Session,f.Root,1);
         var sample=f.AddMovie();sample.TrainingPairReady=true;sample.DenoiseModel=1;
         var waiting=f.AddMovie();waiting.Completed.Clear();waiting.Done=0;waiting.EnhancedPixelSize=6;waiting.ProcessingPath=Path.Combine(f.Root,"waiting.eer");
-        SetField(f.Session,"<Running>k__BackingField",true);f.Session.Train();
-        var layout=new QueueLayout(f.Identity.QueueDirectory);layout.EnsureDirectories();
-        Invoke(f.Session,"Dispatch",new TaskQueue(layout),CancellationToken.None);
-        Assert.Equal(["motion","train"],PendingTasks(layout).Select(t=>t.Stage).Order());
+        f.SetRunning(true);f.Session.Train();
+        f.Dispatch();
+        Assert.Equal(["motion","train"],f.PendingTasks().Select(t=>t.Stage).Order());
     }
     [Fact]
     public void FineTuningCountsProcessedMoviesAndTrainsWithPriority()
     {
         using var f=new Fixture();f.Session.Apply(f.Session.Settings with{TrainCount=2,FineTune=true,FineTuneEvery=2});InstallModel(f.Session,f.Root,1);
         for(int i=0;i<3;i++){var m=f.AddMovie();m.TrainingPairReady=i<2;m.DenoiseModel=1;}
-        SetField(f.Session,"_lastTrainingCount",1);SetField(f.Session,"<Running>k__BackingField",true);
-        var layout=new QueueLayout(f.Identity.QueueDirectory);layout.EnsureDirectories();
-        Invoke(f.Session,"Dispatch",new TaskQueue(layout),CancellationToken.None);
-        var train=Assert.Single(PendingTasks(layout));
+        SetField(f.Session,"_lastTrainingCount",1);f.SetRunning(true);
+        f.Dispatch();
+        var train=Assert.Single(f.PendingTasks());
         Assert.Equal("train",train.Stage);Assert.True(train.Priority);Assert.StartsWith(TaskQueue.PriorityPrefix,train.TaskId);Assert.True(train.Exclusive);
     }
     [Theory]
@@ -738,10 +809,9 @@ public sealed class SessionServiceTests
         f.Session.Apply(f.Session.Settings with{TrainCount=1,PretrainedDenoiser=startingModel=="pretrained",DenoiserStart=startingModel=="file"?start:""});
         if(sessionModel)InstallModel(f.Session,f.Root,1);
         var movie=f.AddMovie();movie.TrainingPairReady=true;movie.DenoiseModel=sessionModel?1:0;
-        SetField(f.Session,"<Running>k__BackingField",true);f.Session.Train();
-        var layout=new QueueLayout(f.Identity.QueueDirectory);layout.EnsureDirectories();
-        Invoke(f.Session,"Dispatch",new TaskQueue(layout),CancellationToken.None);
-        var train=Assert.Single(PendingTasks(layout),t=>t.Stage=="train");
+        f.SetRunning(true);f.Session.Train();
+        f.Dispatch();
+        var train=Assert.Single(f.PendingTasks(),t=>t.Stage=="train");
         string previous=(string)train.Main.Single(c=>c.Name==WorkerCommandNames.TrainMovieDenoiser).Content[2];
         Assert.Equal(expected switch{"start"=>start,"current"=>Field<string>(f.Session,"_modelPath"),"pretrained"=>Noise2MicTorch.PretrainedModel,_=>""},previous);
     }
@@ -770,17 +840,16 @@ public sealed class SessionServiceTests
         Assert.False(f.Session.HasModel);Assert.Equal(2,f.Session.Model);
         Assert.Equal(WarpStage.Enhance|WarpStage.Pick|WarpStage.Extract,movie.Stale);
         // The next model is version 3, so movie 0's denoising by version 2 stays outdated until it is redone.
-        var layout=new QueueLayout(f.Identity.QueueDirectory);layout.EnsureDirectories();var queue=new TaskQueue(layout);
         var trainer=f.AddMovie();trainer.TrainingPairReady=true;
-        SetField(f.Session,"<Running>k__BackingField",true);f.Session.Train();
-        Invoke(f.Session,"Dispatch",queue,CancellationToken.None);
-        var train=Assert.Single(PendingTasks(layout),t=>t.Stage=="train");
+        f.SetRunning(true);f.Session.Train();
+        f.Dispatch();
+        var train=Assert.Single(f.PendingTasks(),t=>t.Stage=="train");
         Assert.Equal(Noise2MicTorch.PretrainedModel,train.Main.Single(c=>c.Name==WorkerCommandNames.TrainMovieDenoiser).Content[2]);
         string model=Path.Combine(f.Root,"trained.pt");File.WriteAllText(model,"model");
         var inflight=Field<System.Collections.IDictionary>(f.Session,"_inflight");
         object pendingTrain=Activator.CreateInstance(inflight.GetType().GetGenericArguments()[1],-1,"train",ModelKeyOf(f.Session),model,0L,0L,null,0,false)!;
-        inflight.Clear();inflight["train-task"]=pendingTrain;File.WriteAllText(Path.Combine(layout.Done,"train-task.json"),"{}");
-        Invoke(f.Session,"CollectCompletions",layout,CancellationToken.None);Invoke(f.Session,"RefreshStates");
+        inflight.Clear();inflight["train-task"]=pendingTrain;f.Finished("train-task");
+        f.Collect();Invoke(f.Session,"RefreshStates");
         Assert.Equal(3,f.Session.Model);Assert.True(f.Session.HasModel);
         Assert.Equal(WarpStage.Enhance|WarpStage.Pick|WarpStage.Extract,movie.Stale);
     }
@@ -811,29 +880,47 @@ public sealed class SessionServiceTests
     [Fact]
     public void JunkIsSegmentedAfterAveragingThenErasedAndKeptAwayFromPicks()
     {
-        using var f=new Fixture();f.Session.Apply(f.Session.Settings with{JunkDistance=50});InstallModel(f.Session,f.Root,1);
-        var movie=f.AddMovie();movie.Completed.Clear();movie.Done=0;movie.EnhancedPixelSize=5;
-        var layout=new QueueLayout(f.Identity.QueueDirectory);layout.EnsureDirectories();
-        Invoke(f.Session,"Dispatch",new TaskQueue(layout),CancellationToken.None);
-        var commands=Assert.Single(PendingTasks(layout)).Main;
+        using var f=new Fixture();f.Session.Apply(f.Session.Settings with{JunkDistance=60});InstallModel(f.Session,f.Root,1);
+        var movie=f.AddMovie();movie.Completed.Clear();movie.Done=0;
+        f.Dispatch();
+        var commands=Assert.Single(f.PendingTasks()).Main;
         int Index(string name)=>Array.FindIndex(commands,c=>c.Name==name);
         // After the average is written, before CTF estimation (whose worker erases junk ahead of denoising).
         Assert.True(Index(WorkerCommandNames.MovieExportMovie)<Index(WorkerCommandNames.MovieSegmentJunk));
         Assert.True(Index(WorkerCommandNames.MovieSegmentJunk)<Index(WorkerCommandNames.MovieProcessCTF));
         Assert.Equal(movie.ProcessingPath,commands[Index(WorkerCommandNames.MovieSegmentJunk)].Content[0]);
-        // The denoiser erases junk; picks keep 50 Å (10 pixels) from junk.
+        // The denoiser erases junk; picks keep 60 Å (10 pixels of the 6 Å denoised micrograph) from junk.
         Assert.Equal(true,commands[Index(WorkerCommandNames.MovieDenoise)].Content[5]);
         var pick=commands[Index(WorkerCommandNames.MicrographPickBlobs)];
         Assert.Equal(new Movie(movie.ProcessingPath).MaskPath,pick.Content[4]);Assert.Equal(10f,pick.Content[5]);
+    }
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ATaskThatMakesANewMicrographPicksAndExtractsThatOne(bool denoise)
+    {
+        // Processed without denoising at 2 Å: the average was picked, at its pixel size. Then denoising is turned on, or the
+        // target pixel size changes; the task makes a new micrograph, and must pick and extract it at its own pixel size.
+        using var f=new Fixture();f.Session.Apply(f.Session.Settings with{Denoise=false,TargetPixelSize=2,Diameter=80});
+        var movie=f.AddMovie();movie.ProcessingPath=Path.Combine(f.Root,"processing","x.eer");var metadata=new Movie(movie.ProcessingPath);
+        movie.EnhancedPath=metadata.AveragePath;movie.EnhancedPixelSize=2;movie.ParticleStarPath=Path.Combine(metadata.AverageDir,"matching","x_blob.star");
+        if(denoise)InstallModel(f.Session,f.Root,1);
+        f.Session.Apply(denoise?f.Session.Settings with{Denoise=true}:f.Session.Settings with{TargetPixelSize=3,CtfMax=6});
+        f.Dispatch();
+        var commands=Assert.Single(f.PendingTasks()).Main;
+        string micrograph=denoise?metadata.AverageDenoisedPath:metadata.AveragePath;float pixel=denoise?6:3;
+        var pick=commands.Single(c=>c.Name==WorkerCommandNames.MicrographPickBlobs);
+        Assert.Equal(micrograph,pick.Content[0]);Assert.Equal(80/pixel/2,(float)pick.Content[1],4);Assert.Equal(80*.8f/pixel,(float)pick.Content[3],4);
+        var extract=commands.Single(c=>c.Name==WorkerCommandNames.MovieExportParticlesFromStar);
+        Assert.Equal(Path.Combine(Path.GetDirectoryName(micrograph)!,"matching","x_blob.star"),extract.Content[2]);Assert.Equal(pixel,extract.Content[3]);
     }
     [Fact]
     public void WithoutJunkDetectionNothingIsSegmentedErasedOrKeptAway()
     {
         using var f=new Fixture();f.Session.Apply(f.Session.Settings with{DetectJunk=false});InstallModel(f.Session,f.Root,1);
         var movie=f.AddMovie();movie.Completed.Clear();movie.Done=0;movie.EnhancedPixelSize=5;
-        var layout=new QueueLayout(f.Identity.QueueDirectory);layout.EnsureDirectories();
-        Invoke(f.Session,"Dispatch",new TaskQueue(layout),CancellationToken.None);
-        var commands=Assert.Single(PendingTasks(layout)).Main;
+        f.Dispatch();
+        var commands=Assert.Single(f.PendingTasks()).Main;
         Assert.DoesNotContain(commands,c=>c.Name==WorkerCommandNames.MovieSegmentJunk);
         Assert.Equal(false,commands.Single(c=>c.Name==WorkerCommandNames.MovieDenoise).Content[5]);
         Assert.Equal("",commands.Single(c=>c.Name==WorkerCommandNames.MicrographPickBlobs).Content[4]);
@@ -860,14 +947,13 @@ public sealed class SessionServiceTests
     {
         using var f=new Fixture();string start=Path.Combine(f.Root,"corpus.pt");File.WriteAllText(start,"weights");
         f.Session.Apply(f.Session.Settings with{EraseObjects=erase,TrainCount=1,DenoiserStart=start});InstallModel(f.Session,f.Root,1);
-        var layout=new QueueLayout(f.Identity.QueueDirectory);layout.EnsureDirectories();var queue=new TaskQueue(layout);
         var movie=f.AddMovie();movie.Completed.Clear();movie.Done=0;movie.EnhancedPixelSize=5;
-        Invoke(f.Session,"Dispatch",queue,CancellationToken.None);
-        var denoise=Assert.Single(PendingTasks(layout)).Main.Single(c=>c.Name==WorkerCommandNames.MovieDenoise);
+        f.Dispatch();
+        var denoise=Assert.Single(f.PendingTasks()).Main.Single(c=>c.Name==WorkerCommandNames.MovieDenoise);
         var trainer=f.AddMovie();trainer.TrainingPairReady=true;
-        SetField(f.Session,"<Running>k__BackingField",true);f.Session.Train();
-        Invoke(f.Session,"Dispatch",queue,CancellationToken.None);
-        var train=Assert.Single(PendingTasks(layout),t=>t.Stage=="train").Main.Single(c=>c.Name==WorkerCommandNames.TrainMovieDenoiser);
+        f.SetRunning(true);f.Session.Train();
+        f.Dispatch();
+        var train=Assert.Single(f.PendingTasks(),t=>t.Stage=="train").Main.Single(c=>c.Name==WorkerCommandNames.TrainMovieDenoiser);
         Assert.Equal(erase,denoise.Content[5]);Assert.Equal(erase,train.Content[7]);
     }
     [Fact]
@@ -888,6 +974,48 @@ public sealed class SessionServiceTests
         Assert.False(f.Session.Running);Assert.Equal("",Field<string>(f.Session,"_runProblem"));
     }
     [Fact]
+    public async Task NodesWhereTasksFailKeepServingThePool()
+    {
+        // Relay's scheduler places the workers, and replacements land on the same nodes again: failures there (bad movies,
+        // OOM kills, preemption) must not make every worker on a node quit. A task still gives up after its retries.
+        using var f=new Fixture();using var cancel=new CancellationTokenSource(TimeSpan.FromMinutes(2));
+        var layout=f.Layout;var queue=new TaskQueue(layout);
+        File.WriteAllText(Path.Combine(layout.Blacklist,"earlier-node"),"blacklisted");
+        for(int i=0;i<4;i++)
+        {
+            var item=new TaskItem{TaskId=$"failed-{i}",Main=[]};item.ComputeInitFingerprint();queue.Enqueue(item);
+            queue.MarkFailed("worker",queue.ClaimOne("worker"),"boom",hostname:"node");
+        }
+        var run=f.Manager.RunAsync(f.Identity,f.Session.Settings,cancel.Token);
+        while(Directory.EnumerateFiles(layout.Failed,"*.json").Any()&&!run.IsCompleted)await Task.Delay(50);
+        cancel.Cancel();await run;
+        Assert.Equal(4,queue.Summary().Pending);Assert.Empty(Directory.EnumerateFiles(layout.Blacklist));
+    }
+    [Fact]
+    public async Task ARunWhoseQueueCannotBeMadeStopsRunning()
+    {
+        // A file where the task folder belongs stands in for a queue that cannot be created (permissions, NFS).
+        using var f=new Fixture();File.WriteAllText(f.Identity.QueueDirectory,"");
+        await Assert.ThrowsAnyAsync<IOException>(()=>f.Manager.RunAsync(f.Identity,f.Session.Settings,CancellationToken.None));
+        Assert.False(f.Session.Running);Assert.Contains("Processing stopped",f.Session.Problem);
+        // Nothing stays locked: settings can change, and the next run starts once the folder can be made.
+        f.Session.Apply(f.Session.Settings with{Recursive=true});File.Delete(f.Identity.QueueDirectory);
+        await f.StartAndStop();Assert.False(f.Session.Running);
+    }
+    [Fact]
+    public async Task ARunWhoseFoldersCannotBeMadeKeepsTheSettingsItHad()
+    {
+        // Settings taken before their folders fail would be compared against the old settings' stage keys.
+        using var f=new Fixture();var movie=f.AddMovie();string processing=f.Session.Settings.OutputPath;
+        Directory.CreateDirectory(processing);File.WriteAllText(Path.Combine(processing,"input"),"");
+        int box=f.Session.Settings.Box;
+        await Assert.ThrowsAnyAsync<IOException>(()=>f.Manager.RunAsync(f.Identity,f.Session.Settings with{Box=box*2},CancellationToken.None));
+        Assert.False(f.Session.Running);Assert.Equal(box,f.Session.Settings.Box);Assert.Equal(WarpStage.None,f.Session.Movies[0].Stale);
+        // Taken with the run that can make them, the new settings outdate extraction.
+        File.Delete(Path.Combine(processing,"input"));f.Session.Apply(f.Session.Settings with{Box=box*2});
+        Assert.Equal(WarpStage.Extract,f.Session.Movies[0].Stale);
+    }
+    [Fact]
     public void MissingStartingModelIsRejected()
     {
         using var f=new Fixture();
@@ -900,22 +1028,40 @@ public sealed class SessionServiceTests
     public void NewModelTakesBackWaitingTasksSoTheyAreReissuedWithDenoising()
     {
         using var f=new Fixture();f.Session.Apply(f.Session.Settings with{TrainCount=1});var movie=f.AddMovie();movie.Completed.Clear();movie.Done=0;movie.EnhancedPixelSize=5;
-        var layout=new QueueLayout(f.Identity.QueueDirectory);layout.EnsureDirectories();var queue=new TaskQueue(layout);
-        Invoke(f.Session,"Dispatch",queue,CancellationToken.None);
-        Assert.DoesNotContain(Assert.Single(PendingTasks(layout)).Main,c=>c.Name==WorkerCommandNames.MovieDenoise);
+        f.Dispatch();
+        Assert.DoesNotContain(Assert.Single(f.PendingTasks()).Main,c=>c.Name==WorkerCommandNames.MovieDenoise);
         string model=Path.Combine(f.Root,"trained.pt");File.WriteAllText(model,"model");
         var inflight=Field<System.Collections.IDictionary>(f.Session,"_inflight");
         var trainType=inflight.GetType().GetGenericArguments()[1];
         object pendingTrain=Activator.CreateInstance(trainType,-1,"train",ModelKeyOf(f.Session),model,0L,0L,null,0,false)!;
-        inflight["train-task"]=pendingTrain;File.WriteAllText(Path.Combine(layout.Done,"train-task.json"),"{}");
-        Invoke(f.Session,"CollectCompletions",layout,CancellationToken.None);
-        Assert.Empty(PendingTasks(layout));Assert.Empty(inflight);Assert.Equal("",movie.ActiveStage);Assert.Equal(1,f.Session.Model);
-        Invoke(f.Session,"Dispatch",queue,CancellationToken.None);
-        Assert.Single(Assert.Single(PendingTasks(layout)).Main.Where(c=>c.Name==WorkerCommandNames.MovieDenoise));
+        inflight["train-task"]=pendingTrain;f.Finished("train-task");
+        f.Collect();
+        Assert.Empty(f.PendingTasks());Assert.Empty(inflight);Assert.Equal("",movie.ActiveStage);Assert.Equal(1,f.Session.Model);
+        f.Dispatch();
+        Assert.Single(Assert.Single(f.PendingTasks()).Main.Where(c=>c.Name==WorkerCommandNames.MovieDenoise));
+    }
+    [Fact]
+    public void ResultsAreNotReadFromMetadataThatCannotBeRead()
+    {
+        using var f=new Fixture();var movie=f.AddMovie();movie.ProcessingPath=Path.Combine(f.Root,"0.eer");
+        var metadata=new Movie(movie.ProcessingPath){MaskPercentage=12.5m};metadata.SaveMeta();movie.MetadataPath=metadata.XMLPath;
+        Directory.CreateDirectory(Path.GetDirectoryName(metadata.MaskPath)!);File.WriteAllText(metadata.MaskPath,"mask");
+        Invoke(f.Session,"ReadResult",movie,"junk");Assert.Equal(12.5,movie.Junk);
+        byte[] whole=File.ReadAllBytes(metadata.XMLPath);File.WriteAllBytes(metadata.XMLPath,whole[..(whole.Length/2)]);
+        // The junk fraction is in the metadata alone: read from defaults, it would be recorded as unknown.
+        var error=Assert.Throws<TargetInvocationException>(()=>Invoke(f.Session,"ReadResult",movie,"junk")).InnerException;
+        Assert.IsType<InvalidDataException>(error);Assert.Contains("cannot be read",error!.Message);
     }
     private static T Field<T>(object obj,string name)=>(T)obj.GetType().GetField(name,BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(obj)!;
     private static void SetField(object obj,string name,object value)=>obj.GetType().GetField(name,BindingFlags.Instance|BindingFlags.NonPublic)!.SetValue(obj,value);
     private static object? Invoke(object obj,string name,params object[] args)=>obj.GetType().GetMethod(name,BindingFlags.Instance|BindingFlags.NonPublic)!.Invoke(obj,args);
+    /// <summary>A discovery pass; <paramref name="settled"/> first ages what earlier passes saw past the 2 s a movie must stay unchanged.</summary>
+    private static void Discover(WarpSession session,bool settled=true)
+    {
+        var candidates=Field<Dictionary<string,(long Length,long WriteTicks,DateTime Observed)>>(session,"_candidates");
+        if(settled)foreach(string key in candidates.Keys.ToArray()){var c=candidates[key];candidates[key]=(c.Length,c.WriteTicks,DateTime.UtcNow.AddSeconds(-5));}
+        SetField(session,"_nextDiscovery",DateTime.MinValue);SetField(session,"_nextVerification",DateTime.MinValue);Invoke(session,"DiscoverBatch",CancellationToken.None);Invoke(session,"Publish");
+    }
     private sealed class Fixture:IDisposable
     {
         public string Root{get;}=Path.Combine(Path.GetTempPath(),"warp-service-"+Guid.NewGuid().ToString("N"));
@@ -923,12 +1069,55 @@ public sealed class SessionServiceTests
         public WarpSessionIdentity Identity{get;}
         public WarpSession Session{get;}
         public Fixture(){Directory.CreateDirectory(Root);Identity=new(1,2,3,Root,Path.Combine(Root,"tasks"));Session=Manager.GetOrCreate(Identity);Session.Apply(new(){InputPath=Root});}
-        public WarpMovie AddMovie(double power=1)
+        /// <summary>A movie with current results from every stage and two picks, and none of the other files.</summary>
+        public WarpMovie AddMovie(double power=1,string extension=".eer")
         {
             var movies=Field<List<WarpMovie>>(Session,"_movies");int index=movies.Count;
             string star=Path.Combine(Root,$"{index}.star");File.WriteAllText(star,FormattableString.Invariant($"data_particles\n\nloop_\n_rlnCoordinateX #1\n_rlnCoordinateY #2\n_rlnAutopickFigureOfMerit #3\n_wrpAutopickPower #4\n10 20 0.5 {power}\n30 40 0.9 {power/2}\n"));
-            var row=new WarpMovie{Index=index,Id=index.ToString(),Name=index.ToString(),InputPath=Path.Combine(Root,$"{index}.eer"),ParticleStarPath=star,Done=WarpStage.All,PickingRevision=1,Completed=new(Field<Dictionary<string,ulong>>(Session,"_stageKeys"))};
+            var row=new WarpMovie{Index=index,Id=index.ToString(),Name=index.ToString(),InputPath=Path.Combine(Root,index+extension),ParticleStarPath=star,Done=WarpStage.All,PickingRevision=1,Completed=new(Field<Dictionary<string,ulong>>(Session,"_stageKeys"))};
             movies.Add(row);Session.SetDisposition([index],WarpDisposition.Auto);return row;
+        }
+        /// <summary>A movie with nothing processed yet.</summary>
+        public WarpMovie Unprocessed(){var m=AddMovie();m.Completed.Clear();m.Done=0;m.ProcessingPath=Path.Combine(Root,$"processing-{m.Index}.eer");return m;}
+        /// <summary>A movie with current results from every stage and their files.</summary>
+        public WarpMovie ProcessedMovie()
+        {
+            var movie=AddMovie();File.WriteAllText(movie.InputPath,"raw");var source=new FileInfo(movie.InputPath);movie.SourceLength=source.Length;movie.SourceWriteTicks=source.LastWriteTimeUtc.Ticks;
+            movie.ProcessingPath=Path.Combine(Root,$"processed{movie.Index}.eer");
+            var metadata=new Movie(movie.ProcessingPath,Root,[]){OptionsMovement=new(),OptionsCTF=new(),MeanFrameMovement=1.2m,CTFResolutionEstimate=3.1m};metadata.SaveMeta();
+            movie.MetadataPath=metadata.XMLPath;movie.AveragePath=metadata.AveragePath;movie.EnhancedPath=metadata.AverageDenoisedPath;movie.MaskPath=metadata.MaskPath;
+            movie.ParticleStackPath=Path.Combine(Root,$"{movie.Index}_warp.mrcs");movie.Particles=2;movie.Picks=2;
+            foreach(string path in new[]{movie.AveragePath,movie.EnhancedPath,movie.ParticleStackPath,movie.ExtractedStarPath})
+            {Directory.CreateDirectory(Path.GetDirectoryName(path)!);File.WriteAllText(path,"data_\n");}
+            MovieJunk.WriteMask(metadata.MaskPath,new bool[16*16],16,16);return movie;
+        }
+        public string Gain(string name="gain.mrc"){string path=Path.Combine(Root,name);File.WriteAllText(path,"reference");return path;}
+        /// <summary>The task queue, its folders made at first use.</summary>
+        public QueueLayout Layout{get{if(_layout==null){_layout=new(Identity.QueueDirectory);_layout.EnsureDirectories();}return _layout;}}
+        private QueueLayout? _layout;
+        public void Dispatch(WarpSession? session=null)=>Invoke(session??Session,"Dispatch",new TaskQueue(Layout),CancellationToken.None);
+        public void Collect()=>Invoke(Session,"CollectCompletions",Layout,CancellationToken.None);
+        public string[] PendingStages(WarpMovie movie)=>(string[])Invoke(Session,"PendingStages",movie)!;
+        public TaskItem Task()=>(TaskItem)Invoke(Session,"MakeTask","motion",0,Array.Empty<global::Warp.Tools.NamedSerializableObject>())!;
+        public void OutputFolders()=>Directory.CreateDirectory(Path.Combine(Session.Settings.OutputPath,"input"));
+        /// <summary>A run cancelled before its first tick: what Start does, without processing anything.</summary>
+        public async Task StartAndStop(WarpSession? session=null)
+        {
+            using var cancelled=new CancellationTokenSource();cancelled.Cancel();
+            await Manager.RunAsync(Identity,(session??Session).Settings,cancelled.Token);
+        }
+        public TaskItem[] PendingTasks()=>SessionServiceTests.PendingTasks(Layout);
+        public void ClearPending(){foreach(string file in Directory.GetFiles(Layout.Pending))File.Delete(file);}
+        public void SetRunning(bool running)=>SetField(Session,"<Running>k__BackingField",running);
+        /// <summary>A worker's record of a task that finished, or with <paramref name="error"/> one that failed for good.</summary>
+        public void Finished(string taskId,string? error=null,int completed=0)=>
+            File.WriteAllText(Path.Combine(error==null?Layout.Done:Layout.Poisoned,taskId+".json"),error==null?"{}":new TaskItem{TaskId=taskId,Error=error,CompletedCommands=completed}.ToJson());
+        /// <summary>A movie of <paramref name="bytes"/> bytes in raw/, and a link to it in links/.</summary>
+        public (string Link,string Target) LinkMovie(int bytes)
+        {
+            string target=Path.Combine(Root,"raw","exposure.mrc"),link=Path.Combine(Root,"links","exposure.mrc");
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);Directory.CreateDirectory(Path.GetDirectoryName(link)!);
+            File.WriteAllBytes(target,new byte[bytes]);File.CreateSymbolicLink(link,target);return (link,target);
         }
         public void Dispose(){Manager.Dispose();if(Directory.Exists(Root))Directory.Delete(Root,true);}
     }

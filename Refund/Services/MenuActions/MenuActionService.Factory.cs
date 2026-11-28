@@ -1,6 +1,7 @@
 using Microsoft.FluentUI.AspNetCore.Components;
 using Refund.DataModel;
 using Refund.DataModel.ReadOnly;
+using Refund.Services.Core.DataManager;
 using Refund.Services.Core.Session;
 using Refund.Utils;
 using Icons = Microsoft.FluentUI.AspNetCore.Components.Icons;
@@ -380,14 +381,16 @@ public partial class MenuActionService
         #region Clear failed
 
         {
-            if (instances.Any(i => i.SubJobs.Any(j =>
-                    j.Status is JobStatus.Failed or JobStatus.Aborted or JobStatus.Interrupted)))
+            // Resumable sub-jobs (a paused or error-stopped Warp session) are kept, and the name says so when there are any.
+            if (instances.Any(i => i.SubJobs.Any(DataManager.IsClearedAsFailed)))
             {
+                string kept = instances.Any(i => i.SubJobs.Any(j => j.IsResumable && j.Status is JobStatus.Failed or JobStatus.Aborted or JobStatus.Interrupted))
+                    ? " (keeps resumable sessions)" : "";
                 var actionClearFailed = new MenuAction()
                 {
                     Name = instances.Count() > 1 ?
-                               $"Clear failed in {instances.Count()} instances" :
-                               "Clear failed",
+                               $"Clear failed and aborted in {instances.Count()} instances{kept}" :
+                               $"Clear failed and aborted{kept}",
                     NeedsConfirmation = true,
                     Appearance = null,
                     TextColor = "var(--error)",
@@ -404,7 +407,7 @@ public partial class MenuActionService
                             try
                             {
                                 await _dataManager.ClearFailedFactoryInstance(_session.User, instance);
-                                _ = _toastService.ShowSuccessToastAsync($"{instance.QualifiedName} cleared (failed)");
+                                _ = _toastService.ShowSuccessToastAsync($"{instance.QualifiedName} cleared (failed and aborted)");
                             }
                             catch (Exception exc)
                             {

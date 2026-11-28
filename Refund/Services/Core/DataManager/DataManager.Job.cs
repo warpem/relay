@@ -103,6 +103,7 @@ public partial class DataManager
     public Task UpdateJobParameters(ReadOnlyUser user, ReadOnlyJob job, Action<Job> updateAction) =>
         UpdateJob(user, job, mutable =>
         {
+            EnsureCanModifyWarp(ResolveUser(user.Id), mutable);
             EnsureNoPendingExecutions([mutable], $"Job {mutable.QualifiedName}", allowWaitingDependents: true);
             updateAction(mutable);
         });
@@ -122,13 +123,15 @@ public partial class DataManager
     public async Task DeleteJob(ReadOnlyUser user, ReadOnlyJob job)
     {
         Job deletedJob = null;
-        await ExecuteSpaceChange(job.Space, async () =>
+        IDisposable removal = null;
+        var deleting = ExecuteSpaceChange(job.Space, async () =>
         {
             try
             {
                 var originalUser = ResolveUser(user.Id);
                 var originalJob = ResolveJob(job.Space.Project.Id, job.Space.Id, job.Id);
                 deletedJob = originalJob;
+                EnsureCanModifyWarp(originalUser, originalJob);
 
                 EnsureNoPendingExecutions([originalJob], $"Job {originalJob.QualifiedName}");
 
@@ -156,8 +159,9 @@ public partial class DataManager
                         "This job belongs to a factory instance and cannot be deleted directly. " +
                         "Delete the factory instance instead.");
 
+                // Nothing loads the session again while its folder is being deleted, which would recreate the folder.
                 if (originalJob is Refund.Jobs.Fs.Warp.WarpJob warpJob)
-                    WarpSessions.Remove(warpJob.Identity);
+                    removal = WarpSessions.BeginRemoval(warpJob.Identity);
 
                 // Delete the job from the data model
                 _dataRepository.DeleteJob(originalUser, originalJob);
@@ -169,9 +173,14 @@ public partial class DataManager
             }
         });
 
-        // Physical deletion can take time, so we don't want to block
-        // This runs in a separate task to avoid blocking the UI while files are deleted
-        await Task.Run(deletedJob.DeleteWorkingDirectory);
+        try
+        {
+            await deleting;
+            // Physical deletion can take time, so we don't want to block
+            // This runs in a separate task to avoid blocking the UI while files are deleted
+            await Task.Run(deletedJob.DeleteWorkingDirectory);
+        }
+        finally { removal?.Dispose(); }
 
         await JobDeleted.InvokeHierarchy(job, GroupName.JobHierarchy(job.Space.Project.Id, job.Space.Id, job.Id));
     }
@@ -371,13 +380,12 @@ public partial class DataManager
             Job originalJob = null;
             await UpdateJob(user, job, resolvedJob =>
             {
+                EnsureCanModifyWarp(originalUser, resolvedJob);
                 EnsureNoPendingExecutions(
                     [resolvedJob],
                     $"Job {resolvedJob.QualifiedName}",
                     allowClearingDependents: true,
                     allowWaitingDependents: true);
-                if (resolvedJob is Refund.Jobs.Fs.Warp.WarpJob warpJob)
-                    WarpSessions.Remove(warpJob.Identity);
                 resolvedJob.AddEvent(EventType.ClearingStarted, originalUser);
                 resolvedJob.Status = JobStatus.Clearing;
                 originalJob = resolvedJob;
@@ -399,8 +407,11 @@ public partial class DataManager
     {
         try
         {
-            // Directory deletion is synchronous and can be slow, so keep it off the request context.
-            await Task.Run(originalJob.Clear);
+            // The session leaves memory only now that the job is Clearing, so a view opening meanwhile cannot load it
+            // again; it may again once the job reads as Building. Saving a large one takes a while: no lock is held.
+            using (originalJob is Refund.Jobs.Fs.Warp.WarpJob warpJob ? await Task.Run(() => WarpSessions.BeginRemoval(warpJob.Identity)) : null)
+                // Directory deletion is synchronous and can be slow, so keep it off the request context.
+                await Task.Run(originalJob.Clear);
 
             // After successful clearing, transition the job back to the Building state
             await UpdateJob(user, job, resolvedJob =>
@@ -462,6 +473,7 @@ public partial class DataManager
         {
             var originalUser = ResolveUser(user.Id);
             var mutableJob = ResolveJob(job.Space.Project.Id, job.Space.Id, job.Id);
+            EnsureCanModifyWarp(originalUser, mutableJob);
             if (!mutableJob.CanTransitionState(JobStatus.Aborting))
                 throw new Exception($"Job cannot be aborted from its current state ({mutableJob.Status}).");
 
@@ -480,6 +492,7 @@ public partial class DataManager
         {
             var originalUser = ResolveUser(user.Id);
             var originalJob = ResolveJob(job.Space.Project.Id, job.Space.Id, job.Id);
+            EnsureCanModifyWarp(originalUser, originalJob);
             await _queueRepository.ResizeWorkerGroupAsync(originalJob, desiredSize);
             _dataRepository.UpdateJob(originalUser, originalJob, _ => { });
         });
@@ -502,6 +515,7 @@ public partial class DataManager
     /// 4. Raises events to notify subscribers about the job status change
     ///
     /// Local execution means the job will run on the same machine where the Relay server is running.
+    /// A Warp session starts as <see cref="StartWarpJob"/> does, with the worker queue and pool size it is configured for.
     /// </remarks>
     public Task QueueLocalJob(ReadOnlyUser user, ReadOnlyJob job) =>
         QueueJob(user, job, _queueRepository.LocalQueue.AsReadOnly());
@@ -523,14 +537,33 @@ public partial class DataManager
     ///
     /// Cluster execution means the job will run on a remote computing cluster,
     /// which typically offers more computational resources than the local machine.
+    /// Jobs that control their own execution, such as Warp sessions, run only in Relay, so a cluster queue refuses them.
     /// </remarks>
     public Task QueueClusterJob(ReadOnlyUser user, ReadOnlyJob job, ReadOnlyJobQueue queue) =>
         QueueJob(user, job, queue);
+
+    /// <summary>A Warp session runs in Relay and sends its GPU workers to its own worker queue, so it is queued only locally.</summary>
+    private void EnsureWarpQueuedLocally(string session, int queueId, string queue)
+    {
+        if (queueId != _queueRepository.LocalQueue.Id)
+            throw new InvalidOperationException(
+                $"{session} is a Warp session: it runs in Relay and sends its GPU workers to its worker queue, " +
+                $"so it cannot be queued on {queue}. Queue it locally to start processing.");
+    }
 
     private async Task QueueJob(ReadOnlyUser user, ReadOnlyJob job, ReadOnlyJobQueue queue)
     {
         try
         {
+            // A Warp session starts as Start processing does, on the workers it is configured for: the generic path
+            // would skip its settings and worker queue.
+            if (job is Refund.Jobs.Fs.Warp.ReadOnlyWarpJob warp)
+            {
+                EnsureWarpQueuedLocally(job.QualifiedName, queue.Id, queue.QualifiedName);
+                await StartWarpJob(user, warp);
+                return;
+            }
+
             await ExecuteWithLock(async () =>
             {
                 var originalUser = ResolveUser(user.Id);

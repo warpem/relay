@@ -920,11 +920,12 @@ public class Refine3D : RelionJob, IClusterJob, IPooledJob, IPoolStatus
 
     /// <summary>
     /// Wraps a fully-composed argument set into a refinement pool worker command: cd into the run
-    /// directory, then launch one --half 1 and one --half 2 relion_refine_pool process. The manager
-    /// refuses to start without at least one of each half, so pairing them per worker guarantees both
-    /// are present as soon as any worker is up. GPU: both halves share the one granted GPU via
-    /// --gpu "" --gpu_shares 2 (bare --gpu would swallow the next token; gpu_shares=2 splits VRAM
-    /// between the two halves). Public seam so it is unit-testable without a connected port graph.
+    /// directory, then launch one --half 1 and one --half 2 relion_refine_pool process and wait for
+    /// both, ending with a failed one's status. The manager refuses to start without at least one of
+    /// each half, so pairing them per worker guarantees both are present as soon as any worker is up.
+    /// GPU: both halves share the one granted GPU via --gpu "" --gpu_shares 2 (bare --gpu would
+    /// swallow the next token; gpu_shares=2 splits VRAM between the two halves). Public seam so it is
+    /// unit-testable without a connected port graph.
     /// </summary>
     public string ComposeWorkerCommand(Dictionary<string, string> args)
     {
@@ -936,13 +937,11 @@ public class Refine3D : RelionJob, IClusterJob, IPooledJob, IPoolStatus
 
         string gpu = IsGpuPool ? " --gpu \"\" --gpu_shares 2" : "";
 
-        return string.Join("\n", new[]
+        return string.Join("\n", JobTools.ComposeBackgroundAndWait(new[]
         {
-            $"cd {RunDirectory}",
-            $"relion_refine_pool {flat}{gpu} --worker --half 1 &",
-            $"relion_refine_pool {flat}{gpu} --worker --half 2 &",
-            "wait",
-        });
+            $"relion_refine_pool {flat}{gpu} --worker --half 1",
+            $"relion_refine_pool {flat}{gpu} --worker --half 2",
+        }).Prepend($"cd {RunDirectory}"));
     }
 
     #endregion

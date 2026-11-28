@@ -222,23 +222,10 @@ public sealed record WarpExportCard(int Micrographs, long Particles, double? Med
         }
         var defoci = items.Select(i => i.Defocus).Where(d => d.HasValue && double.IsFinite(d.Value)).Select(d => d.Value).ToArray();
 
-        // Particle positions per micrograph, in the average's pixels, in the order the STAR lists them. Micrographs are
-        // matched by name: particles name their movie, whose name the average shares.
-        var positions = new Dictionary<string, (List<float> X, List<float> Y)>();
-        if (manifest.Particles && File.Exists(starPath))
-        {
-            var table = new Star(starPath, "particles");
-            string[] names = table.GetColumn("rlnMicrographName"), x = table.GetColumn("rlnCoordinateX"), y = table.GetColumn("rlnCoordinateY");
-            for (int i = 0; names != null && x != null && y != null && i < table.RowCount; i++)
-            {
-                string name = Path.GetFileNameWithoutExtension(names[i]);
-                if (!positions.TryGetValue(name, out var list)) positions[name] = list = ([], []);
-                list.X.Add(float.Parse(x[i], CultureInfo.InvariantCulture)); list.Y.Add(float.Parse(y[i], CultureInfo.InvariantCulture));
-            }
-        }
         // Two micrographs a third and two thirds into the acquisition; for particles, among those with particles.
-        var candidates = items.Select(i => i.Path).Where(alias => !manifest.Particles || positions.ContainsKey(Path.GetFileNameWithoutExtension(alias))).ToArray();
+        var candidates = items.Where(i => !manifest.Particles || i.ParticleCount > 0).Select(i => i.Path).ToArray();
         var picks = candidates.Length <= 2 ? candidates : [candidates[candidates.Length / 3], candidates[2 * candidates.Length / 3]];
+        var positions = manifest.Particles && File.Exists(starPath) ? Positions(starPath, picks.Select(alias => Path.GetFileNameWithoutExtension(alias)).ToArray()) : new();
         var samples = new List<WarpExportCardSample>();
         foreach (string alias in picks)
         {
@@ -253,6 +240,78 @@ public sealed record WarpExportCard(int Micrographs, long Particles, double? Med
         }
         return new(manifest.MovieCount, manifest.ParticleCount, Median(items.Select(i => i.Resolution)), Median(items.Select(i => i.Motion)),
             defoci.Length > 0 ? defoci.Min() : null, defoci.Length > 0 ? defoci.Max() : null, samples.ToArray());
+    }
+
+    /// <summary>
+    /// The particle positions of the named micrographs, in the average's pixels and in the order the export's STAR lists
+    /// them. Its rows are read one at a time and only these micrographs' are kept: a large export holds tens of millions
+    /// of particles. Micrographs are matched by name: particles name their movie, whose name the average shares.
+    /// </summary>
+    private static Dictionary<string, (List<float> X, List<float> Y)> Positions(string starPath, string[] micrographs)
+    {
+        var positions = new Dictionary<string, (List<float> X, List<float> Y)>();
+        if (micrographs.Length == 0) return positions;
+        using var reader = new SpanLineReader(starPath);
+        ReadOnlySpan<char> line;
+        // The particles table's columns, in order; the line after them is its first row.
+        var columns = new List<string>();
+        bool table = false, loop = false, more;
+        while (more = reader.TryReadLineSpan(out line))
+        {
+            var trimmed = line.Trim();
+            if (!table) { table = trimmed.StartsWith("data_particles"); continue; }
+            if (!loop) { loop = trimmed.StartsWith("loop_"); continue; }
+            if (trimmed.Length == 0) continue;
+            if (trimmed[0] != '_') break;
+            int end = trimmed.IndexOfAny(' ', '\t');
+            columns.Add(trimmed[1..(end < 0 ? trimmed.Length : end)].ToString());
+        }
+        int name = columns.IndexOf("rlnMicrographName"), x = columns.IndexOf("rlnCoordinateX"), y = columns.IndexOf("rlnCoordinateY");
+        if (name < 0 || x < 0 || y < 0) return positions;
+        ReadOnlySpan<int> wanted = [name, x, y];
+        Span<Range> values = stackalloc Range[3];
+        // The table ends at the first line that is not one of its rows: a blank line, a comment, the next table.
+        for (; more && Split(line, wanted, values) == columns.Count; more = reader.TryReadLineSpan(out line))
+        {
+            var micrograph = Path.GetFileNameWithoutExtension(line[values[0]]);
+            foreach (string sample in micrographs)
+                if (micrograph.SequenceEqual(sample))
+                {
+                    if (!positions.TryGetValue(sample, out var list)) positions[sample] = list = ([], []);
+                    list.X.Add(float.Parse(line[values[1]], CultureInfo.InvariantCulture)); list.Y.Add(float.Parse(line[values[2]], CultureInfo.InvariantCulture));
+                    break;
+                }
+        }
+        return positions;
+    }
+
+    /// <summary>
+    /// Splits a STAR row as Warp's reader does (a quoted value may hold spaces) without copying it: the values of
+    /// <paramref name="columns"/>, unquoted, as ranges of the row in <paramref name="values"/>. Returns how many values
+    /// the row has, or -1 when a quote is not closed.
+    /// </summary>
+    private static int Split(ReadOnlySpan<char> row, ReadOnlySpan<int> columns, Span<Range> values)
+    {
+        for (int count = 0, cursor = 0; ; count++)
+        {
+            while (cursor < row.Length && char.IsWhiteSpace(row[cursor])) cursor++;
+            if (cursor == row.Length || row[cursor] == '#') return count;
+            int start = cursor, end;
+            if (row[cursor] is '\'' or '"')
+            {
+                char quote = row[cursor];
+                start = ++cursor;
+                while (cursor < row.Length && !(row[cursor] == quote && (cursor + 1 == row.Length || char.IsWhiteSpace(row[cursor + 1])))) cursor++;
+                if (cursor == row.Length) return -1;
+                end = cursor++;
+            }
+            else
+            {
+                while (cursor < row.Length && !char.IsWhiteSpace(row[cursor])) cursor++;
+                end = cursor;
+            }
+            for (int c = 0; c < columns.Length; c++) if (columns[c] == count) values[c] = start..end;
+        }
     }
 }
 

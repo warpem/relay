@@ -164,6 +164,17 @@ public class ClusterSchedulerParsingTests
     }
 
     [Theory]
+    [InlineData("PREEMPTED|", true)]
+    [InlineData("NODE_FAIL|", false)]
+    [InlineData("TIMEOUT|", false)]
+    public void ParseBackendObservation_SlurmReportsPreemptionDistinctly(string output, bool preempted)
+    {
+        var observation = Queue(ClusterScheduler.Slurm).ParseBackendObservation(output);
+        Assert.Equal(BackendObservationKind.Failed, observation.Kind);
+        Assert.Equal(preempted, observation.Preempted);
+    }
+
+    [Theory]
     [InlineData("job_state = F\nExit_status = 0", BackendObservationKind.Succeeded)]
     [InlineData("job_state = F\nExit_status = 137", BackendObservationKind.Failed)]
     public void ParseBackendObservation_PbsUsesTerminalExitStatus(

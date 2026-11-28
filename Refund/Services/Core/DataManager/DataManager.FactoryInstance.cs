@@ -192,6 +192,7 @@ public partial class DataManager
                 foreach (var jobId in originalInst.SubJobIds)
                 {
                     var job = originalSpace.FindJob(jobId);
+                    if (job != null) EnsureCanModifyWarp(originalUser, job);
                     if (job != null && !job.CanTransitionState(JobStatus.Deleted))
                         throw new Exception(
                             $"Sub-job {job.QualifiedName} cannot be deleted (status: {job.Status}). " +
@@ -315,12 +316,16 @@ public partial class DataManager
     /// Queues all Building sub-jobs of a factory instance for execution.
     /// Each sub-job is assigned to a queue via queueAssignments (jobId -> queueId).
     /// Jobs assigned to queue -1 go to the local queue; others go to the matching cluster queue.
+    /// A Warp session starts as Start processing does, and only locally. Every sub-job is checked before any is queued,
+    /// so a refused session leaves the whole instance as it was.
     /// </summary>
     public async Task RunFactoryInstance(
         ReadOnlyUser user, ReadOnlyFactoryInstance instance,
         Dictionary<int, int> queueAssignments)
     {
         var queuedJobSnapshots = new List<ReadOnlyJob>();
+        // Sessions whose settings were applied, saved once the lock is released.
+        var applied = new List<Refund.Services.Warp.WarpSessionLease>();
 
         await ExecuteWithLock(async () =>
         {
@@ -331,6 +336,7 @@ public partial class DataManager
                 var originalInst = originalSpace.FindFactoryInstance(instance.Id)
                     ?? throw new Exception($"Factory instance {instance.Id} not found");
 
+                var toQueue = new List<(Job Job, JobQueue Queue)>();
                 foreach (var jobId in originalInst.SubJobIds)
                 {
                     var job = originalSpace.FindJob(jobId);
@@ -344,13 +350,27 @@ public partial class DataManager
                         queueId = _queueRepository.LocalQueue.Id; // default to local
 
                     var queue = ResolveQueue(queueId);
-
-                    _dataRepository.UpdateJob(originalUser, job, j =>
+                    if (job is Refund.Jobs.Fs.Warp.WarpJob session)
                     {
-                        j.QueueId = queueId;
-                    });
+                        EnsureWarpQueuedLocally(job.QualifiedName, queue.Id, queue.QualifiedName);
+                        applied.Add(AcceptWarpStart(originalUser, session, session.PoolQueueId, session.NGpus));
+                    }
+                    toQueue.Add((job, queue));
+                }
 
-                    await _queueRepository.QueueJobAsync(job, queue);
+                foreach (var (job, queue) in toQueue)
+                {
+                    if (job is Refund.Jobs.Fs.Warp.WarpJob warpJob)
+                        await QueueAcceptedWarpStart(originalUser, warpJob);
+                    else
+                    {
+                        _dataRepository.UpdateJob(originalUser, job, j =>
+                        {
+                            j.QueueId = queue.Id;
+                        });
+
+                        await _queueRepository.QueueJobAsync(job, queue);
+                    }
                     queuedJobSnapshots.Add(job.AsReadOnly());
                 }
 
@@ -361,12 +381,16 @@ public partial class DataManager
             }
             catch (Exception e)
             {
+                foreach (var lease in applied) lease.Dispose();
+                applied.Clear();
                 Log.ForContext<DataManager>().Error(e,
                     "Failed to run factory instance {InstanceId} by user {UserId}",
                     instance.Id, user.Id);
                 throw;
             }
         });
+        try { foreach (var lease in applied) await FlushWarpSession(lease); }
+        finally { foreach (var lease in applied) lease.Dispose(); }
 
         foreach (var job in queuedJobSnapshots)
         {
@@ -399,13 +423,20 @@ public partial class DataManager
     }
 
     /// <summary>
-    /// Clears failed, aborted, or interrupted sub-jobs of a factory instance back to Building.
-    /// Delegates to ClearJob for each qualifying sub-job.
+    /// Whether "Clear failed and aborted" clears <paramref name="job"/>: it failed, was aborted or was interrupted, and
+    /// nothing resumes from what it kept (a stopped Warp session does, so only Clear all removes its results).
+    /// </summary>
+    public static bool IsClearedAsFailed(ReadOnlyJob job) =>
+        job.Status is JobStatus.Failed or JobStatus.Aborted or JobStatus.Interrupted && !job.IsResumable;
+
+    /// <summary>
+    /// Clears failed, aborted, or interrupted sub-jobs of a factory instance back to Building, except resumable ones
+    /// (<see cref="IsClearedAsFailed"/>). Delegates to ClearJob for each qualifying sub-job.
     /// </summary>
     public async Task ClearFailedFactoryInstance(ReadOnlyUser user, ReadOnlyFactoryInstance instance)
     {
         var jobsToClear = instance.SubJobs
-            .Where(j => j.Status is JobStatus.Failed or JobStatus.Aborted or JobStatus.Interrupted)
+            .Where(IsClearedAsFailed)
             .ToList();
 
         foreach (var job in jobsToClear)

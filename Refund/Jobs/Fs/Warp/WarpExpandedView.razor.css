@@ -65,6 +65,7 @@
     animation: warp-pulse 2.4s ease-out infinite;
 }
 .pending .run-label i { background: var(--w-warn); }
+.failed .run-label i { background: var(--w-bad); }
 @keyframes warp-pulse { 0% { transform: scale(.6); opacity: .6; } 100% { transform: scale(1.4); opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .running .run-label i::after { animation: none; } }
 .session-identity { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--w-text-s); color: var(--w-muted); }
@@ -76,6 +77,9 @@
 /* Processed's speed, under its count; the line is kept while there is no estimate so the header does not jump. */
 .stat dd.stat-rate { font-size: var(--w-text-s); font-weight: 400; color: var(--w-muted); }
 .stat.warning dd, .stat.warning dt { color: var(--w-warn); }
+/* The worker detail can be the longest figure by far; past the usual "2 pending · 6 submitted" it is cut (the tooltip has
+   it all) rather than squeezing every other figure into its neighbours. */
+.stat.workers dd.stat-rate { max-width: 12em; overflow: hidden; text-overflow: ellipsis; }
 .stat.danger dd, .stat.danger dt { color: var(--w-bad); }
 .training-link, .error-link { border: 0; padding: 0; background: none; color: inherit; font-weight: inherit; cursor: pointer; text-align: left; }
 .training-link:hover, .error-link:hover { text-decoration: underline; }

@@ -440,7 +440,7 @@ public class RelayMcpTools(IHttpContextAccessor contextAccessor, DataManager dat
         return new OkDto(true);
     }
 
-    [McpServerTool(Name = "resize_job_pool"), Description("Set the worker count of a running pooled job (at least 1). Excess workers are canceled immediately, without waiting for their tasks to finish. Changes only the current run; the lifetime submission limit remains unchanged. Use get_job to inspect the current pool.")]
+    [McpServerTool(Name = "resize_job_pool"), Description("Set the worker count of a running pooled job (at least 1). Excess workers are canceled immediately, without waiting for their tasks to finish. Changes only the current run; a target above the run's highest so far adds that many workers' share of the submission limit; shrinking and growing back adds none. Use get_job to inspect the current pool.")]
     public async Task<OkDto> ResizeJobPool(
         [Description("The project id.")] int projectId,
         [Description("The space id.")] int spaceId,
@@ -561,7 +561,7 @@ public class RelayMcpTools(IHttpContextAccessor contextAccessor, DataManager dat
         return new OkDto(true);
     }
 
-    [McpServerTool(Name = "queue_job"), Description("Queue a job to run. Omit queueId for the local queue; pass a cluster queue id from list_queues.")]
+    [McpServerTool(Name = "queue_job"), Description("Queue a job to run. Omit queueId for the local queue; pass a cluster queue id from list_queues. A Warp session takes no queueId: it starts or resumes processing on its GPU worker queue, so first set PoolQueueId (an external GPU scheduler queue from list_queues) and NGpus with configure_job.")]
     public async Task<OkDto> QueueJob(
         [Description("The project id.")] int projectId,
         [Description("The space id.")] int spaceId,

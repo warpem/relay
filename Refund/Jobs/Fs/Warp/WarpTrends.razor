@@ -47,11 +47,11 @@
                 </div>
                 <div class="plot-frame">
                     @Plot(row)
-                    @if (row == Ctf && !_hasWindowCtfResults)
+                    @if (row == Ctf && !_hasWindowCtfEstimates)
                     {
                         <div class="pending-window">
-                            <span>No CTF results in this window yet</span>
-                            @if (_latestCtfIndex >= 0)
+                            <span>@(_hasWindowCtfResults ? "No CTF resolution estimates in this window" : "No CTF results in this window yet")</span>
+                            @if (!_hasWindowCtfResults && _latestCtfIndex >= 0)
                             {
                                 <FluentButton Appearance="ButtonAppearance.Subtle" OnClick="@(() => ShowAround(_latestCtfIndex))">Show latest results</FluentButton>
                             }
@@ -125,6 +125,10 @@
     private static readonly WarpStage[] RequiredStages = [WarpStage.Ctf, WarpStage.Ctf, WarpStage.Motion, WarpStage.Ctf, WarpStage.Extract];
     private static readonly double[] AxisFloors = [10, 20, 5, 1600, 400];
     private readonly List<ScatterPoint>[] _points = [[], [], [], [], []];
+    // Each point carries its movie's index, boxed once per movie. SingleAxisScatter compares metadata by reference and
+    // sends a window again when any differs, and most new plot versions change no plotted value: the same box keeps an
+    // unchanged point equal without holding on to the movie row it came from.
+    private readonly List<object> _indices = [];
     private readonly double[] _axisMax = new double[Labels.Length];
     // Tracks for parameters the applied settings don't produce stay hidden: ice without thickness fitting, particles
     // without picking.
@@ -132,7 +136,7 @@
         .Where(m => m switch { Ice => Session.Settings.FitThickness, Particles => Session.Settings.PickingEnabled, _ => true }).ToArray();
     private int _start, _end, _count, _projectionVersion;
     private int _latestCtfIndex = -1;
-    private bool _hasWindowCtfResults;
+    private bool _hasWindowCtfResults, _hasWindowCtfEstimates;
     private int _catalogVersion = -1, _plotVersion = -1, _previousWindow = -1, _previousCenter = -1;
     private bool SelectedInWindow => SelectedIndex >= _start && SelectedIndex < _end;
     private string SelectedPercent => ((_count == 0 ? 0 : (SelectedIndex - _start + .5) / _count) * 100).ToString("F5", CultureInfo.InvariantCulture);
@@ -221,7 +225,8 @@
         _plotVersion = Session.PlotVersion;
         _previousWindow = View.WindowSize;
         _previousCenter = View.CenterIndex ?? -1;
-        int total = Session.Movies.Count;
+        var movies = Session.Movies;
+        int total = movies.Count;
         // Last 200 / Last 1,000 end at the latest movie with results: movies discovered but not yet processed have
         // nothing to plot. Before any results, they end at the latest discovered.
         int latest = View.WindowSize > 0 && !View.CenterIndex.HasValue && Session.ProcessedEnd is > 0 and var processed ? processed : total;
@@ -230,7 +235,11 @@
         _end = _start + _count;
         _windowNotificationPending = _reportedWindow != Window;
         _latestCtfIndex = -1;
-        _hasWindowCtfResults = false;
+        _hasWindowCtfResults = _hasWindowCtfEstimates = false;
+        while (_indices.Count < _end) _indices.Add(_indices.Count);
+        // A movie's colour is the same on every track, and its status takes a few lookups: found once.
+        var colors = new System.Drawing.Color[_count];
+        for (int i = _start; i < _end; i++) colors[i - _start] = System.Drawing.ColorTranslator.FromHtml(Session.StatusColor(movies[i]));
         for (int metric = 0; metric < Labels.Length; metric++)
         {
             _points[metric].Clear();
@@ -240,22 +249,18 @@
             _axisMax[metric] = AxisFloors[metric];
             for (int i = 0; i < total; i++)
             {
-                double? value = Metric(Session.Movies[i], metric);
-                if (value.HasValue)
+                double? value = Metric(movies[i], metric);
+                if (value.HasValue) _axisMax[metric] = Math.Max(_axisMax[metric], Math.Ceiling(value.Value));
+                // A CTF result without a resolution estimate is a result all the same.
+                if (metric == Ctf && movies[i].Done.HasFlag(WarpStage.Ctf))
                 {
-                    _axisMax[metric] = Math.Max(_axisMax[metric], Math.Ceiling(value.Value));
-                    if (metric == Ctf)
-                    {
-                        _latestCtfIndex = i;
-                        if (i >= _start && i < _end) _hasWindowCtfResults = true;
-                    }
+                    _latestCtfIndex = i;
+                    if (i >= _start && i < _end) { _hasWindowCtfResults = true; _hasWindowCtfEstimates |= value.HasValue; }
                 }
             }
             for (int i = _start; i < _end; i++)
             {
-                var movie = Session.Movies[i];
-                var color = System.Drawing.ColorTranslator.FromHtml(Session.StatusColor(movie));
-                _points[metric].Add(new ScatterPoint(Metric(movie, metric), color, movie));
+                _points[metric].Add(new ScatterPoint(Metric(movies[i], metric), colors[i - _start], _indices[i]));
             }
         }
         _projectionVersion++;
@@ -294,12 +299,13 @@
         var movie = Session.Movies[SelectedIndex];
         double? value = Metric(movie, metric);
         string label = $"#{SelectedIndex + 1:N0} ";
-        if (!value.HasValue) return label + "pending";
-        string reading = value.Value.ToString(metric switch { Ctf or Motion => "F2", Signal => "F1", _ => "N0" });
+        if (!movie.Done.HasFlag(RequiredStages[metric])) return label + "pending";
+        // Warp gives no CTF fit resolution where the fit quality never held up over an oscillation.
+        string reading = value.HasValue ? value.Value.ToString(metric switch { Ctf or Motion => "F2", Signal => "F1", _ => "N0" }) : metric == Ctf ? "no estimate" : "—";
         return label + (Session.ActiveStale(movie).HasFlag(RequiredStages[metric]) ? reading + " (previous settings)" : reading);
     }
 
-    private Task OnPointClicked(ScatterPoint point) => point.Metadata is WarpMovie movie ? SelectedIndexChanged.InvokeAsync(movie.Index) : Task.CompletedTask;
+    private Task OnPointClicked(ScatterPoint point) => point.Metadata is int index ? SelectedIndexChanged.InvokeAsync(index) : Task.CompletedTask;
 
     public async ValueTask DisposeAsync()
     {

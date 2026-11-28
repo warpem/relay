@@ -32,6 +32,9 @@ public sealed class MockWorkerEndToEndTests
             Assert.Equal(22,enhanced.Dimensions.X);Assert.Equal(22,enhanced.Dimensions.Y);
             Assert.Equal((float)fixture.Session.Settings.TargetPixelSize,average.PixelSize.X,5);
             Assert.Equal(MovieDenoising.Sampling((float)fixture.Session.Settings.TargetPixelSize),enhanced.PixelSize.X,5);
+            // Its sides were rounded to even pixels: picks on it are converted by its own size, not the nominal 6 Å.
+            Assert.Equal(average.Dimensions.X*(double)fixture.Session.Settings.TargetPixelSize/enhanced.Dimensions.X,m.EnhancedPixelSize,4);
+            Assert.Equal(average.Dimensions.Y*(double)fixture.Session.Settings.TargetPixelSize/enhanced.Dimensions.Y,m.EnhancedPixelSizeY,4);
             // The default bounds keep every pick; the extracted list is in the stack's order.
             Assert.Equal(m.Picks,m.Particles);Assert.Equal(m.Particles,stack.Dimensions.Z);Assert.Equal(m.Particles,new Star(m.ExtractedStarPath).RowCount);
             Assert.Equal(fixture.Session.Settings.Box,stack.Dimensions.X);
@@ -43,6 +46,7 @@ public sealed class MockWorkerEndToEndTests
             using var spectrum=Image.FromFile(metadata.PowerSpectrumPath);Assert.True(spectrum.Dims.X>0);Assert.True(spectrum.GetHost(Intent.Read)[0].All(float.IsFinite));
         });
         Assert.True(fixture.Session.Model>0);Assert.All(initial,m=>Assert.Equal(fixture.Session.Model,m.DenoiseModel));Assert.Equal(0,fixture.Session.OlderModelMovies);
+        Assert.All(initial,m=>Assert.True(m.DenoiseRevision>0));
         var model=Assert.Single(Directory.GetFiles(Path.Combine(fixture.Identity.SessionDirectory,"models")));
         using(var marker=JsonDocument.Parse(File.ReadAllText(model)))
         {
@@ -72,7 +76,7 @@ public sealed class MockWorkerEndToEndTests
         await fixture.UntilAsync(()=>fixture.Session.Complete==2&&fixture.Session.Movies.All(m=>m.ExtractionRevision>initial[m.Index].ExtractionRevision));
         Assert.All(fixture.Session.Movies,m=>
         {
-            Assert.Equal(initial[m.Index].PickingRevision,m.PickingRevision);Assert.Equal(initial[m.Index].CtfRevision,m.CtfRevision);
+            Assert.Equal(initial[m.Index].PickingRevision,m.PickingRevision);Assert.Equal(initial[m.Index].CtfRevision,m.CtfRevision);Assert.Equal(initial[m.Index].DenoiseRevision,m.DenoiseRevision);
             Assert.Equal(ParticleScores(m.ParticleStarPath).Count(c=>c>=.45&&c<=.85),m.Particles);
             Assert.All(ParticleScores(m.ExtractedStarPath),c=>Assert.InRange(c,.45,.85));
             if(m.Particles>0)
@@ -104,6 +108,8 @@ public sealed class MockWorkerEndToEndTests
         Assert.All(fixture.Session.Movies,m=>
         {
             Assert.Equal(initial[m.Index].MotionRevision,m.MotionRevision);Assert.Equal(averageWrites[m.Id],File.GetLastWriteTimeUtc(m.AveragePath));
+            // Denoising follows CTF estimation, so it is redone and its micrograph's views reload.
+            Assert.True(m.DenoiseRevision>initial[m.Index].DenoiseRevision);
             Assert.Equal(fixture.Session.Settings.TargetPixelSize*2/3m,new Movie(m.ProcessingPath).OptionsCTF.RangeMax);
         });
         Assert.Equal(total,new Star(export.StarPath,"particles").RowCount);
@@ -124,6 +130,25 @@ public sealed class MockWorkerEndToEndTests
         await fixture.UntilAsync(()=>fixture.Session.Complete==2&&fixture.Session.Failed==0);
         var repaired=fixture.Session.Movies[failed.Index];Assert.Equal(motion,repaired.MotionRevision);Assert.Equal(ctf,repaired.CtfRevision);
         Assert.True(repaired.Done.HasFlag(WarpStage.Extract));Assert.True(File.Exists(repaired.ParticleStackPath));
+    }
+
+    [Fact]
+    public async Task UnreadableMetadataFailsTheTaskInsteadOfBeingSavedOverWithDefaults()
+    {
+        await using var fixture=new Fixture();fixture.WriteMovie("first.mrc");fixture.WriteMovie("second.mrc");
+        await fixture.StartAsync();
+        await fixture.UntilAsync(()=>fixture.Session.Movies.Count==2&&fixture.Session.Complete==2);
+        await fixture.StopAsync();
+        var movie=fixture.Session.Movies[0];long extraction=movie.ExtractionRevision;
+        byte[] whole=File.ReadAllBytes(movie.MetadataPath),truncated=whole[..(whole.Length/2)];
+        File.WriteAllBytes(movie.MetadataPath,truncated);
+        // New score bounds redo extraction alone, which adds its options to the metadata and saves it.
+        fixture.Session.Apply(fixture.Session.Settings with{ParticleBounds=new(.45,.85,0,null)});
+        await fixture.StartAsync();
+        await fixture.UntilAsync(()=>fixture.Session.Failed==1||fixture.Session.Movies[0].ExtractionRevision>extraction);
+        movie=fixture.Session.Movies[0];
+        Assert.True(movie.Failed,"extraction saved defaults over the unreadable metadata");Assert.Contains("cannot be read",movie.Error);
+        Assert.Equal(truncated,File.ReadAllBytes(movie.MetadataPath));
     }
 
     static double[] ParticleScores(string path)=>new Star(path).GetColumn("rlnAutopickFigureOfMerit").Select(s=>double.Parse(s,CultureInfo.InvariantCulture)).ToArray();

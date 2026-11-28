@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Refund.DataModel;
 using Refund.JobQueues;
+using Refund.Utils;
 using Refund.Jobs.Fs.MotionCtf.MotionAndCTF2D;
 using EtomoJob = Refund.Jobs.Ts.Alignment.AlignEtomo.AlignEtomo;
 using RefineJob = Refund.Jobs.M.Refine.Refine;
@@ -236,15 +237,55 @@ public class PooledJobConfigurationTests
 
         var cmd = ((IPooledJob)job).GetWorkerCommand(0);
 
-        // One WarpWorker2 invocation per worker process, each backgrounded, then a single wait.
+        // One WarpWorker2 invocation per worker process, each backgrounded, then a wait for each.
         Assert.Equal(3, System.Text.RegularExpressions.Regex.Matches(cmd, "WarpWorker2 ").Count);
-        Assert.Equal(3, System.Text.RegularExpressions.Regex.Matches(cmd, " &").Count);
-        Assert.Contains("\nwait", cmd);
+        Assert.Equal(3, System.Text.RegularExpressions.Regex.Matches(cmd, " &$", System.Text.RegularExpressions.RegexOptions.Multiline).Count);
+        Assert.Equal(3, System.Text.RegularExpressions.Regex.Matches(cmd, "\nwait \"\\$pid").Count);
 
-        // Each process gets a distinct, globally-unique worker id (…-<device>-<index>).
-        Assert.Contains("-0-0\"", cmd);
-        Assert.Contains("-0-1\"", cmd);
-        Assert.Contains("-0-2\"", cmd);
+        // Each process gets a distinct, globally-unique worker id (…-<device>-<index>), and each relaunch of it another.
+        Assert.Contains("-0-0" + JobTools.RelaunchSuffix + "\"", cmd);
+        Assert.Contains("-0-1" + JobTools.RelaunchSuffix + "\"", cmd);
+        Assert.Contains("-0-2" + JobTools.RelaunchSuffix + "\"", cmd);
+        // A worker that exits with an error is relaunched (JobToolsBackgroundAndWaitTests; the script test below shows a
+        // sick one is not).
+        Assert.Contains($"-ge {Refund.Jobs.WarpToolsJobGpu.WorkerRelaunches} ]", cmd);
+    }
+
+    // The scheduler takes a pool worker job's outcome from this script's exit status, so a job whose
+    // workers crashed must not end as completed, and a worker that fails early must not cut the others
+    // short. Runs the script with a stub in place of WarpWorker2: the worker whose id ends in the given
+    // suffix fails at once with the sick-GPU code (which must not wait out a relaunch delay), the others
+    // finish a second later.
+    [Theory]
+    [InlineData("none", 0)]
+    [InlineData("-0", 3)]
+    public void WarpJobGpu_WorkerScript_WaitsForEveryWorkerAndFailsWhenOneDid(string failingWorker, int expectedExitCode)
+    {
+        string root = Directory.CreateTempSubdirectory("relay-pool-worker-").FullName;
+        try
+        {
+            string stub = Path.Combine(Directory.CreateDirectory(Path.Combine(root, "bin")).FullName, "WarpWorker2");
+            File.WriteAllText(stub, """
+                #!/bin/sh
+                for id; do :; done   # the worker id is the last argument
+                case "$id" in *"$FAILING_WORKER") exit 3 ;; esac
+                sleep 1
+                echo "$id" >> finished
+                """);
+            File.SetUnixFileMode(stub, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            EnsurePopulated();
+            var job = new MotionAndCTF2D { Space = new Space { RootDirectory = root }, Id = 1, PerDevice = 2 };
+
+            var info = new System.Diagnostics.ProcessStartInfo("/bin/bash") { ArgumentList = { "-c", ((IPooledJob)job).GetWorkerCommand(0) } };
+            info.Environment["PATH"] = Path.GetDirectoryName(stub) + ":" + Environment.GetEnvironmentVariable("PATH");
+            info.Environment["FAILING_WORKER"] = failingWorker;
+            using var process = System.Diagnostics.Process.Start(info)!;
+            Assert.True(process.WaitForExit(30_000), "worker script did not finish");
+
+            Assert.Equal(expectedExitCode, process.ExitCode);
+            Assert.Equal(expectedExitCode == 0 ? 2 : 1, File.ReadAllLines(Path.Combine(root, "finished")).Length);
+        }
+        finally { Directory.Delete(root, true); }
     }
 
     [Fact]

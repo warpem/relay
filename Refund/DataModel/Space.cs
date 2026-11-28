@@ -100,6 +100,13 @@ public class Space : RelayBase
     public SpaceStorage Storage { get; set; }
 
     /// <summary>
+    /// The highest job id this space has given out. Ids are never reused: a deleted job's folder may still be being
+    /// deleted, and its id still names it in events and in jobs that refer to it (a Warp session's exports).
+    /// </summary>
+    [RelayProperty]
+    public int LastJobId { get; set; }
+
+    /// <summary>
     /// Internal list of jobs in this space.
     /// </summary>
     private List<Job> _Jobs = new List<Job>();
@@ -195,7 +202,11 @@ public class Space : RelayBase
         if (template != null)
             job.AdoptState(template);
 
-        job.Id = _Jobs.Select(j => j.Id).DefaultIfEmpty(0).Max() + 1;
+        int id = Math.Max(LastJobId, _Jobs.Select(j => j.Id).DefaultIfEmpty(0).Max()) + 1;
+        // A folder left by a deleted job (saved before ids were kept, or whose deletion was cut short) holds its files.
+        if (!string.IsNullOrEmpty(RootDirectory))
+            while (Directory.Exists(Path.Combine(RootDirectory, id.ToString(System.Globalization.CultureInfo.InvariantCulture)))) id++;
+        job.Id = LastJobId = id;
 
         AddJob(job, view);
 

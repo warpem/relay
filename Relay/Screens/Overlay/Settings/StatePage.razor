@@ -74,7 +74,7 @@ else if (_state is { } s)
                                 <td>@w.Movies.ToString("N0")</td>
                                 <td>@MB(w.Movies * RelayState.WarpBytesPerMovie)</td>
                                 <td>@InUse(w)</td>
-                                <td>@Ago(w.LastUsed)@if (w.Leases == 0 && !w.Running && !w.Exporting && s.WarpIdleUnload is { } idle) { <small> · unloads @UnloadsIn(w.LastUsed, idle)</small> }</td>
+                                <td>@Ago(w.LastUsed)@if (w.Leases == 0 && !w.Running && !w.Exporting && s.WarpIdleUnload is { } idle) { <small> · unloads @UnloadsIn(w.LastUsed, w.CheckpointFailing ? idle + WarpSessionManager.KeepUnsaved : idle)</small> }</td>
                             </tr>
                         }
                     </tbody>
@@ -181,8 +181,11 @@ else if (_state is { } s)
         return job == null ? $"P{identity.ProjectId}/S{identity.SpaceId}/J{identity.JobId}" : $"P{identity.ProjectId}/S{identity.SpaceId} · {job.QualifiedName}";
     }
 
+    // A session whose checkpoint cannot be saved stays loaded past its idle time, but not indefinitely: once it unloads, what
+    // it could not save is lost (WarpSessionManager.TryUnload). Its usual unload countdown would be wrong, so it is not shown.
     private static string InUse(WarpSessionManager.LoadedSession w) =>
-        w.Running ? "Processing" : w.Exporting ? "Exporting" : w.Leases > 0 ? $"{w.Leases} {(w.Leases == 1 ? "view or command" : "views or commands")}" : "Idle";
+        (w.Running ? "Processing" : w.Exporting ? "Exporting" : w.Leases > 0 ? $"{w.Leases} {(w.Leases == 1 ? "view or command" : "views or commands")}" : "Idle")
+        + (w.CheckpointFailing ? " · saves failing, unsaved changes are lost if it unloads" : "");
     private static string MB(long bytes) => $"{bytes / 1048576.0:N0} MB";
     private static string GB(long bytes) => $"{bytes / 1073741824.0:N1} GB";
     private static string Duration(TimeSpan t) => t.TotalDays >= 1 ? $"{(int)t.TotalDays} d {t.Hours} h" : t.TotalHours >= 1 ? $"{(int)t.TotalHours} h {t.Minutes} min" : $"{t.Minutes} min";

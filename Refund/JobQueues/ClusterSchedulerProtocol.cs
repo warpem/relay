@@ -70,7 +70,8 @@ internal static class ClusterSchedulerProtocol
                 "BOOT_FAIL" or "DEADLINE" or "FAILED" or "F" or "NODE_FAIL" or
                 "OUT_OF_MEMORY" or "PREEMPTED" or "REVOKED" or "SPECIAL_EXIT" or
                 "TIMEOUT" or "TO"))
-            return new BackendObservation(BackendObservationKind.Failed, string.Join(", ", states));
+            return new BackendObservation(BackendObservationKind.Failed, string.Join(", ", states),
+                Preempted: states.Contains("PREEMPTED"));
         if (states.Length > 0 && states.All(state => state is "COMPLETED" or "CD"))
             return new BackendObservation(BackendObservationKind.Succeeded);
         if (states.Any(state => state is "RUNNING" or "R" or "COMPLETING" or "CG" or "STAGE_OUT"))

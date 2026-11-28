@@ -197,9 +197,13 @@ finish or stop that work before upgrading.
 For a running pooled job, the queue card's **Workers** controls change the target for the current run.
 The minimum is one worker. Decreasing the target requests immediate cancellation of excess workers,
 including work in progress; those workers remain shown as stopping until the scheduler confirms exit.
-Increasing it starts additional workers within the run's remaining lifetime submission budget. A
-target that exceeds the attainable size is rejected. Resizing does not reset that budget or change
-the job's configured pool size for future runs.
+Increasing it starts additional workers within the run's remaining submission budget; a target above
+the run's highest so far adds a share of budget for each new worker. A target that exceeds the
+attainable size is rejected. Shrinking and growing back does not renew the budget, and resizing never
+changes the job's configured pool size for future runs. Only workers that end within ten minutes of
+starting (or whose submission fails) use the budget up; while replacements keep doing so, they are
+submitted one at a time with a growing delay, and the job shows a warning, as it does once the budget is
+spent. A worker that Slurm preempts is replaced at once and never uses the budget.
 
 MCP clients can call `resize_job_pool(projectId, spaceId, jobId, desiredSize)`. The `Pool` field returned
 by `get_job` reports `DesiredSize`, `Running`, `Pending`, `Stopping`, `Submitted`, and `CanResize`.

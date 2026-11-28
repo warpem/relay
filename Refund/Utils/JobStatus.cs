@@ -22,6 +22,13 @@ public static class JobStatusExtensions
     /// </remarks>
     public static Icon GetStatusIcon(this ReadOnlyJob job, IconSize size = IconSize.Size16)
     {
+        if (job.IsPaused(job.Status))
+            return size switch
+            {
+                IconSize.Size20 => new Icons.Regular.Size20.PauseCircle(),
+                IconSize.Size24 => new Icons.Regular.Size24.PauseCircle(),
+                _ => new Icons.Regular.Size16.PauseCircle()
+            };
         return size switch
         {
             IconSize.Size16 =>
@@ -33,12 +40,8 @@ public static class JobStatusExtensions
                     JobStatus.Staging => new Icons.Filled.Size16.ArrowExportUp(),
                     JobStatus.Finalizing => new Icons.Regular.Size16.Search(),
                     JobStatus.Finished => new Icons.Filled.Size16.CheckmarkCircle(),
-                    JobStatus.Aborting => job.IsResumable ?
-                                              new Icons.Regular.Size16.HandRight() :
-                                              new Icons.Regular.Size16.HandRight(),
-                    JobStatus.Aborted => job.IsResumable ?
-                                             new Icons.Regular.Size16.PauseCircle() :
-                                             new Icons.Filled.Size16.RecordStop(),
+                    JobStatus.Aborting => new Icons.Regular.Size16.HandRight(),
+                    JobStatus.Aborted => new Icons.Filled.Size16.RecordStop(),
                     JobStatus.Failed => new Icons.Filled.Size16.ErrorCircle(),
                     JobStatus.Deleted => new Icons.Filled.Size16.Delete(),
                     JobStatus.Clearing => new Icons.Filled.Size16.Broom(),
@@ -55,12 +58,8 @@ public static class JobStatusExtensions
                     JobStatus.Staging => new Icons.Filled.Size20.ArrowExportUp(),
                     JobStatus.Finalizing => new Icons.Regular.Size20.Search(),
                     JobStatus.Finished => new Icons.Filled.Size20.CheckmarkCircle(),
-                    JobStatus.Aborting => job.IsResumable ?
-                                              new Icons.Regular.Size20.HandRight() :
-                                              new Icons.Regular.Size20.HandRight(),
-                    JobStatus.Aborted => job.IsResumable ?
-                                             new Icons.Regular.Size20.PauseCircle() :
-                                             new Icons.Filled.Size20.RecordStop(),
+                    JobStatus.Aborting => new Icons.Regular.Size20.HandRight(),
+                    JobStatus.Aborted => new Icons.Filled.Size20.RecordStop(),
                     JobStatus.Failed => new Icons.Filled.Size20.ErrorCircle(),
                     JobStatus.Deleted => new Icons.Filled.Size20.Delete(),
                     JobStatus.Clearing => new Icons.Filled.Size20.Broom(),
@@ -77,12 +76,8 @@ public static class JobStatusExtensions
                     JobStatus.Staging => new Icons.Filled.Size24.ArrowExportUp(),
                     JobStatus.Finalizing => new Icons.Regular.Size24.Search(),
                     JobStatus.Finished => new Icons.Filled.Size24.CheckmarkCircle(),
-                    JobStatus.Aborting => job.IsResumable ?
-                                              new Icons.Regular.Size24.HandRight() :
-                                              new Icons.Regular.Size24.HandRight(),
-                    JobStatus.Aborted => job.IsResumable ?
-                                             new Icons.Regular.Size24.PauseCircle() :
-                                             new Icons.Filled.Size24.RecordStop(),
+                    JobStatus.Aborting => new Icons.Regular.Size24.HandRight(),
+                    JobStatus.Aborted => new Icons.Filled.Size24.RecordStop(),
                     JobStatus.Failed => new Icons.Filled.Size24.ErrorCircle(),
                     JobStatus.Deleted => new Icons.Filled.Size24.Delete(),
                     JobStatus.Clearing => new Icons.Filled.Size24.Broom(),
@@ -109,6 +104,9 @@ public static class JobStatusExtensions
     /// </remarks>
     public static Icon WithStatusColor(this Icon icon, ReadOnlyJob job)
     {
+        // A pause is no problem; one Relay's restart caused rather than the user stays orange, like an interruption.
+        if (job.IsPaused(job.Status) && job.Status != JobStatus.Interrupted)
+            return icon.WithColor("#8a8886");
         return job.Status switch
         {
             JobStatus.Building => icon.WithColor("var(--colorNeutralForeground1)"), // Black/White
@@ -219,24 +217,11 @@ public static class JobStatusExtensions
         _ => status.ToString()
     };
 
-    /// <summary>
-    /// Describes the job's status for its icon's tooltip. A resumable job that was stopped shows a pause icon, so it reads
-    /// as paused rather than aborted.
-    /// </summary>
-    /// <summary>The job's status as a short label, e.g. for "Paused after 1:21"; see <see cref="GetStatusDescription(ReadOnlyJob)"/>.</summary>
-    public static string GetStatusLabel(this ReadOnlyJob job) => job.Status switch
-    {
-        JobStatus.Aborted when job.IsResumable => "Paused",
-        JobStatus.Aborting when job.IsResumable => "Pausing",
-        var status => status.ToString()
-    };
+    /// <summary>The job's status as a short label, e.g. for "Paused after 1:21" (<see cref="Job.StatusLabel"/>).</summary>
+    public static string GetStatusLabel(this ReadOnlyJob job) => job.StatusLabel(job.Status);
 
-    public static string GetStatusDescription(this ReadOnlyJob job) => job.Status switch
-    {
-        JobStatus.Aborted when job.IsResumable => "Paused",
-        JobStatus.Aborting when job.IsResumable => "Pausing",
-        var status => status.GetStatusDescription()
-    };
+    /// <summary>Describes the job's status for its icon's tooltip (<see cref="Job.StatusDescription"/>).</summary>
+    public static string GetStatusDescription(this ReadOnlyJob job) => job.StatusDescription(job.Status);
 
     public static string GetStatusHexColor(JobStatus status) => status switch
     {

@@ -283,6 +283,11 @@ public sealed class QueueRepository
                 throw new InvalidOperationException($"Queue {queue.Id} is no longer registered.");
             if (queue is ClusterQueue { ManagedDisabledReason: { Length: > 0 } reason })
                 throw new InvalidOperationException(reason);
+            // Every way of queuing comes through here. A job that controls its own execution (a Warp session) runs in
+            // Relay; scheduler preparation would reset the directory it resumes from and submit an empty command.
+            if (job.ControlsOwnExecution && queue is not Refund.JobQueues.LocalQueue)
+                throw new InvalidOperationException(
+                    $"{job.QualifiedName} controls its own execution and runs only on the local queue, not on {queue.QualifiedName}.");
 
             WorkerGroupRequest workerGroup = null;
             if (job is IPooledJob pooled && pooled.PoolQueueId > 0)

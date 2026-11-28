@@ -104,7 +104,13 @@ public sealed partial class WarpSession
         if(s.Pixel<=0||s.TargetPixelSize<s.Pixel)return "Target pixel size must be at least the positive detector pixel size.";
         if(s.TotalDose<=0||s.MinimumFileSizeMb<0)return "Total dose must be positive and minimum file size nonnegative.";
         if(s.EerGrouping<1)return "EER group count must be positive.";
+        // Motion correction fits at most 256 frames, and as groups hold whole frames, a movie can split into up to twice
+        // the groups asked for.
+        if(s.EerGrouping>MaxEerGroups&&!IsNotEer(s))return $"Use at most {MaxEerGroups} EER frame groups: motion correction handles at most 256 frames.";
         if(s.CtfMin<=s.CtfMax||s.CtfMax<=0||s.MotionMin<=s.MotionMax||s.MotionMax<=0)return "Low-resolution limits must exceed high-resolution limits.";
+        // The worker's CTF fit rejects a range beyond Nyquist at the pixel size it fits at, which fails every movie.
+        if(s.CtfMax<2*s.TargetPixelSize)return $"The CTF high-resolution limit must be at least Nyquist: {2*s.TargetPixelSize:0.###} Å at the target pixel size.";
+        if(s.DefocusMin<0)return "Defocus is underfocus in µm; the minimum cannot be negative.";
         if(s.DefocusMin>=s.DefocusMax)return "Minimum defocus must be below maximum.";
         if(s.CorrectGain&&string.IsNullOrWhiteSpace(s.GainPath))return "Select the gain reference.";
         if(s.CorrectDefects&&string.IsNullOrWhiteSpace(s.DefectsPath))return "Select the defect map.";
@@ -116,11 +122,23 @@ public sealed partial class WarpSession
         if(s.Denoise&&!s.PretrainedDenoiser&&!string.IsNullOrWhiteSpace(s.DenoiserStart)&&!File.Exists(s.DenoiserStart))return "The starting model for denoiser training does not exist.";
         if(s.DetectJunk&&s.JunkDistance<0)return "The distance from junk cannot be negative.";
         if(s.Diameter<=0||s.MinSeparation<=0||s.Box<2||s.Box%2!=0)return "Particle diameter/separation must be positive and box size positive/even.";
+        // Extraction normalizes each particle by the background outside its diameter; a box no wider leaves little or none.
+        if(s.PickingEnabled&&s.Diameter>=s.Box*s.TargetPixelSize)return $"The extraction box ({s.Box*s.TargetPixelSize:0.#} Å) must be wider than the particle diameter.";
         if(s.RescaleParticles&&(s.RescaledBox<2||s.RescaledBox%2!=0||s.RescaledBox>=s.Box))return "The rescaled box must be even and smaller than the extraction box.";
         if(s.ParticleBounds is not {Valid:true})return "Particle score bounds need correlation within 0–1, nonnegative power, and each minimum at most its maximum.";
         if(s.SkipFirst<0||s.SkipLast<0)return "Frame skips must be nonnegative.";
+        // EER skips count frame groups, of which there are at least EerGrouping; with none left the averages are blank, and
+        // with one there are no halves to train the denoiser on. Other movies' frames are counted when they are read.
+        int kept=s.Denoise?2:1;
+        if(IsEer(s)&&s.SkipFirst+s.SkipLast>s.EerGrouping-kept)return $"Frame skips count EER frame groups: skipping {s.SkipFirst+s.SkipLast} of {s.EerGrouping} must leave at least {kept}{(s.Denoise?" for denoising":"")}.";
         return null;
     }
+    /// <summary>The most EER frame groups that keep every movie within motion correction's 256 frames.</summary>
+    internal const int MaxEerGroups=128;
+    /// <summary>Whether the pattern names EER movies, which are rendered without the defect map.</summary>
+    internal static bool IsEer(WarpSettings s)=>Path.GetExtension(s.InputPattern??"").Equals(".eer",StringComparison.OrdinalIgnoreCase);
+    /// <summary>Whether the pattern names only TIFF or MRC movies, which have no EER frame groups.</summary>
+    internal static bool IsNotEer(WarpSettings s)=>Path.GetExtension(s.InputPattern??"").ToLowerInvariant() is ".tif" or ".tiff" or ".mrc" or ".mrcs";
     public Task<IReadOnlyList<WarpInputCheck>> CheckInputAsync(WarpSettings draft) => Task.Run<IReadOnlyList<WarpInputCheck>>(() =>
     {
         var checks = new List<WarpInputCheck>();
@@ -144,7 +162,8 @@ public sealed partial class WarpSession
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or OverflowException)
         { checks.Add(new("Movie input", false, ex.Message)); }
-        foreach (var (name, enabled, path) in new[] { ("Gain", draft.CorrectGain, draft.GainPath), ("Defects", draft.CorrectDefects, draft.DefectsPath) })
+        if (draft.CorrectDefects && IsEer(draft)) checks.Add(new("Defects", null, "Not applied: EER movies are rendered without the defect map."));
+        foreach (var (name, enabled, path) in new[] { ("Gain", draft.CorrectGain, draft.GainPath), ("Defects", draft.CorrectDefects && !IsEer(draft), draft.DefectsPath) })
             if (enabled)
                 try
                 {

@@ -21,8 +21,9 @@ page.on('pageerror', error => errors.push(error.message));
 page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
 const button = text => page.locator('fluent-button').filter({ hasText: new RegExp('^\\s*' + text + '\\s*$') });
 const tab = text => page.locator('.workspace-nav').getByRole('button', { name: text, exact: true }).click();
-const waitStopped = () => page.waitForFunction(() =>
-    document.querySelector('.run-label')?.textContent.trim() === 'Stopped' &&
+// A stopped session reads as paused, like its job; an error would read 'Stopped by error' and time out here.
+const waitPaused = () => page.waitForFunction(() =>
+    document.querySelector('.run-label')?.textContent.trim() === 'Paused' &&
     !document.querySelector('#processing-toggle')?.hasAttribute('disabled'), null, { timeout: 90000 });
 const waitCaughtUp = () => page.waitForFunction(count =>
     Number(document.querySelector('#movie-count')?.textContent.replaceAll(',', '')) >= count &&
@@ -37,7 +38,7 @@ try {
         'Refusing to mutate a session that is not labelled MOCK.');
     if ((await page.locator('#processing-toggle').innerText()).includes('Stop')) {
         await page.locator('#processing-toggle').click();
-        await waitStopped();
+        await waitPaused();
     }
     await page.locator('#processing-toggle').click();
     await waitCaughtUp();
@@ -57,11 +58,12 @@ try {
     await page.locator('.real-spectrum canvas.chart').waitFor();
     await page.locator('.micrograph-viewer-container canvas').first().waitFor();
     await page.waitForTimeout(500);
-    assert.match(await page.locator('.histogram-key').innerText(), /[1-9]/);
     await page.screenshot({ path: join(artifacts, 'monitor.png'), fullPage: true });
+    // The particle score histogram is part of Picking.
     await tab('Picking');
     await page.locator('.micrograph-viewer-container canvas').first().waitFor();
     await page.waitForTimeout(300);
+    assert.match(await page.locator('.histogram-key').innerText(), /[1-9]/);
     await page.screenshot({ path: join(artifacts, 'picking.png'), fullPage: true });
     console.log('PASS: generated micrograph, spectrum and particle views');
 
@@ -79,11 +81,11 @@ try {
     console.log('PASS: micrograph and particle export jobs created');
 
     await page.locator('#processing-toggle').click();
-    await waitStopped();
+    await waitPaused();
     await page.locator('#processing-toggle').click();
     await waitCaughtUp();
     await page.locator('#processing-toggle').click();
-    await waitStopped();
+    await waitPaused();
     console.log('PASS: stop, resume and stop through normal Relay lifecycle');
     assert.deepEqual(errors, []);
 } catch (error) {

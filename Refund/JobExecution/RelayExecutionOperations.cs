@@ -214,7 +214,7 @@ public sealed class RelayExecutionOperations : IExecutionOperations
         {
             var observation = observed[receipt.Id];
             observations.Add(new WorkerObservation(
-                receipt.Id, observation.Kind, observation.Detail));
+                receipt.Id, observation.Kind, observation.Detail, observation.Preempted));
         }
 
         return observations;

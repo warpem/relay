@@ -21,3 +21,4 @@
 .card-stats dd { margin: 0; font-weight: 600; color: var(--colorNeutralForeground1); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
 .card-stats dd small { margin-left: 4px; font-size: 10px; font-weight: 400; color: var(--colorNeutralForeground3); }
 .card-stats .danger dt, .card-stats .danger dd { color: #d13438; }
+.card-stats .warning dt, .card-stats .warning dd { color: var(--colorStatusWarningForeground1); }

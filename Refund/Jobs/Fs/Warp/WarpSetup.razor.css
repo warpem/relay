@@ -30,6 +30,7 @@
 .warp-setup ::deep .setting-control.wide { grid-column: 2 / 4; }
 .warp-setup ::deep .setting-unit { grid-column: 3; color: var(--w-muted); white-space: nowrap; }
 .warp-setup ::deep .setting-note { grid-column: 2 / 4; margin-top: calc(-1 * var(--w-space-xs)); font-size: var(--w-text-s); color: var(--w-muted); }
+.warp-setup .setting-note.row-note { grid-column: 1 / -1; margin-top: 0; }
 /* Switches sit in the value column with their right edge on the numbers' last digit, not on the units. The digits
    end before the fields' step buttons while editable and nearer the edge once locked (measured: 35 px, 16 px). */
 .warp-setup { --digits-inset: 35px; }

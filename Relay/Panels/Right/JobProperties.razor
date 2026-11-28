@@ -146,7 +146,7 @@
                                         <div class="timeline-item">
                                             <div class="timeline-event-header">
                                                 <span class="timeline-event-text">
-                                                    @GetEventDisplayText(createdEvent.Type)
+                                                    @job.EventLabel(createdEvent.Type)
                                                 </span>
                                                 <span class="timeline-event-timestamp">
                                                     @createdEvent.Timestamp.ToString("yyyy-MM-dd HH:mm:ss")
@@ -175,7 +175,7 @@
                                         <div class="timeline-item">
                                             <div class="timeline-event-header">
                                                 <span class="timeline-event-text">
-                                                    @GetEventDisplayText(evt.Type)
+                                                    @job.EventLabel(evt.Type)
                                                 </span>
                                                 <span class="timeline-event-timestamp">
                                                     @evt.Timestamp.ToString("yyyy-MM-dd HH:mm:ss")

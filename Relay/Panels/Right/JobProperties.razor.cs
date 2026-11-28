@@ -291,32 +291,6 @@ public partial class JobProperties : ComponentBase, IDisposable
     #region Timeline
     
     /// <summary>
-    /// Translates an EventType enum value to a human-friendly display string.
-    /// </summary>
-    /// <param name="eventType">The event type to translate.</param>
-    /// <returns>A human-friendly description of the event type.</returns>
-    private static string GetEventDisplayText(EventType eventType)
-    {
-        return eventType switch
-        {
-            EventType.Created => "Created",
-            EventType.WaitingStarted => "Waiting",
-            EventType.StagingStarted => "Staging",
-            EventType.RunningStarted => "Running",
-            EventType.FinalizingStarted => "Finalizing",
-            EventType.Finished => "Finished",
-            EventType.Failed => "Failed",
-            EventType.Aborting => "Aborting",
-            EventType.Aborted => "Aborted",
-            EventType.Interrupted => "Interrupted",
-            EventType.ClearingStarted => "Clearing",
-            EventType.ClearingFinished => "Cleared",
-            EventType.Deleted => "Deleted",
-            _ => eventType.ToString() // Fallback to enum name
-        };
-    }
-    
-    /// <summary>
     /// Gets the events to display in the timeline, handling collapsing logic.
     /// </summary>
     /// <param name="job">The job whose events to process.</param>

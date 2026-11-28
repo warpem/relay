@@ -1,6 +1,4 @@
 using System.Text.Json;
-using System.Reflection;
-using Refund.Configuration;
 using Refund.DataModel;
 using Refund.DataModel.ReadOnly;
 using Refund.JobExecution;
@@ -13,6 +11,8 @@ using Refund.Services.Core.Repositories;
 using Refund.Services.Warp;
 using Warp;
 using Warp.Tools;
+using static Refund.Tests.JobExecution.WarpFacade;
+using Fixture = Refund.Tests.JobExecution.WarpFacade;
 
 namespace Refund.Tests.JobExecution;
 
@@ -80,6 +80,154 @@ public sealed class WarpLifecycleTests
         finally { await operations.ShutdownAsync(CancellationToken.None); Directory.Delete(root, true); }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SchedulerQueueingIsRefusedAndKeepsTheSession(bool managed)
+    {
+        await using var f = await Fixture.Create();
+        await f.Manager.ApplyWarpSettings(f.User, f.Job, new() { InputPath = f.Root });
+        await f.Manager.ConfigureWarpWorkers(f.User, f.Job, f.Queue.Id, 1, 1, 8);
+        var queue = managed ? await f.Manager.CreateClusterQueue(new ClusterQueue { Alias = "Test host", SchedulerType = ClusterScheduler.Managed, SubmissionScriptTemplate = "{{ command }}" }) : f.Queue;
+        string marker = Path.Combine(f.Job.DirectoryPath, "marker.txt");
+        File.WriteAllText(marker, "session result");
+        var error = await Record.ExceptionAsync(() => f.Manager.QueueClusterJob(f.User, f.Job, queue));
+        await UntilPrepared(f);
+        Assert.True(File.Exists(marker), "Preparing the session for the scheduler deleted its directory.");
+        Assert.True(File.Exists(Path.Combine(f.Job.DirectoryPath, "warp-mini.json")));
+        Assert.Contains("Queue it locally", Assert.IsType<InvalidOperationException>(error).Message);
+        // Nor below DataManager: every way of queuing goes through QueueRepository, so a future caller cannot skip the rule.
+        var queues = Field<QueueRepository>(f.Manager, "_queueRepository");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => queues.QueueJobAsync(f.Job.Mutable, queues.FindQueue(queue.Id)));
+        Assert.Empty(f.Manager.ExecutionAttempts);
+        Assert.Equal(JobStatus.Building, f.Job.Status);
+    }
+
+    [Fact]
+    public async Task LocalQueueingStartsTheSessionAsStartProcessingDoes()
+    {
+        // MCP's queue_job without a queue id. The generic path skipped the session's checks and could not resume a pause.
+        await using var f = await Fixture.Create();
+        await f.Manager.ApplyWarpSettings(f.User, f.Job, new() { InputPath = f.Root });
+        var cpu = await f.Manager.CreateClusterQueue(SchedulerQueue("Test CPU", JobQueueType.CPU));
+        await f.Manager.UpdateJobParameters(f.User, f.Job, job => ((WarpJob)job).PoolQueueId = cpu.Id); // configure_job can name any queue
+        await Assert.ThrowsAsync<InvalidOperationException>(() => f.Manager.QueueLocalJob(f.User, f.Job));
+        Assert.Empty(f.Manager.ExecutionAttempts);
+        await f.Manager.ConfigureWarpWorkers(f.User, f.Job, f.Queue.Id, 3, 1, 8);
+        await f.Manager.UpdateJob(f.User, f.Job, job => job.Status = JobStatus.Aborted); // Paused
+        await f.Manager.QueueLocalJob(f.User, f.Job);
+        var attempt = Assert.Single(f.Manager.ExecutionAttempts);
+        Assert.Equal((f.Manager.LocalQueue.Id, f.Queue.Id, 3), (attempt.QueueId, attempt.WorkerGroup.QueueId, attempt.WorkerGroup.DesiredCount));
+        Assert.NotEqual(JobStatus.Aborted, f.Job.Status);
+        await f.Manager.StopWarpJob(f.User, f.Job);
+    }
+
+    [Fact]
+    public async Task RefusedResumeLeavesTheSessionPaused()
+    {
+        // configure_job ignores field minimums, so queue_job is where a bad worker setup is found.
+        await using var f = await Fixture.Create();
+        await f.Manager.ApplyWarpSettings(f.User, f.Job, new() { InputPath = f.Root });
+        await f.Manager.ConfigureWarpWorkers(f.User, f.Job, f.Queue.Id, 1, 1, 8);
+        await f.Manager.UpdateJob(f.User, f.Job, job => job.Status = JobStatus.Aborted); // Paused
+        await f.Manager.UpdateJobParameters(f.User, f.Job, job => ((WarpJob)job).PerDevice = 0);
+        await Assert.ThrowsAnyAsync<Exception>(() => f.Manager.QueueLocalJob(f.User, f.Job));
+        Assert.Equal(JobStatus.Aborted, f.Job.Status);
+        await f.Manager.UpdateJobParameters(f.User, f.Job, job => { ((WarpJob)job).PerDevice = 1; ((WarpJob)job).NGpus = 0; });
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => f.Manager.QueueLocalJob(f.User, f.Job));
+        Assert.Equal("At least one GPU worker is required.", error.Message);
+        Assert.Equal(JobStatus.Aborted, f.Job.Status);
+        Assert.Empty(f.Manager.ExecutionAttempts);
+    }
+
+    [Fact]
+    public async Task LocalQueueingUsesTheWorkerSetupCommittedBeforeIt()
+    {
+        // A worker change committed while queue_job waits for the lock is used, not overwritten with what it read before.
+        await using var f = await Fixture.Create();
+        await f.Manager.ApplyWarpSettings(f.User, f.Job, new() { InputPath = f.Root });
+        await f.Manager.ConfigureWarpWorkers(f.User, f.Job, f.Queue.Id, 3, 1, 8);
+        var commands = Field<SemaphoreSlim>(f.Manager, "_globalLock");
+        await commands.WaitAsync();
+        Task queued;
+        try
+        {
+            queued = f.Manager.QueueLocalJob(f.User, f.Job);
+            ((WarpJob)f.Job.Mutable).NGpus = 5; // what ConfigureWarpWorkers or ResizeWarpJob would commit, holding the lock
+        }
+        finally { commands.Release(); }
+        await queued;
+        Assert.Equal(5, Assert.Single(f.Manager.ExecutionAttempts).WorkerGroup.DesiredCount);
+        Assert.Equal(5, f.Job.NGpus);
+        await f.Manager.StopWarpJob(f.User, f.Job);
+    }
+
+    [Fact]
+    public async Task FactoryRunStartsASessionOnlyLocallyAndQueuesNothingIfItIsRefused()
+    {
+        await using var f = await Fixture.Create();
+        var (instance, session, note) = await FactorySession(f);
+        string checkpoint = Path.Combine(session.DirectoryPath, "warp-mini.json");
+        void NothingQueued()
+        {
+            Assert.Empty(f.Manager.ExecutionAttempts);
+            Assert.Equal((JobStatus.Building, JobStatus.Building), (session.Status, note.Status));
+            Assert.Empty(instance.GetEvents(EventType.WaitingStarted));
+        }
+
+        // A new sub-job's worker queue was never set (the UI picks one, a factory run does not).
+        Assert.IsType<InvalidOperationException>(await Record.ExceptionAsync(() => f.Manager.RunFactoryInstance(f.User, instance, new())));
+        NothingQueued();
+        // A CPU worker queue is refused as Start processing refuses it.
+        var cpu = await f.Manager.CreateClusterQueue(SchedulerQueue("Test CPU", JobQueueType.CPU));
+        await f.Manager.UpdateJobParameters(f.User, session, job => ((WarpJob)job).PoolQueueId = cpu.Id);
+        Assert.IsType<InvalidOperationException>(await Record.ExceptionAsync(() => f.Manager.RunFactoryInstance(f.User, instance, new())));
+        NothingQueued();
+        // A scheduler queue for the session itself is refused, and its directory survives.
+        await f.Manager.ConfigureWarpWorkers(f.User, session, f.Queue.Id, 1, 1, 8);
+        var error = await Record.ExceptionAsync(() => f.Manager.RunFactoryInstance(f.User, instance, new() { [session.Id] = f.Queue.Id }));
+        await UntilPrepared(f);
+        Assert.True(File.Exists(checkpoint), "Preparing the session for the scheduler deleted its directory.");
+        Assert.IsType<InvalidOperationException>(error);
+        NothingQueued();
+        // Run locally, both start, the session on the workers it is configured for.
+        await f.Manager.RunFactoryInstance(f.User, instance, new());
+        Assert.Equal(2, f.Manager.ExecutionAttempts.Count(a => a.QueueId == f.Manager.LocalQueue.Id));
+        Assert.Equal(f.Queue.Id, Assert.Single(f.Manager.ExecutionAttempts, a => a.WorkerGroup != null).WorkerGroup.QueueId);
+        Assert.Single(instance.GetEvents(EventType.WaitingStarted));
+        await f.Manager.StopWarpJob(f.User, session);
+    }
+
+    /// <summary>A factory instance of a Warp session, set up on the fixture's folder, and with <paramref name="note"/> a note.</summary>
+    private static async Task<(ReadOnlyFactoryInstance Instance, ReadOnlyWarpJob Session, ReadOnlyNote? Note)> FactorySession(Fixture f, bool note = true)
+    {
+        var definition = await f.Manager.CreateFactoryDefinition(f.User, f.Job.Space);
+        await f.Manager.UpdateFactoryDefinition(f.User, f.Job.Space, definition, d => { d.SubJobs.Add(new WarpJob { Id = 1 }); if (note) d.SubJobs.Add(new Note { Id = 2 }); });
+        var instance = await f.Manager.CreateFactoryInstance(f.User, f.View, definition.Id);
+        var session = Assert.Single(instance.SubJobs.OfType<ReadOnlyWarpJob>());
+        await f.Manager.ApplyWarpSettings(f.User, session, new() { InputPath = f.Root });
+        return (instance, session, note ? Assert.Single(instance.SubJobs.OfType<ReadOnlyNote>()) : null);
+    }
+
+    [Theory]
+    [InlineData(JobStatus.Aborted)]
+    [InlineData(JobStatus.Interrupted)]
+    [InlineData(JobStatus.Failed)]
+    public async Task ClearFailedKeepsResumableSessions(JobStatus stopped)
+    {
+        // Paused, or stopped by an error: Start processing resumes the session from its results either way.
+        await using var f = await Fixture.Create();
+        var (instance, session, note) = await FactorySession(f);
+        string checkpoint = Path.Combine(session.DirectoryPath, "warp-mini.json");
+        await f.Manager.UpdateJob(f.User, session, job => job.Status = stopped);
+        await f.Manager.UpdateJob(f.User, note, job => job.Status = stopped);
+        Assert.False(DataManager.IsClearedAsFailed(session));
+        Assert.True(DataManager.IsClearedAsFailed(note));
+        await f.Manager.ClearFailedFactoryInstance(f.User, instance);
+        Assert.Equal((stopped, JobStatus.Building), (session.Status, note.Status));
+        Assert.True(File.Exists(checkpoint), "Clear failed deleted the session's results.");
+    }
+
     [Fact]
     public async Task InjectedAsyncLocalRunnerIsOwnedAndCanceledByExecution()
     {
@@ -134,6 +282,111 @@ public sealed class WarpLifecycleTests
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => f.Manager.ApplyWarpSettings(other, f.Job, new()));
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => f.Manager.UpdateWarpSession(other, f.Job, session => session.Train()));
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => f.Manager.ExportWarpJob(other, f.Job, false));
+        // Nor through the generic job commands (the card menu, MCP's abort_job, clear_job, delete_job, resize_job_pool).
+        await f.Manager.ApplyWarpSettings(f.User, f.Job, new() { InputPath = f.Root });
+        string checkpoint = Path.Combine(f.Job.DirectoryPath, "warp-mini.json");
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => f.Manager.ClearJob(other, f.Job));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => f.Manager.DeleteJob(other, f.Job));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => f.Manager.UpdateJobParameters(other, f.Job, job => ((WarpJob)job).NGpus = 9));
+        Assert.True(File.Exists(checkpoint));
+        Assert.Equal(JobStatus.Building, f.Job.Status);
+        Assert.NotEqual(9, f.Job.NGpus);
+        Assert.NotNull(Field<DataRepository>(f.Manager, "_dataRepository").FindJob(f.Job.Space.Project.Id, f.Job.Space.Id, f.Job.Id));
+        await f.Manager.StartWarpJob(f.User, f.Job, f.Queue.Id, 2);
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => f.Manager.AbortJob(other, f.Job));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => f.Manager.ResizeJobPool(other, f.Job, 1));
+        Assert.Equal(2, Assert.Single(f.Manager.ExecutionAttempts).WorkerGroup.DesiredCount);
+        await f.Manager.StopWarpJob(f.User, f.Job);
+    }
+
+    [Fact]
+    public async Task AViewOpeningDuringAClearCannotKeepTheOldCatalog()
+    {
+        // Clear took the session out before the job read as Clearing, and saving it takes a while: a view that opened
+        // meanwhile loaded the old checkpoint again, and kept it as the cleared job's session.
+        await using var f = await Fixture.Create();
+        await f.Manager.ApplyWarpSettings(f.User, f.Job, new() { InputPath = f.Root });
+        var session = f.Manager.WarpSessions.GetOrCreate(f.Job.Identity, f.Job.Settings);
+        AddExportableMovie(f, session, 0);
+        session.Apply(session.Settings);
+        var gate = Field<SemaphoreSlim>(session, "_saveGate"); gate.Wait();
+        Task clear;
+        try
+        {
+            clear = Task.Run(() => f.Manager.ClearJob(f.User, f.Job));
+            for (int i = 0; i < 500 && f.Manager.WarpSessions.IsCurrent(session); i++) await Task.Delay(10);
+            Assert.False(f.Manager.WarpSessions.IsCurrent(session));
+            // What the Warp view does when it opens or hears of an update.
+            if (f.Job.Status is not (JobStatus.Clearing or JobStatus.Deleted))
+                try { f.Manager.WarpSessions.Acquire(f.Job.Identity, f.Job.Settings).Dispose(); } catch (InvalidOperationException) { }
+        }
+        finally { gate.Release(); }
+        await clear;
+        Assert.Equal(JobStatus.Building, f.Job.Status);
+        Assert.Empty(f.Manager.WarpSessions.GetOrCreate(f.Job.Identity, f.Job.Settings).Movies);
+    }
+
+    [Fact]
+    public async Task ANewJobNeverAdoptsADeletedSessionsFolder()
+    {
+        await using var f = await Fixture.Create();
+        await f.Manager.ApplyWarpSettings(f.User, f.Job, new() { InputPath = f.Root });
+        AddExportableMovie(f, f.Manager.WarpSessions.GetOrCreate(f.Job.Identity), 0);
+        f.Manager.WarpSessions.Remove(f.Job.Identity); // saves the checkpoint and its summary
+        string folder = f.Job.DirectoryPath;
+        var files = new[] { "warp-mini.json", WarpSession.SummaryFile }.ToDictionary(name => name, name => File.ReadAllBytes(Path.Combine(folder, name)));
+        int deleted = f.Job.Id;
+        await f.Manager.DeleteJob(f.User, f.Job);
+        // The deletion has not reached the session's files yet (it takes minutes for a large one), or Relay stopped during it.
+        Directory.CreateDirectory(folder);
+        foreach (var (name, bytes) in files) File.WriteAllBytes(Path.Combine(folder, name), bytes);
+        var next = (ReadOnlyWarpJob)await f.Manager.CreateJob(f.User, f.View, WarpJob.GuidString);
+        Assert.NotEqual(deleted, next.Id);
+        Assert.Null(f.Manager.WarpSessions.GetSummary(next.Identity));
+        using var lease = f.Manager.WarpSessions.Acquire(next.Identity, next.Settings);
+        Assert.Empty(lease.Session.Movies);
+        Assert.Equal("", lease.Session.Settings.InputPath);
+    }
+
+    [Fact]
+    public async Task ASpaceFolderCannotBeAttachedTwice()
+    {
+        // Saves are batched, so the first space's space.relay may not exist yet when the second is created there.
+        await using var f = await Fixture.Create();
+        var project = await f.Manager.CreateProject(f.User);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => f.Manager.CreateSpace(f.User, project, new Space { RootDirectory = f.Job.Space.RootDirectory + Path.DirectorySeparatorChar }));
+        if (!OperatingSystem.IsWindows())
+        {
+            // Nor through a link, created or reconnected.
+            f.Manager.FlushChanges();
+            string link = Path.Combine(f.Root, "alias");
+            Directory.CreateSymbolicLink(link, f.Job.Space.RootDirectory);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => f.Manager.CreateSpace(f.User, project, new Space { RootDirectory = link }));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => f.Manager.ReconnectSpace(f.User, project, Path.Combine(link, "space.relay")));
+        }
+        Assert.Empty(f.Manager.Projects.Single(p => p.Id == project.Id).Spaces);
+        await f.Manager.CreateSpace(f.User, project, new Space { RootDirectory = Path.Combine(f.Root, "other") });
+    }
+
+    [Theory]
+    [InlineData(UserRole.Viewer)]
+    [InlineData(UserRole.User)]
+    public async Task ReadOnlyAndUnrelatedUsersCannotRunOrDeleteAFactorysWarpSession(UserRole role)
+    {
+        await using var f = await Fixture.Create();
+        var other = await f.Manager.CreateUser(new User { Name = "Other", Role = role });
+        var (instance, session, _) = await FactorySession(f, note: false);
+        await f.Manager.ConfigureWarpWorkers(f.User, session, f.Queue.Id, 1, 1, 8);
+        string checkpoint = Path.Combine(session.DirectoryPath, "warp-mini.json");
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => f.Manager.RunFactoryInstance(other, instance, new()));
+        Assert.Empty(f.Manager.ExecutionAttempts);
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => f.Manager.DeleteFactoryInstance(other, f.Job.Space, instance));
+        Assert.NotNull(Field<DataRepository>(f.Manager, "_dataRepository").FindJob(session.Space.Project.Id, session.Space.Id, session.Id));
+        Assert.True(File.Exists(checkpoint));
+        // The owner still can.
+        await f.Manager.RunFactoryInstance(f.User, instance, new());
+        Assert.Single(f.Manager.ExecutionAttempts);
+        await f.Manager.StopWarpJob(f.User, session);
     }
 
     [Fact]
@@ -181,6 +434,115 @@ public sealed class WarpLifecycleTests
         await f.Manager.ClearJob(f.User, f.Job);
     }
 
+    // Session commands wait for the session's own lock, which processing can hold for a while: every other command used
+    // to wait for them too, holding DataManager's lock all the while.
+    [Fact]
+    public async Task ASessionUpdateRunsOutsideTheCommandLock()
+    {
+        await using var f = await Fixture.Create();
+        await f.Manager.ApplyWarpSettings(f.User, f.Job, new() { InputPath = f.Root });
+        bool otherFinished = await f.Manager.UpdateWarpSession(f.User, f.Job, _ => f.Manager.CreateView(f.User, f.Job.Space).Wait(TimeSpan.FromSeconds(5)));
+        Assert.True(otherFinished, "A command waited for a session update to finish.");
+    }
+
+    [Fact]
+    public async Task AnExportCountsWhatItWouldTakeOutsideTheCommandLock()
+    {
+        await using var f = await Fixture.Create();
+        await f.Manager.ApplyWarpSettings(f.User, f.Job, new() { InputPath = f.Root });
+        var session = f.Manager.WarpSessions.GetOrCreate(f.Job.Identity, f.Job.Settings);
+        Task export;
+        using (HoldSessionLock(session, out var release))
+        {
+            export = f.Manager.ExportWarpJob(f.User, f.Job, false);
+            // Its lease is taken under the lock; the count then waits for the session.
+            WaitUntil(() => Leases(f.Manager.WarpSessions) == 1, "the export took its lease");
+            Assert.True(f.Manager.CreateView(f.User, f.Job.Space).Wait(TimeSpan.FromSeconds(5)), "A command waited for an export's count.");
+            Assert.False(export.IsCompleted);
+        }
+        Assert.Equal(WarpSession.NothingToExport(false), (await Assert.ThrowsAsync<InvalidOperationException>(() => export)).Message);
+        Assert.DoesNotContain(f.Job.Space.Jobs, j => j is ReadOnlyWarpExportJob);
+        Assert.Equal(0, Leases(f.Manager.WarpSessions));
+    }
+
+    [Fact]
+    public async Task ApplyingSettingsSavesTheSessionAfterTheCommandLock()
+    {
+        await using var f = await Fixture.Create();
+        await f.Manager.ApplyWarpSettings(f.User, f.Job, new() { InputPath = f.Root });
+        var session = f.Manager.WarpSessions.GetOrCreate(f.Job.Identity, f.Job.Settings);
+        var saving = Field<SemaphoreSlim>(session, "_saveGate");
+        await saving.WaitAsync();
+        Task applying;
+        try
+        {
+            applying = f.Manager.ApplyWarpSettings(f.User, f.Job, new() { InputPath = f.Root, Pixel = 2, TargetPixelSize = 2 });
+            WaitUntil(() => session.Settings.Pixel == 2, "the settings were applied");
+            Assert.True(f.Manager.CreateView(f.User, f.Job.Space).Wait(TimeSpan.FromSeconds(5)), "A command waited for a checkpoint to be written.");
+            Assert.False(applying.IsCompleted, "The checkpoint was not written before the command returned.");
+        }
+        finally { saving.Release(); }
+        await applying;
+        using var saved = JsonDocument.Parse(File.ReadAllText(Path.Combine(f.Job.DirectoryPath, "warp-mini.json")));
+        Assert.Equal(2m, saved.RootElement.GetProperty("Settings").GetProperty("Pixel").GetDecimal());
+        Assert.Equal(2m, f.Job.Settings.Pixel);
+        Assert.Equal(0, Leases(f.Manager.WarpSessions));
+    }
+
+    [Fact]
+    public async Task AStartWhoseSaveFailsAfterTheLockStillReportsTheQueuedJob()
+    {
+        await using var f = await Fixture.Create();
+        await f.Manager.ApplyWarpSettings(f.User, f.Job, new() { InputPath = f.Root });
+        var session = f.Manager.WarpSessions.GetOrCreate(f.Job.Identity, f.Job.Settings);
+        // A save failing in a way the checkpoint does not catch itself: the job is queued by then, so the start succeeded.
+        var saving = Field<SemaphoreSlim>(session, "_saveGate");
+        var broken = new SemaphoreSlim(1, 1);
+        broken.Dispose();
+        int queued = 0;
+        var subscription = f.Manager.JobQueued.Add(GroupName.Job(null, null, null), _ => { Interlocked.Increment(ref queued); return Task.CompletedTask; });
+        SetField(session, "_saveGate", broken);
+        try { await f.Manager.StartWarpJob(f.User, f.Job, f.Queue.Id, 2); }
+        finally { SetField(session, "_saveGate", saving); }
+        // Notifications reach observers on their own queue.
+        WaitUntil(() => Volatile.Read(ref queued) == 1, "the start was announced");
+        subscription.Unsubscribe();
+        await f.Manager.StopWarpJob(f.User, f.Job);
+    }
+
+    [Fact]
+    public async Task TheTaskWindowFollowsThePoolsLiveSize()
+    {
+        await using var f = await Fixture.Create(execute: true);
+        await f.Manager.ApplyWarpSettings(f.User, f.Job, new() { InputPath = f.Root });
+        await f.Manager.ConfigureWarpWorkers(f.User, f.Job, f.Queue.Id, 3, 2, 8);
+        await f.Manager.StartWarpJob(f.User, f.Job, f.Queue.Id, 3);
+        var session = f.Manager.WarpSessions.GetOrCreate(f.Job.Identity, f.Job.Settings);
+        WaitUntil(() => session.WorkerProcesses?.Invoke() == 6, "the run counts 3 GPUs of 2 processes");
+        await f.Manager.ResizeWarpJob(f.User, f.Job, 5);
+        WaitUntil(() => session.WorkerProcesses?.Invoke() == 10, "the run follows the resize");
+        await f.Manager.StopWarpJob(f.User, f.Job);
+    }
+
+    /// <summary>Holds the session's lock on another thread until disposed, as a long processing pass would.</summary>
+    private static IDisposable HoldSessionLock(WarpSession session, out ManualResetEventSlim release)
+    {
+        var sync = Field<object>(session, "_sync");
+        var held = new ManualResetEventSlim(); var done = release = new ManualResetEventSlim();
+        var holder = new Thread(() => { lock (sync) { held.Set(); done.Wait(); } }) { IsBackground = true };
+        holder.Start(); held.Wait();
+        return new Releaser(() => { done.Set(); holder.Join(); });
+    }
+    private sealed class Releaser(Action release) : IDisposable { public void Dispose() => release(); }
+    // Not LoadedSessions, which waits for the session's lock the tests hold.
+    private static int Leases(WarpSessionManager manager) =>
+        Field<System.Collections.IDictionary>(manager, "_sessions").Values.Cast<object>().Sum(e => Field<int>(e, "Leases"));
+    private static void WaitUntil(Func<bool> condition, string what)
+    {
+        for (int i = 0; i < 1000 && !condition(); i++) Thread.Sleep(10);
+        Assert.True(condition(), what);
+    }
+
     [Fact]
     public async Task ExportJobWritesTheSessionAsItIsWhenItRuns()
     {
@@ -201,7 +563,6 @@ public sealed class WarpLifecycleTests
         Assert.Equal(job.Space.GetRelativePath(Path.Combine(session.Settings.OutputPath, "input", Path.GetFileName(first.ProcessingPath))), Assert.Single(File.ReadAllLines(written.InputListPath)));
         Assert.Equal(1, new Star(job.StarPath, "micrographs").RowCount);
         Assert.Contains("Exported from Warp session J" + f.Job.Id, File.ReadAllText(job.LifecycleFilePath));
-        Assert.Empty(session.Exports); // The session no longer compiles exports itself.
         DateTime firstRun = job.Manifest.Created;
 
         // The session moves on; clearing the export removes its links, never what they point to, and a new run
@@ -256,7 +617,7 @@ public sealed class WarpLifecycleTests
         string name = $"source{index}.mrc", input = Path.Combine(f.Root, name);
         File.WriteAllText(input, "input");
         string processing = Path.Combine(session.Settings.OutputPath, name); Directory.CreateDirectory(session.Settings.OutputPath);
-        var metadata = new Movie(processing, f.Root, []) { OptionsCTF = new() { Dimensions = new float3(128, 128, 4) }, CTFResolutionEstimate = 3, GridCTFDefocus = new(new int3(1), [1.5f]) };
+        var metadata = new Movie(processing, f.Root, []) { OptionsMovement = new(), OptionsCTF = new() { Dimensions = new float3(128, 128, 4) }, CTFResolutionEstimate = 3, GridCTFDefocus = new(new int3(1), [1.5f]) };
         metadata.SaveMeta(); Directory.CreateDirectory(metadata.AverageDir); File.WriteAllText(metadata.AveragePath, "average");
         var row = new WarpMovie { Index = index, Id = $"source{index}", Name = name, InputPath = input, ProcessingPath = processing, MetadataPath = metadata.XMLPath, AveragePath = metadata.AveragePath,
             Ctf = 3, Motion = 1, Done = WarpStage.Motion | WarpStage.Ctf, Completed = new(Field<Dictionary<string, ulong>>(session, "_stageKeys")) };
@@ -348,39 +709,9 @@ public sealed class WarpLifecycleTests
         var c = new ExecutionCoordinator([new ExecutionQueuePolicy(1, ExecutionBackendKind.Local)]);
         return c.RequestRun(new JobAddress(1, 2, 3), 1, ResourceVector.None, true).CreateSnapshot() with { Id = AttemptId };
     }
-    private static T Field<T>(object instance, string name) => (T)instance.GetType().GetField(name, BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(instance)!;
-
-    private sealed class Fixture : IAsyncDisposable
+    /// <summary>Waits for attempts being prepared (in the background, as admission dispatches them) to finish preparing.</summary>
+    private static async Task UntilPrepared(Fixture f)
     {
-        public string Root { get; } = Path.Combine(Path.GetTempPath(), "warp-facade-" + Guid.NewGuid());
-        public DataManager Manager { get; private set; } = null!;
-        public ReadOnlyUser User { get; private set; } = null!;
-        public ReadOnlyWarpJob Job { get; private set; } = null!;
-        public ReadOnlyJobQueue Queue { get; private set; } = null!;
-        /// <param name="execute">Keep the execution daemon, so queued local jobs (exports) run.</param>
-        public static async Task<Fixture> Create(bool execute = false)
-        {
-            JobRegistry.EnsurePopulated(); var f = new Fixture(); Directory.CreateDirectory(f.Root);
-            f.Manager = new(new RelayConfiguration { UsersPath = Path.Combine(f.Root,"users.json"), ProjectsPath = Path.Combine(f.Root,"projects.json"), QueuesPath = Path.Combine(f.Root,"queues.json") });
-            var queues = Field<QueueRepository>(f.Manager, "_queueRepository");
-            if (!execute)
-            {
-                Field<CancellationTokenSource>(queues, "_daemonCancellation").Cancel();
-                try { await Field<Task>(queues, "_daemonTask"); } catch (OperationCanceledException) { }
-            }
-            f.User = await f.Manager.CreateUser(new User { Name = "Owner" });
-            var project = await f.Manager.CreateProject(f.User);
-            var space = await f.Manager.CreateSpace(f.User, project, new Space { RootDirectory = Path.Combine(f.Root,"space") });
-            var view = await f.Manager.CreateView(f.User, space);
-            f.Job = (ReadOnlyWarpJob)await f.Manager.CreateJob(f.User, view, WarpJob.GuidString);
-            f.Queue = await f.Manager.CreateClusterQueue(new ClusterQueue { Alias="Test GPU", QueueType=JobQueueType.GPU, SchedulerType=ClusterScheduler.Slurm, SubmissionScriptTemplate="{{ command }}", SubmitJobTemplate="exit 99", StatusJobTemplate="exit 99", AbortJobTemplate="exit 99" });
-            return f;
-        }
-        public async ValueTask DisposeAsync()
-        {
-            await Manager.ShutdownAsync(); Manager.WarpSessions.Dispose();
-            Field<DataRepository>(Manager,"_dataRepository").Dispose(); Field<UserRepository>(Manager,"_userRepository").Dispose();
-            Directory.Delete(Root,true);
-        }
+        for (int i = 0; i < 500 && f.Manager.ExecutionAttempts.Any(a => a.Phase == ExecutionPhase.Preparing); i++) await Task.Delay(10);
     }
 }

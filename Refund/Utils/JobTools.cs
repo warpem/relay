@@ -227,6 +227,44 @@ namespace Refund.Utils
                                                                $"--{kv.Key} {QuoteArgumentValue(kv.Value)}"));
         }
 
+        /// <summary>
+        /// Script lines that start each of <paramref name="commands"/> in the background and wait for them all, as pool
+        /// worker jobs run several processes on one allocation. A bare <c>wait</c> returns 0 however they ended, so wait
+        /// for each PID and end with a failed one's status. <c>(exit $rc)</c> rather than <c>exit</c> leaves the
+        /// template's lines after <c>{{ command }}</c> to run.
+        /// </summary>
+        /// <param name="relaunches">How many times each command is started again after a non-zero exit, waiting
+        /// <paramref name="relaunchDelaySeconds"/> times the relaunch's number first. A relaunched command sees
+        /// <see cref="RelaunchSuffix"/>.</param>
+        /// <param name="finalExitCodes">Statuses that would only repeat, so are never relaunched.</param>
+        public static IEnumerable<string> ComposeBackgroundAndWait(IReadOnlyList<string> commands, int relaunches = 0,
+            IReadOnlyCollection<int> finalExitCodes = null, int relaunchDelaySeconds = 30)
+        {
+            string final = string.Concat((finalExitCodes ?? []).Select(code => $" || [ \"$rc\" -eq {code} ]"));
+            // One variable per process rather than a list: zsh does not split an unquoted $pids.
+            for (int i = 0; i < commands.Count; i++)
+            {
+                // "&& rc=0 || rc=$?" keeps a template's set -e from ending the loop at the first failure. $$ is still the
+                // script's own PID inside the subshell.
+                yield return relaunches <= 0 ? $"{commands[i]} &" :
+                    $"(relaunch=; while :; do {commands[i]} && rc=0 || rc=$?; " +
+                    $"if [ \"$rc\" -eq 0 ]{final} || [ \"${{relaunch:-0}}\" -ge {relaunches} ]; then exit \"$rc\"; fi; " +
+                    $"relaunch=$((${{relaunch:-0}} + 1)); sleep $((relaunch * {relaunchDelaySeconds})); done) &";
+                yield return $"pid{i}=$!";
+            }
+            yield return "rc=0";
+            for (int i = 0; i < commands.Count; i++)
+                yield return $"wait \"$pid{i}\" || rc=$?";
+            yield return "(exit $rc)";
+        }
+
+        /// <summary>
+        /// Expands to nothing on a command's first launch and to <c>-r</c>N on relaunch N. A relaunched worker needs its
+        /// own id: the sweep takes back a stopped worker's tasks only once its heartbeat goes stale, which a worker under
+        /// the same id keeps fresh.
+        /// </summary>
+        public const string RelaunchSuffix = "${relaunch:+-r$relaunch}";
+
         #endregion
     }
 }

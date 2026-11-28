@@ -446,7 +446,19 @@ public abstract class ReadOnlyJob : IIdentifiable, IAudited, IAnnotated, IViewIt
     /// Resumable jobs can continue from where they left off if aborted or failed.
     /// </summary>
     public bool IsResumable => _job.IsResumable;
-    
+
+    /// <inheritdoc cref="Job.StatusLabel"/>
+    public string StatusLabel(JobStatus status) => _job.StatusLabel(status);
+
+    /// <inheritdoc cref="Job.StatusDescription"/>
+    public string StatusDescription(JobStatus status) => _job.StatusDescription(status);
+
+    /// <inheritdoc cref="Job.IsPaused"/>
+    public bool IsPaused(JobStatus status) => _job.IsPaused(status);
+
+    /// <inheritdoc cref="Job.EventLabel"/>
+    public string EventLabel(EventType type) => _job.EventLabel(type);
+
     /// <summary>
     /// Gets a value indicating whether this job processes data in multiple iterations.
     /// Iterative jobs produce intermediate results during execution.

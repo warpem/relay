@@ -22,6 +22,30 @@ public class WarpJob : WarpToolsJobGpu, ILocalJob
     public override JobQueueType QueueType => JobQueueType.Local;
     public override Type ExpandedViewType => typeof(WarpExpandedView);
     public override bool IsResumable => true;
+
+    // A session's processing never ends on its own. It stops when someone stops it (Aborted), when Relay restarts under
+    // it (Interrupted) or when an error stops it (Failed); each time the checkpoint keeps its results and Start resumes.
+    // So the job reads as processing, pausing and paused, and only an error says so.
+    public override string StatusLabel(JobStatus status) => status switch
+    {
+        JobStatus.Running => "Processing",
+        JobStatus.Aborting => "Pausing",
+        JobStatus.Finalizing => "Stopping",
+        JobStatus.Aborted or JobStatus.Finished or JobStatus.Interrupted => "Paused",
+        JobStatus.Failed => "Stopped by error",
+        _ => base.StatusLabel(status)
+    };
+    public override string StatusDescription(JobStatus status) => status switch
+    {
+        JobStatus.Finalizing => "Stopping: waiting for the workers to exit",
+        JobStatus.Aborted or JobStatus.Finished => "Paused; Start processing resumes the session",
+        JobStatus.Interrupted => "Paused when Relay restarted; Start processing resumes the session",
+        JobStatus.Failed => "An error stopped processing (the session shows it); Start processing resumes the session",
+        _ => base.StatusDescription(status)
+    };
+    public override bool IsPaused(JobStatus status) => status is JobStatus.Aborted or JobStatus.Finished or JobStatus.Interrupted;
+    public override string EventLabel(EventType type) => type == EventType.Interrupted ? "Paused by a Relay restart" : base.EventLabel(type);
+
     public override bool ControlsOwnExecution => true;
     public override int GpuCount => 0;
     public override int LocalQueueSlotCount => 0;
@@ -68,8 +92,20 @@ public class WarpJob : WarpToolsJobGpu, ILocalJob
         // The coordinator has drained the prior attempt before staging this one. Pending work
         // belongs to that attempt, while metadata, checkpoints and exports belong to the session.
         string tasks = Identity.QueueDirectory;
-        if (Directory.Exists(tasks)) Directory.Delete(tasks, recursive: true);
+        // Unless another manager still holds the queue (its own session object on this folder, as when the space was
+        // attached twice): deleting the queue under it would lose its work and let two managers share the folder.
+        string queueLock = Path.Combine(tasks, "pool.lock");
+        if (File.Exists(queueLock))
+            try { using (File.Open(queueLock, FileMode.Open, FileAccess.Write, FileShare.None)) { } }
+            catch (IOException ex) when (ex is not FileNotFoundException) { throw new InvalidOperationException("Another Warp session is processing in this job's folder.", ex); }
+        // Moved aside, then deleted: the one rename revokes every claim of the old attempt's workers, including any
+        // still running untracked, so they record nothing in the new queue; and a worker recreating its folder meanwhile
+        // cannot make the delete fail. A tree that cannot be deleted now is tried again by the next Stage.
+        if (Directory.Exists(tasks)) Directory.Move(tasks, tasks + ".old-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tasks);
+        foreach (string old in Directory.EnumerateDirectories(DirectoryPath, "tasks.old-*").ToArray())
+            try { Directory.Delete(old, recursive: true); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         Directory.CreateDirectory(Path.Combine(DirectoryPath, "logs"));
     }
 

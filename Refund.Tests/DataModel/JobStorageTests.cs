@@ -27,6 +27,32 @@ public class JobStorageTests
     }
 
     [Fact]
+    public void DeletedJobIdsAreNeverGivenOutAgain()
+    {
+        // A reused id shared the deleted job's folder (still being deleted, or left over) and its event and session keys.
+        var root = Path.Combine(Path.GetTempPath(), "relay-space-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var space = new Space { RootDirectory = root };
+            var view = space.CreateView(null);
+            space.CreateJob(new Note().TypeGuid, null, view);
+            var newest = space.CreateJob(new Note().TypeGuid, null, view);
+            space.DeleteJob(newest);
+            Assert.Equal(3, space.CreateJob(new Note().TypeGuid, null, view).Id);
+            space.DeleteJob(space.FindJob(3));
+            var reloaded = new Space();
+            reloaded.ReadFromJson(space.ToJson(), NoUsers);
+            reloaded.RootDirectory = root;
+            var view2 = reloaded.Views.First();
+            Assert.Equal(4, reloaded.CreateJob(new Note().TypeGuid, null, view2).Id);
+            // A folder no job owns (from a deletion cut short before ids were kept) is skipped too.
+            Directory.CreateDirectory(Path.Combine(root, "5"));
+            Assert.Equal(6, reloaded.CreateJob(new Note().TypeGuid, null, view2).Id);
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+    }
+
+    [Fact]
     public void Blueprint_HasNoFilesystemPaths()
     {
         var blueprint = Job.CreateBlueprint(typeof(Note));

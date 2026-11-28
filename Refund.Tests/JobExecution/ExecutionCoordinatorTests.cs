@@ -533,8 +533,8 @@ public class ExecutionCoordinatorTests
     [Fact]
     public void WorkerPoolIncreaseCannotReuseRetiringWorkersOrResetTheSubmissionBudget()
     {
-        var (coordinator, attempt) = CreateRunningPool(3, 4);
-        Assert.Throws<InvalidOperationException>(() => coordinator.ResizeWorkerGroup(attempt.Id, 5));
+        // Growing back to the peak target brings no new submissions (only growing past it does).
+        var (coordinator, attempt) = CreateRunningPool(4, 5);
         coordinator.ResizeWorkerGroup(attempt.Id, 2);
         var cancel = Assert.Single(coordinator.PlanEffects().OfType<CancelWorkers>());
         coordinator.WorkerCancellationCompleted(attempt.Id, cancel.Receipts.Select(receipt =>
@@ -546,8 +546,8 @@ public class ExecutionCoordinatorTests
         Assert.Contains("cannot exceed 3", error.Message);
         Assert.Contains("remaining lifetime submission budget is 1", error.Message);
         Assert.Equal(2, attempt.WorkerGroup.DesiredCount);
-        Assert.Equal(4, attempt.WorkerGroup.SubmissionLimit);
-        Assert.Equal(3, attempt.WorkerGroup.TotalSubmissions);
+        Assert.Equal(5, attempt.WorkerGroup.SubmissionLimit);
+        Assert.Equal(4, attempt.WorkerGroup.TotalSubmissions);
         coordinator.ResizeWorkerGroup(attempt.Id, 3);
         Assert.Equal(3, attempt.WorkerGroup.DesiredCount);
     }

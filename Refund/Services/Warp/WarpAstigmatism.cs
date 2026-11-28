@@ -16,8 +16,10 @@ public sealed partial class WarpSession
     public static (double X, double Y) AstigmatismVector(WarpMovie m) =>
         (m.Astigmatism * Math.Cos(m.AstigmatismAngle * Math.PI / 90), m.Astigmatism * Math.Sin(m.AstigmatismAngle * Math.PI / 90));
 
+    // A fit without a resolution estimate (NaN, see CtfFit) found no Thon rings: its astigmatism is noise that would
+    // widen its neighbours' spread.
     public static bool HasAstigmatism(WarpMovie m) =>
-        !m.Failed && m.Done.HasFlag(WarpStage.Ctf) && double.IsFinite(m.Astigmatism) && double.IsFinite(m.AstigmatismAngle);
+        !m.Failed && m.Done.HasFlag(WarpStage.Ctf) && double.IsFinite(m.Ctf) && double.IsFinite(m.Astigmatism) && double.IsFinite(m.AstigmatismAngle);
 
     /// <summary>
     /// How unusual a movie's astigmatism is: its Mahalanobis distance, in standard deviations, from the mean

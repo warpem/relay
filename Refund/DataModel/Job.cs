@@ -727,6 +727,43 @@ public abstract class Job : RelayBase, IFolderContent
     /// </summary>
     public virtual bool IsResumable => false;
 
+    /// <summary>
+    /// The short word for <paramref name="status"/> on this job's card, line, icon tooltip and timeline. A resumable job
+    /// that was stopped reads as paused, not aborted; job types whose runs end only when something stops them say more.
+    /// </summary>
+    public virtual string StatusLabel(JobStatus status) => status switch
+    {
+        JobStatus.Aborted when IsResumable => "Paused",
+        JobStatus.Aborting when IsResumable => "Pausing",
+        _ => status.ToString()
+    };
+
+    /// <summary>What the status icon's tooltip says; <see cref="StatusLabel"/> unless the status needs explaining.</summary>
+    public virtual string StatusDescription(JobStatus status) => status switch
+    {
+        JobStatus.Finalizing => "Finalizing: collecting results and logs",
+        _ => StatusLabel(status)
+    };
+
+    /// <summary>
+    /// Whether this job is paused at <paramref name="status"/>: stopped with its progress kept, so starting it again
+    /// resumes. Paused jobs show a pause icon instead of a stop or error sign.
+    /// </summary>
+    public virtual bool IsPaused(JobStatus status) => IsResumable && status == JobStatus.Aborted;
+
+    /// <summary>The word for a lifecycle event in this job's timeline: the <see cref="StatusLabel"/> of the status it begins.</summary>
+    public virtual string EventLabel(EventType type) => type switch
+    {
+        EventType.WaitingStarted => StatusLabel(JobStatus.Waiting),
+        EventType.StagingStarted => StatusLabel(JobStatus.Staging),
+        EventType.RunningStarted => StatusLabel(JobStatus.Running),
+        EventType.FinalizingStarted => StatusLabel(JobStatus.Finalizing),
+        EventType.ClearingStarted => StatusLabel(JobStatus.Clearing),
+        EventType.ClearingFinished => "Cleared",
+        // Finished, Failed, Aborting, Aborted, Interrupted and Deleted name their status.
+        _ => Enum.TryParse(type.ToString(), out JobStatus status) ? StatusLabel(status) : type.ToString()
+    };
+
     /// <summary>Execution and configuration are controlled inside the expanded view.</summary>
     public virtual bool ControlsOwnExecution => false;
 

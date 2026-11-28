@@ -138,7 +138,8 @@ public class Refine3DPoolTests
         Assert.Contains("--worker --half 2", cmd);
         Assert.Equal(2, Regex.Matches(cmd, "relion_refine_pool ").Count);
         Assert.Equal(2, Regex.Matches(cmd, " &").Count);
-        Assert.Contains("\nwait", cmd);
+        Assert.Equal(2, Regex.Matches(cmd, "\nwait \"\\$pid").Count);   // each half, ending with a failed one's status
+        Assert.EndsWith("\n(exit $rc)", cmd);
         Assert.DoesNotContain("--gpu", cmd);
         Assert.Contains("--j \"8\"", cmd);      // worker threads (not the manager's 16)
         Assert.DoesNotContain("--j \"16\"", cmd);
@@ -152,7 +153,8 @@ public class Refine3DPoolTests
         Assert.Equal(2, Regex.Matches(cmd, "relion_refine_pool ").Count);
         Assert.Contains("--gpu \"\" --gpu_shares 2 --worker --half 1", cmd);
         Assert.Contains("--gpu \"\" --gpu_shares 2 --worker --half 2", cmd);
-        Assert.Contains("\nwait", cmd);
+        Assert.Equal(2, Regex.Matches(cmd, "\nwait \"\\$pid").Count);   // each half, ending with a failed one's status
+        Assert.EndsWith("\n(exit $rc)", cmd);
     }
 
     [Fact]

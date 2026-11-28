@@ -122,7 +122,10 @@ public sealed record WarpMovie
     public string ParticleStarPath {get;set;}="";
     public string ParticleStackPath {get;set;}="";
     public double PixelSize {get;set;}
+    /// <summary>The enhanced micrograph's pixel size along X, Å: a denoised one's sides are rounded to even pixels, so each axis has its own.</summary>
     public double EnhancedPixelSize {get;set;}
+    /// <summary>Its pixel size along Y.</summary>
+    public double EnhancedPixelSizeY {get;set;}
     public double Defocus {get;set;}=double.NaN;
     public double Ctf {get;set;}=double.NaN;
     /// <summary>How clearly the spectrum shows the fitted CTF (Warp's CtfSignal score); NaN until measured.</summary>
@@ -149,6 +152,8 @@ public sealed record WarpMovie
     public long CtfRevision {get;set;}
     public long PickingRevision {get;set;}
     public long ExtractionRevision {get;set;}
+    /// <summary>Raised when denoising rewrites the denoised micrograph; views reload it by this, not every result.</summary>
+    public long DenoiseRevision {get;set;}
     /// <summary>EPU's beam shift for the exposure, read when first exported with EPU optics groups; null until found.</summary>
     public WarpBeamShift BeamShift {get;set;}
     public bool TrainingPairReady {get;set;}

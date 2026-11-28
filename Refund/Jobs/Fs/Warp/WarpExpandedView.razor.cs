@@ -22,11 +22,15 @@ public partial class WarpExpandedView
     private readonly List<GroupEventSubscription> _exportSubscriptions = [];
     // Keeps the session loaded while this view is open; idle sessions are unloaded (WarpSessionManager).
     private WarpSessionLease _lease;
+    // Why the session could not be leased (being removed, its folder open as another job's, or an unreadable checkpoint);
+    // the next job update tries again.
+    private string _leaseError;
+    private static string LeaseError(Exception ex) => ex is InvalidOperationException ? ex.Message : "The session could not be loaded: " + ex.Message;
     private WarpSession Lease(ReadOnlyWarpJob job)
     {
         var next = DataManager.WarpSessions.Acquire(job.Identity, job.Settings);
         _lease?.Dispose();
-        _lease = next;
+        _lease = next; _leaseError = null;
         return next.Session;
     }
     private bool _resourcesOpen;
@@ -45,24 +49,44 @@ public partial class WarpExpandedView
     private string ViewStorageKey => $"relay.warp.{_job.Identity.Key}.view";
     private bool ExecutionActive => Session?.Running == true || _job.Status == JobStatus.Waiting || _job.Status.IsUnsettled();
     private bool Stopping => _job.Status is JobStatus.Aborting or JobStatus.Finalizing;
-    private string ExecutionLabel => Stopping ? "Stopping" : Session.Running ? "Processing" : ExecutionActive ? "Starting" : "Stopped";
+    // Worded like the job's status everywhere else (WarpJob.StatusLabel): pausing and paused, or stopped by an error.
+    private string ExecutionLabel => Stopping ? _job.StatusLabel(_job.Status) : Session.Running ? "Processing" : ExecutionActive ? "Starting"
+        : _job.IsPaused(_job.Status) || _job.Status == JobStatus.Failed ? _job.StatusLabel(_job.Status) : "Not started";
+    // Why an error stopped processing when the session has no problem to show (an error before processing started, or
+    // before the session was last loaded): the job's error log.
+    private string FailureProblem => _job.Status != JobStatus.Failed || !string.IsNullOrEmpty(Session.Problem) ? null
+        : _failure is { Length: > 0 } ? "Processing stopped: " + _failure : "An error stopped processing; the job's error log has the details.";
+    private string _failure;
+    // A failed run's error log ends with the error's message, after its stack trace; one that ends in the trace (a failed
+    // clear, or a restart before the message was written) has no headline.
+    private void LoadFailure()
+    {
+        _failure = null;
+        if (_job.Status != JobStatus.Failed) return;
+        try { if (File.Exists(_job.ErrorFilePath)) _failure = File.ReadLines(_job.ErrorFilePath).LastOrDefault(line => !string.IsNullOrWhiteSpace(line))?.Trim(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        if (_failure != null && (_failure.StartsWith("at ", StringComparison.Ordinal) || _failure.StartsWith("---", StringComparison.Ordinal))) _failure = null;
+    }
     private bool Dirty => _draft != Session.Settings;
     private bool BoundsDirty => _bounds != Session.Settings.ParticleBounds;
     private bool InputLate => Session.Running && InputReference.HasValue && DateTime.UtcNow - InputReference.Value > TimeSpan.FromMinutes(3);
     private DateTime? InputReference => Session.LastInputAt > Session.StartedAt ? Session.LastInputAt : Session.StartedAt ?? Session.LastInputAt;
     private WarpMovie Selected => Session.Movies.Count == 0 ? null : Session.Movies[Math.Clamp(_selected, 0, Session.Movies.Count - 1)];
     private IEnumerable<WarpMovie> WindowMovies => Session.Movies.Skip(_window.Start).Take(_window.Count);
-    private int WindowResults => WindowMovies.Count(m => m.Done.HasFlag(WarpStage.Ctf) && !m.Failed);
-    private int WindowAccepted => WindowMovies.Count(m => m.Done.HasFlag(WarpStage.Ctf) && Session.Passes(m));
+    // A movie under a particle-count filter that nothing else decides (kept, excluded, or filtered by another metric) is
+    // judged once extracted: until then it is neither accepted nor rejected.
+    private bool Undecided(WarpMovie m) => Session.AwaitsParticleCount(m) && Session.Status(m) is not ("Kept" or "Excluded" or "Filtered");
+    private int WindowResults => WindowMovies.Count(m => m.Done.HasFlag(WarpStage.Ctf) && !m.Failed && !Undecided(m));
+    private int WindowAccepted => WindowMovies.Count(m => m.Done.HasFlag(WarpStage.Ctf) && !Undecided(m) && Session.Passes(m));
     // Picking follows the newest picks; the other views follow the newest CTF result.
     private int LatestIndex => (_view == "Picking" ? Session.Movies.LastOrDefault(Session.HasCurrentParticleMetrics) : null)?.Index
         ?? Session.Movies.LastOrDefault(m => m.Done.HasFlag(WarpStage.Ctf) && !m.Failed)?.Index ?? 0;
     private string ParticleSummary => Session.ParticleCount.ToString("N0");
     private string ParticleTitle => "Particles extracted from accepted micrographs (picks within the particle score bounds)";
-    private string RunStateClass => Stopping || ExecutionActive && !Session.Running ? "pending" : Session.Running ? "running" : "stopped";
-    private string QueueSummary => WarpSessionText.Queue(Session.Summary);
-    private string StartBlockedReason => ExecutionActive ? null : _queueId < 0 ? "Configure a GPU worker queue first" : Dirty ? "Apply or revert the settings changes first" : BoundsDirty ? "Apply or revert the particle score bounds in Picking first" : null;
-    private string DenoiserSummary => WarpSessionText.Denoiser(Session.Summary);
+    private string RunStateClass => Stopping || ExecutionActive && !Session.Running ? "pending" : Session.Running ? "running" : _job.Status == JobStatus.Failed ? "failed" : "stopped";
+    // Also what disables Start, so the button and its tooltip agree.
+    private string StartBlockedReason => ExecutionActive ? null : _queueId < 0 ? "Configure a GPU worker queue first" : Dirty ? "Apply or revert the settings changes first" : BoundsDirty ? "Apply or revert the particle score bounds in Picking first" :
+        _resourcesOpen && ResourceDirty ? "Apply or revert the worker resources first" : null;
     private bool HasWorkerQueues => DataManager.GetWarpWorkerQueues().Count > 0;
     private IEnumerable<SelectOption<string>> QueueOptions {
         get {
@@ -78,6 +102,7 @@ public partial class WarpExpandedView
     {
         _job = ExpandedViewService.CurrentJob as ReadOnlyWarpJob;
         if (_job == null) return Task.CompletedTask;
+        LoadFailure();
         ExpandedViewService.OnJobUpdated += JobUpdated;
         // The Exports tab lists this session's export jobs with their state.
         string spaceJobs = GroupName.Job(_job.Space.Project.Id, _job.Space.Id, null);
@@ -87,7 +112,7 @@ public partial class WarpExpandedView
         _exportSubscriptions.Add(DataManager.JobCreated.Add(spaceJobs, exportChanged));
         _exportSubscriptions.Add(DataManager.JobDeleted.Add(spaceJobs, exportChanged));
         if (_job.Status is JobStatus.Clearing or JobStatus.Deleted) return Task.CompletedTask;
-        Session = Lease(_job);
+        try { Session = Lease(_job); } catch (Exception ex) { _leaseError = LeaseError(ex); return Task.CompletedTask; }
         _draft = _lastSettings = Session.Settings;
         _bounds = _lastBounds = Session.Settings.ParticleBounds;
         _queueId = _job.PoolQueueId;
@@ -98,12 +123,19 @@ public partial class WarpExpandedView
         Session.Changed += Updated;
         return Task.CompletedTask;
     }
-    private Task JobUpdated()
+    // Job updates arrive on thread-pool threads, also after disposal: the view changes, leases and subscribes only on its
+    // dispatcher and never once disposed, so no lease or handler outlives it. It takes updates of its own job only: the
+    // service may already report another job, whose view replaces this one.
+    private Task JobUpdated() => _disposed ? Task.CompletedTask : InvokeAsync(() =>
     {
-        if (ExpandedViewService.CurrentJob is ReadOnlyWarpJob job) {
-            _job = job; if (ExecutionActive) _resourcesOpen = false; _poolSize = Math.Max(1, job.PoolDesiredSize ?? job.PoolSize);
-            if (job.Status is JobStatus.Clearing or JobStatus.Deleted) return _disposed ? Task.CompletedTask : InvokeAsync(StateHasChanged);
-            var current = DataManager.WarpSessions.IsCurrent(Session) ? Session : Lease(job);
+        if (_disposed) return;
+        if (ExpandedViewService.CurrentJob is ReadOnlyWarpJob job && job.Identity.Key == _job.Identity.Key) {
+            _job = job; LoadFailure(); if (ExecutionActive) _resourcesOpen = false; _poolSize = Math.Max(1, job.PoolDesiredSize ?? job.PoolSize);
+            if (job.Status is JobStatus.Clearing or JobStatus.Deleted) { StateHasChanged(); return; }
+            WarpSession current;
+            // Until the removal ends, an open view keeps showing the session it has; the job's next update leases again.
+            try { current = DataManager.WarpSessions.IsCurrent(Session) ? Session : Lease(job); }
+            catch (Exception ex) { _leaseError = LeaseError(ex); StateHasChanged(); return; }
             if (!ReferenceEquals(current, Session)) {
                 if (Session != null) Session.Changed -= Updated; Session = current; Session.Changed += Updated;
                 _draft = _lastSettings = Session.Settings; _bounds = _lastBounds = Session.Settings.ParticleBounds; _selected = 0;
@@ -113,8 +145,8 @@ public partial class WarpExpandedView
                 _window = new(0, Session.Movies.Count);
             }
         }
-        return _disposed ? Task.CompletedTask : InvokeAsync(StateHasChanged);
-    }
+        StateHasChanged();
+    });
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
         if (_clientReady || Session == null || _disposed) return;
@@ -148,7 +180,8 @@ public partial class WarpExpandedView
     private Task OpenMovie(int index) { _selected = index; _follow = false; if (index < _window.Start || index >= _window.End) _trendState.CenterIndex = index; return ChangeView("Monitor"); }
     private void FollowLatest() { _follow = true; _selected = LatestIndex; _trendState.CenterIndex = null; }
     private void SetFollow(bool follow) { if (follow) FollowLatest(); else _follow = false; }
-    private void DraftChanged(WarpSettings value) { _draft = value; _parameterError = null; }
+    // Applying derives TrainAfter and BinTimes; the draft derives them too, so once applied it equals the settings.
+    private void DraftChanged(WarpSettings value) { _draft = WarpSession.NormalizeSettings(value); _parameterError = null; }
     private void RevertSettings() { _draft = _lastSettings = Session.Settings; _parameterError = null; }
     private async Task ApplySettings() { _parameterError = WarpSession.ValidateSettings(_draft); if (_parameterError != null) return; await Action(() => DataManager.ApplyWarpSettings(RelaySession.User, _job, _draft)); }
     private void RevertBounds() { _bounds = _lastBounds = Session.Settings.ParticleBounds; _boundsError = null; }
@@ -157,7 +190,10 @@ public partial class WarpExpandedView
     {
         if (ExecutionActive || _busy) return;
         var next = Session.Settings with { ParticleBounds = _bounds };
-        _boundsError = WarpSession.ValidateSettings(next); if (_boundsError != null) return;
+        // Saved settings that checks reject block Apply too; say so rather than blame the bounds. No other check reads the
+        // bounds, so an error the saved settings also give with valid bounds is theirs.
+        _boundsError = WarpSession.ValidateSettings(next) is not { } e ? null : e == WarpSession.ValidateSettings(Session.Settings with { ParticleBounds = new() }) ? "Fix the Setup settings first: " + e : e;
+        if (_boundsError != null) return;
         _busy = true;
         try
         {

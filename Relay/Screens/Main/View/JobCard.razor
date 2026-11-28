@@ -258,30 +258,15 @@
                     <FluentIcon Value="@(new Icons.Regular.Size12.Timer())"/>
                 }
 
-                @if (Job.Status == JobStatus.Finished && previousEvent != null)
+                @if (Job.Status is JobStatus.Finished or JobStatus.Aborted or JobStatus.Failed or JobStatus.Interrupted && previousEvent != null)
                 {
-                    <span>Finished in </span>
+                    <span>@(Job.Status == JobStatus.Finished && !Job.IsPaused(JobStatus.Finished) ? "Finished in " : Job.GetStatusLabel() + " after ")</span>
                     @((relevantEvent.Timestamp - previousEvent.Timestamp).ToStringAdaptive())
                 }
                 else if (Job.Status == JobStatus.Aborting && previousEvent != null)
                 {
-                    <span>@(Job.IsResumable ? "Pausing" : "Aborting") for </span>
+                    <span>@Job.GetStatusLabel() for </span>
                     <DurationText Timestamp="@relevantEvent.Timestamp"/>
-                }
-                else if (Job.Status == JobStatus.Aborted && previousEvent != null)
-                {
-                    <span>@(Job.IsResumable ? "Paused" : "Aborted") after </span>
-                    @((relevantEvent.Timestamp - previousEvent.Timestamp).ToStringAdaptive())
-                }
-                else if (Job.Status == JobStatus.Failed && previousEvent != null)
-                {
-                    <span>Failed after </span>
-                    @((relevantEvent.Timestamp - previousEvent.Timestamp).ToStringAdaptive())
-                }
-                else if (Job.Status == JobStatus.Interrupted && previousEvent != null)
-                {
-                    <span>Interrupted after </span>
-                    @((relevantEvent.Timestamp - previousEvent.Timestamp).ToStringAdaptive())
                 }
                 else if (Job.Status == JobStatus.Waiting)
                 {
@@ -302,7 +287,7 @@
                 }
                 else if (Job.Status.IsUnsettled())
                 {
-                    <span>Running for </span>
+                    <span>@(Job.IsResumable ? Job.GetStatusLabel() : "Running") for </span>
 
                     <DurationText Timestamp="@relevantEvent.Timestamp"/>
                 }

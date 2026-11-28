@@ -156,7 +156,7 @@ public sealed class StorageServiceTests : IAsyncLifetime
 
         await _manager.DeleteJob(_user, last);
         var again = await AddJob();
-        Assert.Equal(last.Id, again.Id);
+        Assert.NotEqual(last.Id, again.Id); // ids are not reused
         Assert.Null(Current(again).Storage);
     }
 

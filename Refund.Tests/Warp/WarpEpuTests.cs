@@ -54,6 +54,37 @@ public sealed class WarpEpuTests : IDisposable
     }
 
     [Fact]
+    public void AMovieFoundAsALinkHasItsXmlBesideTheMovieItLeadsTo()
+    {
+        string data = Path.Combine(_root, "epu", "Images-Disc1", "GridSquare_7", "Data"), input = Path.Combine(_root, "input");
+        Directory.CreateDirectory(data); Directory.CreateDirectory(input);
+        const string stem = "FoilHole_1_Data_2_3_20250101_120000";
+        string xml = Path.Combine(data, stem + ".xml"), movie = Path.Combine(data, stem + "_EER.eer");
+        File.WriteAllText(xml, Xml(.049, -.113)); File.WriteAllBytes(movie, []);
+        // The input folder links to EPU's storage, under the movie's own name or another one.
+        string link = Path.Combine(input, stem + "_EER.eer"), renamed = Path.Combine(input, "movie_0001.eer");
+        File.CreateSymbolicLink(link, movie); File.CreateSymbolicLink(renamed, Path.Combine("..", "epu", "Images-Disc1", "GridSquare_7", "Data", stem + "_EER.eer"));
+        var finder = new WarpEpu.Finder("");
+        Assert.Equal(xml, finder.Find(link));
+        Assert.Equal(xml, finder.Find(renamed));
+        Assert.Equal(Path.Combine(_root, "epu"), WarpEpu.Read(finder.Find(link)!)!.Session);
+        // An XML beside the link itself comes first.
+        string own = Path.Combine(input, stem + ".xml");
+        File.WriteAllText(own, Xml(1, 1));
+        Assert.Equal(own, finder.Find(link));
+
+        // Movies stored apart from their XMLs are matched in the metadata folder by what the link leads to.
+        string movies = Path.Combine(_root, "movies"), elsewhere = Path.Combine(_root, "elsewhere");
+        Directory.CreateDirectory(movies); Directory.CreateDirectory(elsewhere);
+        string apart = Path.Combine(movies, "FoilHole_1_Data_2_4_20250101_120100_EER.eer"), apartXml = Path.Combine(data, "FoilHole_1_Data_2_4_20250101_120100.xml");
+        File.WriteAllBytes(apart, []); File.WriteAllText(apartXml, Xml(0, 0));
+        string alias = Path.Combine(elsewhere, "movie_0002.eer");
+        File.CreateSymbolicLink(alias, apart);
+        Assert.Null(new WarpEpu.Finder("").Find(alias));
+        Assert.Equal(apartXml, new WarpEpu.Finder(Path.Combine(_root, "epu")).Find(alias));
+    }
+
+    [Fact]
     public void GroupsFollowBeamShiftPerSessionAndNeverChangeAsMoviesArrive()
     {
         // Two holes, two shots each (0.025 apart), a later return to the first hole, one exposure without metadata,
@@ -69,6 +100,19 @@ public sealed class WarpEpuTests : IDisposable
         // Groups given to earlier exposures do not depend on later ones.
         for (int n = 1; n <= shifts.Length; n++)
             Assert.Equal(WarpEpu.Group(shifts, .05)[..n], WarpEpu.Group(shifts[..n], .05));
+    }
+
+    [Fact]
+    public void AShiftReadLaterIsGroupedAfterThoseReadBeforeIt()
+    {
+        // The first exposure's XML could not be read at the first export; the others' were.
+        WarpBeamShift[] second = [new(.2, 0, "a", 2), new(0, 0, "a", 1), new(.1, 0, "a", 1), new(.02, 0, "a", 1)];
+        WarpBeamShift?[] first = [null, .. second[1..]];
+        Assert.Equal([0, 1, 2, 1], WarpEpu.Group(first, .05));
+        // Read at the second export, it is taken after them: it starts a group here, and moves no exposure grouped before.
+        Assert.Equal([3, 1, 2, 1], WarpEpu.Group(second, .05));
+        // Taken in acquisition order instead, it would start the first group and renumber the others.
+        Assert.Equal([1, 2, 3, 2], WarpEpu.Group(second.Select(s => s with { Sequence = 0 }).ToArray(), .05));
     }
 
     public void Dispose() { if (Directory.Exists(_root)) Directory.Delete(_root, true); }

@@ -164,7 +164,10 @@ public abstract class WarpToolsJobGpu : WarpToolsJob, IPooledJob, IPoolStatus
     //
     // One pool worker is a single-GPU cluster job, but the user's "workers per GPU" (PerDevice)
     // setting asks for that many WarpWorker2 processes sharing the GPU — same as the non-pooled job
-    // runs PerDevice processes per GPU. Launch them in the background and wait for all to exit.
+    // runs PerDevice processes per GPU. Launch them in the background and wait for all to exit,
+    // relaunching one that exits with an error (see JobTools.ComposeBackgroundAndWait). Exit codes that
+    // would only repeat stay down, so the error reaches the scheduler at once: 3 (its GPU is unusable),
+    // 2 (bad arguments), 126/127 (WarpWorker2 not executable or not found).
     //
     // --persistent keeps each worker polling when the queue momentarily empties instead of exiting.
     // Without it, workers quit as soon as pending/ drains (e.g. between the Manager's task batches or
@@ -183,15 +186,14 @@ public abstract class WarpToolsJobGpu : WarpToolsJob, IPooledJob, IPoolStatus
         string queueDir = Path.Combine(DirectoryPath, "tasks");
         string logDir   = Path.Combine(DirectoryPath, "logs");
 
-        var lines = new List<string> { $"cd {QuoteShellPath(RunDirectory)}" };
-        for (int i = 0; i < PerDevice; i++)
-            lines.Add(
-                $"WarpWorker2 --queue-dir {QuoteShellPath(queueDir)} --device {deviceIndex} --log-dir {QuoteShellPath(logDir)} " +
-                $"--persistent --worker-id \"$(hostname)-$$-{deviceIndex}-{i}\" &");
-        lines.Add("wait");
-
-        return string.Join("\n", lines);
+        var workers = Enumerable.Range(0, PerDevice).Select(i =>
+            $"WarpWorker2 --queue-dir {QuoteShellPath(queueDir)} --device {deviceIndex} --log-dir {QuoteShellPath(logDir)} " +
+            $"--persistent --worker-id \"$(hostname)-$$-{deviceIndex}-{i}{JobTools.RelaunchSuffix}\"").ToList();
+        return string.Join("\n", JobTools.ComposeBackgroundAndWait(workers, WorkerRelaunches, FinalWorkerExitCodes)
+            .Prepend($"cd {QuoteShellPath(RunDirectory)}"));
     }
+    internal const int WorkerRelaunches = 5;
+    internal static readonly int[] FinalWorkerExitCodes = [2, 3, 126, 127];
     private static string QuoteShellPath(string value) => "'" + value.Replace("'", "'\"'\"'") + "'";
 
 }

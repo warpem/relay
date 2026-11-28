@@ -6,6 +6,7 @@ using Refund.Utils;
 using Serilog;
 using Warp;
 using Warp.Tools;
+using static Refund.Tests.JobExecution.WarpFacade;
 
 namespace Refund.Tests.JobExecution;
 
@@ -16,15 +17,14 @@ public sealed class WarpExportCompilerTests
     {
         string root = Path.Combine(Path.GetTempPath(), "warp session export " + Guid.NewGuid());
         Directory.CreateDirectory(root);
-        var identity = new WarpSessionIdentity(1, 1, 1, root, Path.Combine(root, "tasks"));
         using var manager = new WarpSessionManager(Log.Logger);
-        var session = manager.GetOrCreate(identity);
-        session.Apply(new() { InputPath = root, OutputPath = root, Pixel = 1, TargetPixelSize = 2, ParticleBounds = new(.5, 1, 0, 10) });
+        var session = Session(manager, root, new() { InputPath = root, OutputPath = root, Pixel = 1, TargetPixelSize = 2, ParticleBounds = new(.5, 1, 0, 10) });
         string processing = Path.Combine(root, "unique_movie name.eer");
         var metadata = new Movie(processing, root, [])
         {
             CTF = new CTF { Defocus = 1.5m, DefocusDelta = .2m, DefocusAngle = 23, PhaseShift = .1m },
             CTFResolutionEstimate = 3,
+            OptionsMovement = new ProcessingOptionsMovieMovement(),
             OptionsCTF = new ProcessingOptionsMovieCTF { Dimensions = new float3(1000, 1000, 1) },
             GridCTFDefocus = new CubicGrid(new int3(1), [1.5f])
         };
@@ -42,7 +42,7 @@ public sealed class WarpExportCompilerTests
         {
             Index = 0, Id = "unique", Name = "movie name.eer", InputPath = processing, ProcessingPath = processing,
             MetadataPath = metadata.XMLPath, AveragePath = metadata.AveragePath, ParticleStarPath = picked, ParticleStackPath = stack,
-            EnhancedPixelSize = 5, PixelSize = 2, Ctf = 3, Motion = 1, Astigmatism = .2, Ice = 100, Picks = 3, Particles = 1, Done = WarpStage.All,
+            EnhancedPixelSize = 5, EnhancedPixelSizeY = 5, PixelSize = 2, Ctf = 3, Motion = 1, Astigmatism = .2, Ice = 100, Picks = 3, Particles = 1, Done = WarpStage.All,
             Completed = new(Field<Dictionary<string, ulong>>(session, "_stageKeys"))
         };
         Field<List<WarpMovie>>(session, "_movies").Add(row);
@@ -107,7 +107,6 @@ public sealed class WarpExportCompilerTests
             Assert.Equal("2", Assert.Single(new Star(micrographs.StarPath, "optics").GetColumn("rlnMicrographPixelSize")));
             Assert.False(micrographs.HasParticleData);
             Assert.True(File.Exists(metadata.AveragePath));
-            Assert.Empty(session.Exports);
         }
         finally { manager.Dispose(); Directory.Delete(root, true); }
     }
@@ -117,27 +116,12 @@ public sealed class WarpExportCompilerTests
         string root = Path.Combine(Path.GetTempPath(), "warp-epu-export-" + Guid.NewGuid());
         string data = Path.Combine(root, "epu", "Images-Disc1", "GridSquare_1", "Data");
         Directory.CreateDirectory(data);
-        var identity = new WarpSessionIdentity(1, 1, 1, root, Path.Combine(root, "tasks"));
         using var manager = new WarpSessionManager(Log.Logger);
-        var session = manager.GetOrCreate(identity);
-        session.Apply(new() { InputPath = data, OutputPath = root, Pixel = 1, TargetPixelSize = 2 });
+        var session = Session(manager, root, new() { InputPath = data, OutputPath = root, Pixel = 1, TargetPixelSize = 2 });
         // Two shots of one hole, one of another hole, and one movie whose EPU XML is missing.
         (double X, double Y)?[] shifts = [(0, 0), (.1, 0), (.02, 0), null];
-        var movies = Field<List<WarpMovie>>(session, "_movies");
-        for (int i = 0; i < shifts.Length; i++)
-        {
-            string stem = $"FoilHole_1_Data_2_{i}_20250101_12000{i}";
-            string input = Path.Combine(data, stem + "_EER.eer");
-            File.WriteAllBytes(input, []);
-            if (shifts[i] is { } shift) File.WriteAllText(Path.Combine(data, stem + ".xml"), Refund.Tests.Warp.WarpEpuTests.Xml(shift.X, shift.Y));
-            string processing = Path.Combine(root, "processing", $"{i}_{stem}_EER.eer");
-            var metadata = new Movie(processing, root, []) { CTF = new CTF { Defocus = 1.5m }, CTFResolutionEstimate = 3, OptionsCTF = new ProcessingOptionsMovieCTF { Dimensions = new float3(1000, 1000, 1) } };
-            metadata.SaveMeta();
-            Directory.CreateDirectory(metadata.AverageDir);
-            IOHelper.WriteMapFloat(metadata.AveragePath, new global::Warp.Headers.HeaderMRC { Dimensions = new int3(8, 8, 1), PixelSize = new float3(2) }, new float[64]);
-            movies.Add(new WarpMovie { Index = i, Id = $"m{i}", Name = Path.GetFileName(input), InputPath = input, ProcessingPath = processing, MetadataPath = metadata.XMLPath,
-                AveragePath = metadata.AveragePath, Ctf = 3, Motion = 1, Done = WarpStage.Motion | WarpStage.Ctf, Completed = new(Field<Dictionary<string, ulong>>(session, "_stageKeys")) });
-        }
+        var xmls = AddEpuMovies(session, root, data, shifts.Length);
+        for (int i = 0; i < shifts.Length; i++) if (shifts[i] is { } shift) WriteXml(xmls[i], shift);
         session.SetDisposition([0, 1, 2, 3], WarpDisposition.Keep);
         try
         {
@@ -168,5 +152,350 @@ public sealed class WarpExportCompilerTests
         finally { manager.Dispose(); Directory.Delete(root, true); }
     }
 
-    private static T Field<T>(object value, string name) => (T)value.GetType().GetField(name, BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(value)!;
+    [Fact]
+    public async Task OpticsGroupsGivenOutStayWhenAnEarlierMoviesBeamShiftIsReadOnlyLater()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "warp-epu-late-" + Guid.NewGuid());
+        string data = Path.Combine(root, "epu", "Images-Disc1", "GridSquare_1", "Data");
+        Directory.CreateDirectory(data);
+        (double X, double Y)[] shifts = [(.2, 0), (0, 0), (.1, 0), (.02, 0)];
+        string[] late = ["beamShift3", "beamShift1", "beamShift2", "beamShift1"];
+        try
+        {
+            using (var manager = new WarpSessionManager(Log.Logger))
+            {
+                var session = Session(manager, root, new() { InputPath = data, OutputPath = root, Pixel = 1, TargetPixelSize = 2 });
+                var xmls = AddEpuMovies(session, root, data, shifts.Length);
+                session.SetDisposition([0, 1, 2, 3], WarpDisposition.Keep);
+                // The first movie's EPU XML is not there yet (still being copied, say).
+                for (int i = 1; i < shifts.Length; i++) WriteXml(xmls[i], shifts[i]);
+                var first = await session.ExportAsync(false, Path.Combine(root, "first"), root);
+                Assert.Equal(["noEpuMetadata", "beamShift1", "beamShift2", "beamShift1"], GroupNames(first.StarPath));
+                // Once its shift is read, the movie gets a group of its own here; the groups given out before stay as they were.
+                WriteXml(xmls[0], shifts[0]);
+                Assert.Equal(late, GroupNames((await session.ExportAsync(false, Path.Combine(root, "second"), root)).StarPath));
+            }
+            // Restored from its checkpoint, the session still knows which shifts were read late: taken in acquisition
+            // order instead, the first movie would start the first group and renumber the others.
+            using (var manager = new WarpSessionManager(Log.Logger))
+            {
+                var restored = manager.GetOrCreate(new WarpSessionIdentity(1, 1, 1, root, Path.Combine(root, "tasks")));
+                Assert.Equal(late, GroupNames((await restored.ExportAsync(false, Path.Combine(root, "third"), root)).StarPath));
+            }
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [Fact]
+    public async Task MicrographExportsCountParticlesOnlyWhereExtractionIsCurrent()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "warp-export-counts-" + Guid.NewGuid());
+        Directory.CreateDirectory(root);
+        using var manager = new WarpSessionManager(Log.Logger);
+        var session = Session(manager, root);
+        try
+        {
+            // Current extraction; extraction outdated (new score bounds, say); picking and extraction not run yet (waiting
+            // for the first denoiser, say).
+            AddMovie(session, root, 0, particles: 4);
+            AddMovie(session, root, 1, particles: 7).Completed["extract"] = 1;
+            var waiting = AddMovie(session, root, 2);
+            waiting.Completed.Remove("pick"); waiting.Completed.Remove("extract");
+            session.SetDisposition([0, 1, 2], WarpDisposition.Keep);
+            var export = await session.ExportAsync(false, Path.Combine(root, "export"), root);
+            Assert.Equal(3, export.MovieCount);
+            var items = JsonSerializer.Deserialize<List<WarpTools.MiniJsonFsItem>>(File.ReadAllText(export.ProcessedItemsJson))!;
+            Assert.Equal(new int?[] { 4, null, null }, items.Select(i => i.ParticleCount));
+        }
+        finally { manager.Dispose(); Directory.Delete(root, true); }
+    }
+
+    [Fact]
+    public async Task ExportsFailOnMetadataWarpCannotReadRatherThanWriteItsDefaultCtf()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "warp-export-unreadable-" + Guid.NewGuid());
+        Directory.CreateDirectory(root);
+        using var manager = new WarpSessionManager(Log.Logger);
+        var session = Session(manager, root);
+        try
+        {
+            var row = AddMovie(session, root, 0);
+            session.SetDisposition([0], WarpDisposition.Keep);
+            string complete = File.ReadAllText(row.MetadataPath), directory = Path.Combine(root, "export");
+            // A worker killed while rewriting the XML leaves it half written, which Warp reads as an empty movie: no motion
+            // or CTF fit, and a default CTF of 1 µm.
+            File.WriteAllText(row.MetadataPath, complete[..(complete.Length / 2)]);
+            var error = await Assert.ThrowsAsync<WarpExportMoviesException>(() => session.ExportAsync(false, directory, root));
+            Assert.Equal([row.Name], error.Unreadable);
+            // Nor is metadata taken that a later stage saved from such a read: its CTF is fitted again, its motion is gone.
+            new Movie(row.ProcessingPath, root, []) { CTF = new CTF { Defocus = 1.5m }, CTFResolutionEstimate = 3, OptionsCTF = new ProcessingOptionsMovieCTF { Dimensions = new float3(1000, 1000, 1) } }.SaveMeta();
+            error = await Assert.ThrowsAsync<WarpExportMoviesException>(() => session.ExportAsync(false, directory, root));
+            Assert.Equal([row.Name], error.Unreadable);
+            File.WriteAllText(row.MetadataPath, complete);
+            var export = await session.ExportAsync(false, directory, root);
+            Assert.Equal(15000, double.Parse(Assert.Single(new Star(export.StarPath, "micrographs").GetColumn("rlnDefocusU")), System.Globalization.CultureInfo.InvariantCulture), 2);
+        }
+        finally { manager.Dispose(); Directory.Delete(root, true); }
+    }
+
+    [Fact]
+    public async Task AMovieWithoutAResolutionEstimateIsExportedAsUnknownNotAsAPerfectFit()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "warp-export-resolution-" + Guid.NewGuid());
+        Directory.CreateDirectory(root);
+        using var manager = new WarpSessionManager(Log.Logger);
+        var session = Session(manager, root);
+        try
+        {
+            // Warp estimates 0 when its fit is good over no full CTF oscillation: spectra without Thon rings.
+            var unknown = AddMovie(session, root, 0, resolution: 0, particles: 1);
+            AddMovie(session, root, 1, resolution: 3.2m, particles: 1);
+            // Read as CTF estimation's result: no estimate, not a perfect fit, so it fails the default 0–5 Å filter.
+            ReadResult(session, unknown, "ctf");
+            Assert.True(double.IsNaN(unknown.Ctf));
+            Assert.False(session.PassesFilters(unknown));
+            session.SetDisposition([0, 1], WarpDisposition.Keep);
+            var micrographs = await session.ExportAsync(false, Path.Combine(root, "micrographs"), root);
+            Assert.Equal(["999", "3.2"], new Star(micrographs.StarPath, "micrographs").GetColumn("rlnCtfMaxResolution"));
+            var particles = await session.ExportAsync(true, Path.Combine(root, "particles"), root);
+            Assert.Equal(["999", "3.2"], new Star(particles.StarPath, "particles").GetColumn("rlnCtfMaxResolution"));
+            var items = JsonSerializer.Deserialize<List<WarpTools.MiniJsonFsItem>>(File.ReadAllText(micrographs.ProcessedItemsJson))!;
+            Assert.Equal(new double?[] { null, 3.2 }, items.Select(i => i.Resolution));
+        }
+        finally { manager.Dispose(); Directory.Delete(root, true); }
+    }
+
+    [Fact]
+    public async Task AFailedExportNamesEveryMovieWhoseResultsAreGoneAndWritesNothing()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "warp-export-gone-" + Guid.NewGuid());
+        Directory.CreateDirectory(root);
+        using var manager = new WarpSessionManager(Log.Logger);
+        var session = Session(manager, root);
+        try
+        {
+            var rows = Enumerable.Range(0, 12).Select(i => AddMovie(session, root, i, particles: 2)).ToArray();
+            session.SetDisposition(Enumerable.Range(0, 12), WarpDisposition.Keep);
+            foreach (var row in rows[1..]) File.Delete(row.AveragePath);
+            File.Delete(rows[0].ParticleStackPath);
+            string directory = Path.Combine(root, "export");
+            // Micrographs need each movie's metadata and average; particles also its extracted particles.
+            var error = await Assert.ThrowsAsync<WarpExportMoviesException>(() => session.ExportAsync(false, directory, root));
+            Assert.Equal(rows[1..].Select(r => r.Name), error.Gone);
+            // The message, shown on the job, names the first ten; the error log (the exception's ToString) every one.
+            Assert.Contains("11 movies", error.Message); Assert.Contains("and 1 more", error.Message); Assert.DoesNotContain(rows[11].Name, error.Message);
+            Assert.All(rows[1..], row => Assert.Contains(row.Name, error.ToString()));
+            error = await Assert.ThrowsAsync<WarpExportMoviesException>(() => session.ExportAsync(true, directory, root));
+            Assert.Equal(rows.Select(r => r.Name), error.Gone);
+            Assert.False(Directory.Exists(directory));
+        }
+        finally { manager.Dispose(); Directory.Delete(root, true); }
+    }
+
+    [Fact]
+    public async Task MetadataBeingRewrittenIsExportedOnceItIsWhole()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "warp-export-rewritten-" + Guid.NewGuid());
+        Directory.CreateDirectory(root);
+        using var manager = new WarpSessionManager(Log.Logger);
+        var session = Session(manager, root);
+        try
+        {
+            var row = AddMovie(session, root, 0);
+            session.SetDisposition([0], WarpDisposition.Keep);
+            string complete = File.ReadAllText(row.MetadataPath);
+            // A worker is part way through saving it when the export reads it.
+            File.WriteAllText(row.MetadataPath, complete[..(complete.Length / 2)]);
+            var saved = Task.Run(async () => { await Task.Delay(150); File.WriteAllText(row.MetadataPath, complete); });
+            var export = await session.ExportAsync(false, Path.Combine(root, "export"), root);
+            await saved;
+            Assert.Equal(15000, double.Parse(Assert.Single(new Star(export.StarPath, "micrographs").GetColumn("rlnDefocusU")), System.Globalization.CultureInfo.InvariantCulture), 2);
+        }
+        finally { manager.Dispose(); Directory.Delete(root, true); }
+    }
+
+    [Fact]
+    public async Task OneExportNamesEveryMovieWhoseMetadataCannotBeReadAndWaitsForThemOnce()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "warp-export-unreadable-many-" + Guid.NewGuid());
+        Directory.CreateDirectory(root);
+        using var manager = new WarpSessionManager(Log.Logger);
+        var session = Session(manager, root);
+        try
+        {
+            // A lost node leaves the XMLs it was saving truncated; the movie between them is whole.
+            var rows = Enumerable.Range(0, 5).Select(i => AddMovie(session, root, i)).ToArray();
+            session.SetDisposition([0, 1, 2, 3, 4], WarpDisposition.Keep);
+            var truncated = rows.Where(r => r.Index != 2).ToArray();
+            foreach (var row in truncated) { string xml = File.ReadAllText(row.MetadataPath); File.WriteAllText(row.MetadataPath, xml[..(xml.Length / 2)]); }
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            var error = await Assert.ThrowsAsync<WarpExportMoviesException>(() => session.ExportAsync(false, Path.Combine(root, "export"), root));
+            Assert.Equal(truncated.Select(r => r.Name), error.Unreadable);
+            Assert.Empty(error.Gone);
+            Assert.All(truncated, row => Assert.Contains(row.Name, error.Message));
+            // The wait for a worker to finish saving (1.5 s) is spent once, not once per movie.
+            Assert.True(watch.Elapsed < TimeSpan.FromSeconds(4.5), $"{watch.Elapsed} for {truncated.Length} unreadable movies");
+        }
+        finally { manager.Dispose(); Directory.Delete(root, true); }
+    }
+
+    [Fact]
+    public async Task ResultsGoneWhileTheExportRunsAreNamedAsGone()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "warp-export-gone-late-" + Guid.NewGuid());
+        Directory.CreateDirectory(root);
+        using var manager = new WarpSessionManager(Log.Logger);
+        var session = Session(manager, root);
+        try
+        {
+            var rows = Enumerable.Range(0, 3).Select(i => AddMovie(session, root, i, particles: 2)).ToArray();
+            session.SetDisposition([0, 1, 2], WarpDisposition.Keep);
+            // The first movie's metadata is being saved, which holds the export while the other two movies' metadata and
+            // extracted list are deleted (a purge, say): they were there when the export looked for them first.
+            string xml = File.ReadAllText(rows[0].MetadataPath);
+            File.WriteAllText(rows[0].MetadataPath, xml[..(xml.Length / 2)]);
+            var purge = Task.Run(async () => { await Task.Delay(500); File.Delete(rows[1].MetadataPath); File.Delete(rows[2].ExtractedStarPath); });
+            var error = await Assert.ThrowsAsync<WarpExportMoviesException>(() => session.ExportAsync(true, Path.Combine(root, "export"), root));
+            await purge;
+            Assert.Equal([rows[1].Name, rows[2].Name], error.Gone);
+            Assert.DoesNotContain(rows[1].Name, error.Unreadable);
+        }
+        finally { manager.Dispose(); Directory.Delete(root, true); }
+    }
+
+    [Fact]
+    public void LaterStagesFailOnMetadataThatLostItsMotionOrCtfFit()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "warp-stage-metadata-" + Guid.NewGuid());
+        Directory.CreateDirectory(root);
+        using var manager = new WarpSessionManager(Log.Logger);
+        var session = Session(manager, root);
+        try
+        {
+            var row = AddMovie(session, root, 0, particles: 2);
+            ReadResult(session, row, "extract");
+            Assert.Equal(2, row.Particles);
+            // Saved again by extraction from a half-written XML read as an empty movie: the CTF is there, the motion not.
+            File.Delete(row.MetadataPath);
+            new Movie(row.ProcessingPath, root, []) { CTF = new CTF { Defocus = 1.5m }, CTFResolutionEstimate = 3, OptionsCTF = new ProcessingOptionsMovieCTF { Dimensions = new float3(1000, 1000, 1) } }.SaveMeta();
+            var error = Assert.Throws<TargetInvocationException>(() => ReadResult(session, row, "extract"));
+            Assert.IsType<InvalidDataException>(error.InnerException);
+        }
+        finally { manager.Dispose(); Directory.Delete(root, true); }
+    }
+
+    private static void ReadResult(WarpSession session, WarpMovie row, string stage) =>
+        typeof(WarpSession).GetMethod("ReadResult", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(session, [row, stage]);
+
+    [Fact]
+    public void TheParticleCardKeepsOnlyItsSampleMicrographsPositionsFromTheStar()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "warp-export-card-" + Guid.NewGuid());
+        Directory.CreateDirectory(root);
+        try
+        {
+            // The first micrograph has nearly all particles, the second none; the samples, a third and two thirds into
+            // those with particles, are the last two.
+            string[] names = ["m0.eer", "m1.eer", "m2 c.eer", "m3.eer"];
+            foreach (string name in names)
+            {
+                string average = Path.Combine(root, Movie.ToAveragePath(name));
+                Directory.CreateDirectory(Path.GetDirectoryName(average)!);
+                IOHelper.WriteMapFloat(average, new global::Warp.Headers.HeaderMRC { Dimensions = new int3(8, 6, 1), PixelSize = new float3(2) }, new float[48]);
+            }
+            var items = new List<WarpTools.MiniJsonFsItem> { new() { Path = names[0], ParticleCount = 1 }, new() { Path = names[1], ParticleCount = 0 },
+                new() { Path = names[2], ParticleCount = 2 }, new() { Path = names[3], ParticleCount = 2 } };
+            string Row(double x, double y, int index, string name) => string.Join(" ", x.ToString(System.Globalization.CultureInfo.InvariantCulture), y.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                Star.QuoteValue($"{index:D6}@particles/{Path.GetFileNameWithoutExtension(name)}_warp.mrcs"), Star.QuoteValue("processing/" + name), "1") + "\n";
+            (WarpExportCard Card, long Allocated) Card(int many)
+            {
+                string star = Path.Combine(root, $"particles {many}.star");
+                using (var writer = new StreamWriter(star))
+                {
+                    writer.Write("data_optics\n\nloop_\n_rlnOpticsGroup #1\n_rlnOpticsGroupName #2\n1 opticsGroup1\n\n" +
+                        "data_particles\n\nloop_\n_rlnCoordinateX #1\n_rlnCoordinateY #2\n_rlnImageName #3\n_rlnMicrographName #4\n_rlnOpticsGroup #5\n");
+                    for (int i = 0; i < many; i++) writer.Write(Row(i % 8, i % 6, i + 1, names[0]));
+                    writer.Write(Row(1, 2, 1, names[2]) + Row(3, 4, 2, names[2]) + Row(5, 6, 1, names[3]) + Row(7, 5.5, 2, names[3]));
+                }
+                var manifest = new WarpExportManifest(star, true, 4, many + 4, new(), root, DateTime.UtcNow, Path.Combine(root, "processed_items.json"), true, root,
+                    Path.Combine(root, "input"), new(), Path.Combine(root, "movies.txt"), new(false, 1, 0));
+                long before = GC.GetAllocatedBytesForCurrentThread();
+                var card = WarpExportCard.Create(manifest, items, star);
+                return (card, GC.GetAllocatedBytesForCurrentThread() - before);
+            }
+            var small = Card(1_000);
+            var large = Card(200_000);
+            foreach (var card in new[] { small.Card, large.Card })
+            {
+                Assert.Equal(2, card.Samples.Length);
+                Assert.EndsWith("m2 c.png", card.Samples[0].Thumbnail);
+                Assert.Equal([1f, 3f], card.Samples[0].X); Assert.Equal([2f, 4f], card.Samples[0].Y);
+                Assert.EndsWith("m3.png", card.Samples[1].Thumbnail);
+                Assert.Equal([5f, 7f], card.Samples[1].X); Assert.Equal([6f, 5.5f], card.Samples[1].Y);
+            }
+            // The other micrographs' rows are read and dropped: 199,000 more of them cost next to nothing.
+            Assert.True(large.Allocated - small.Allocated < 1 << 20, $"{large.Allocated - small.Allocated:N0} bytes more for 199,000 more rows");
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    private static WarpSession Session(WarpSessionManager manager, string root, WarpSettings? settings = null)
+    {
+        var session = manager.GetOrCreate(new WarpSessionIdentity(1, 1, 1, root, Path.Combine(root, "tasks")));
+        session.Apply(settings ?? new() { InputPath = root, OutputPath = root, Pixel = 1, TargetPixelSize = 2 });
+        return session;
+    }
+
+    /// <summary>
+    /// A movie whose every stage is current, with what workers leave: metadata with motion and CTF fits (defocus 1.5 µm),
+    /// an average, and with <paramref name="particles"/> its extracted list and stack.
+    /// </summary>
+    private static WarpMovie AddMovie(WarpSession session, string root, int index, string? input = null, decimal resolution = 3, int particles = 0)
+    {
+        input ??= Path.Combine(root, $"movie{index}.eer");
+        File.WriteAllBytes(input, []);
+        string name = Path.GetFileName(input), processing = Path.Combine(root, "processing", $"{index}_{name}");
+        var metadata = new Movie(processing, root, [])
+        {
+            CTF = new CTF { Defocus = 1.5m }, CTFResolutionEstimate = resolution, OptionsMovement = new ProcessingOptionsMovieMovement(),
+            OptionsCTF = new ProcessingOptionsMovieCTF { Dimensions = new float3(1000, 1000, 1) }
+        };
+        metadata.SaveMeta();
+        Directory.CreateDirectory(metadata.AverageDir);
+        IOHelper.WriteMapFloat(metadata.AveragePath, new global::Warp.Headers.HeaderMRC { Dimensions = new int3(8, 8, 1), PixelSize = new float3(2) }, new float[64]);
+        string stack = Path.Combine(root, "processing", "particles", metadata.RootName + "_warp.mrcs");
+        if (particles > 0)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(stack)!);
+            File.WriteAllBytes(stack, []);
+            File.WriteAllText(Path.ChangeExtension(stack, ".star"), "data_particles\n\nloop_\n_rlnCoordinateX #1\n_rlnCoordinateY #2\n_rlnAutopickFigureOfMerit #3\n_wrpAutopickPower #4\n" +
+                string.Concat(Enumerable.Range(0, particles).Select(i => $"{10 + i} 20 0.5 1\n")));
+        }
+        var row = new WarpMovie
+        {
+            Index = index, Id = $"m{index}", Name = name, InputPath = input, ProcessingPath = processing, MetadataPath = metadata.XMLPath, AveragePath = metadata.AveragePath,
+            ParticleStackPath = stack, EnhancedPixelSize = 2, EnhancedPixelSizeY = 2, PixelSize = 2, Ctf = (double)resolution, Motion = 1, Particles = particles, Done = WarpStage.All,
+            Completed = new(Field<Dictionary<string, ulong>>(session, "_stageKeys"))
+        };
+        Field<List<WarpMovie>>(session, "_movies").Add(row);
+        return row;
+    }
+
+    /// <summary>Movies named as EPU names them, in <paramref name="data"/>; returns where each one's EPU XML goes.</summary>
+    private static string[] AddEpuMovies(WarpSession session, string root, string data, int count) => Enumerable.Range(0, count).Select(i =>
+    {
+        string stem = $"FoilHole_1_Data_2_{i}_20250101_12000{i}";
+        AddMovie(session, root, i, Path.Combine(data, stem + "_EER.eer"));
+        return Path.Combine(data, stem + ".xml");
+    }).ToArray();
+    private static void WriteXml(string path, (double X, double Y) shift) => File.WriteAllText(path, Refund.Tests.Warp.WarpEpuTests.Xml(shift.X, shift.Y));
+
+    /// <summary>Each micrograph's optics group, by name.</summary>
+    private static string[] GroupNames(string starPath)
+    {
+        var optics = new Star(starPath, "optics");
+        var names = optics.GetColumn("rlnOpticsGroup").Zip(optics.GetColumn("rlnOpticsGroupName")).ToDictionary(p => p.First, p => p.Second);
+        return new Star(starPath, "micrographs").GetColumn("rlnOpticsGroup").Select(n => names[n]).ToArray();
+    }
+
 }

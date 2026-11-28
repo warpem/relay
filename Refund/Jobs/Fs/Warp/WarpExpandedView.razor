@@ -13,8 +13,11 @@
 @inject IJSRuntime Js
 @implements IAsyncDisposable
 
-@if (IsInitializing || Session == null) { <Refund.Components.Jobs.ExpandedView.ExpandedViewLoading /> }
+@if (!IsInitializing && Session == null && _leaseError != null) { <div class="study-page"><div class="warp"><div class="message-bar danger session-problem" role="alert"><span>@_leaseError</span></div></div></div> }
+else if (IsInitializing || Session == null) { <Refund.Components.Jobs.ExpandedView.ExpandedViewLoading /> }
 else {
+// Read once per render: each walks every movie.
+var summary = Session.Summary; int awaiting = Session.AwaitingDenoiser;
 <div class="study-page" id="@_layoutId">
 <div class="warp">
     <header class="session-header">
@@ -24,10 +27,11 @@ else {
         </div>
         <dl class="telemetry" aria-label="Session status">
             <div class="stat @(InputLate ? "warning" : "")" title="Time since the last movie arrived"><dt>Last input</dt><dd>@Age(Session.LastInputAt)</dd></div>
-            <div class="stat" title="Movies waiting for processing with the current settings"><dt>Queue</dt><dd>@QueueSummary</dd></div>
-            <div class="stat @(Session.Training || Session.AwaitingDenoiser > 0 ? "warning" : "")"><dt>Denoiser</dt><dd><button class="training-link" @onclick="@(() => ChangeView("Setup"))" title="@Session.DenoiserStatus">@DenoiserSummary</button></dd></div>
+            <div class="stat" title="Movies waiting for processing with the current settings"><dt>Queue</dt><dd>@WarpSessionText.Queue(summary)</dd></div>
+            @if (WarpSessionText.Workers(_job) is { } workers) { <div class="stat workers @(WarpSessionText.WorkersShort(_job) ? "warning" : "")" title="@($"{workers}: {WarpSessionText.WorkerDetail(_job)}. GPU workers the scheduler runs, of the target. Pending ones wait in its queue; submitted counts every worker this run submitted, replacements for ended ones included.")"><dt>Workers</dt><dd>@workers</dd><dd class="stat-rate">@WarpSessionText.WorkerDetail(_job)</dd></div> }
+            <div class="stat @(Session.Training || awaiting > 0 ? "warning" : "")"><dt>Denoiser</dt><dd><button class="training-link" @onclick="@(() => ChangeView("Setup"))" title="@Session.DenoiserStatus">@WarpSessionText.Denoiser(summary)</button></dd></div>
             <div class="stat"><dt>Received</dt><dd id="movie-count">@Session.Movies.Count.ToString("N0")</dd></div>
-            <div class="stat" title="Movies with current results from every stage the settings require"><dt>Processed</dt><dd>@Session.Complete.ToString("N0")</dd>@if (WarpSessionText.Rate(Session.Summary) is { } rate) { <dd class="stat-rate" title="Movies processed per hour over the last 10 minutes; once caught up, the rate movies arrive at">@rate</dd> } else { <dd class="stat-rate" aria-hidden="true">&nbsp;</dd> }</div>
+            <div class="stat" title="Movies with current results from every stage the settings require"><dt>Processed</dt><dd>@Session.Complete.ToString("N0")</dd>@if (WarpSessionText.Rate(summary) is { } rate) { <dd class="stat-rate" title="Movies processed per hour over the last 10 minutes; once caught up, the rate movies arrive at">@rate</dd> } else { <dd class="stat-rate" aria-hidden="true">&nbsp;</dd> }</div>
             <div class="stat" title="Processed movies that pass the filters or are kept"><dt>Accepted</dt><dd>@Session.Accepted.ToString("N0")</dd></div>
             <div class="stat" title="@ParticleTitle"><dt>Particles</dt><dd>@ParticleSummary</dd></div>
             @if (Session.Failed > 0) { <div class="stat danger"><dt>Failed</dt><dd><button class="error-link" @onclick="ShowFailures" title="Show failed movies">@Session.Failed.ToString("N0")</button></dd></div> }
@@ -40,7 +44,7 @@ else {
                 <FluentButton Title="Add worker" Appearance="ButtonAppearance.Subtle" IconStart="@(new Icons.Regular.Size16.Add())" OnClick="@(() => Resize(_poolSize + 1))" Disabled="_busy" />
             </span>
         </div>
-        <FluentButton Id="processing-toggle" Appearance="@(ExecutionActive ? ButtonAppearance.Outline : ButtonAppearance.Primary)" IconStart="@(ExecutionActive ? new Icons.Filled.Size16.Stop() : new Icons.Filled.Size16.Play())" OnClick="ToggleProcessing" Disabled="@(_busy || Stopping || !ExecutionActive && (Dirty || _resourcesOpen && ResourceDirty || _queueId < 0))" title="@StartBlockedReason">@(ExecutionActive ? "Stop processing" : "Start processing")</FluentButton>
+        <FluentButton Id="processing-toggle" Appearance="@(ExecutionActive ? ButtonAppearance.Outline : ButtonAppearance.Primary)" IconStart="@(ExecutionActive ? new Icons.Filled.Size16.Stop() : new Icons.Filled.Size16.Play())" OnClick="ToggleProcessing" Disabled="@(_busy || Stopping || StartBlockedReason != null)" title="@StartBlockedReason">@(ExecutionActive ? "Stop processing" : "Start processing")</FluentButton>
     </header>
     <RelayPopover AnchorId="@(_layoutId + "-resources")" @bind-Opened="_resourcesOpen" Style="width:320px">
         @if (_resourcesOpen)
@@ -58,28 +62,31 @@ else {
     <nav class="workspace-nav" aria-label="Warp workspace">
         @foreach (var view in Views) { <button class="@(_view == view ? "selected" : "")" @onclick="@(() => ChangeView(view))" aria-current="@(_view == view ? "page" : null)">@view@if (view == "Setup" && Dirty) { <i class="unsaved-dot" title="Unsaved settings"></i> }@if (view == "Picking" && BoundsDirty) { <i class="unsaved-dot" title="Unapplied particle score bounds"></i> }</button> }
     </nav>
-    @if (Session.Training || Session.AwaitingDenoiser > 0)
+    @if (Session.Training || awaiting > 0)
     {
         <div class="message-bar warning training-banner" role="status">
             @if (Session.Training)
             {
                 <strong>Training denoiser</strong>
                 @if (Session.TrainingProgress is { } progress) { <progress aria-label="Training progress" max="100" value="@progress.Percent"></progress><span>@progress.Percent% · epoch @progress.Epoch of @progress.Epochs</span> } else { <progress aria-label="Training progress"></progress> }
-                @if (Session.AwaitingDenoiser > 0) { <span>@Session.AwaitingDenoiser.ToString("N0") @(Session.AwaitingDenoiser == 1 ? "micrograph" : "micrographs") will be denoised when training finishes, then continue processing.</span> }
+                @if (awaiting > 0) { <span>@awaiting.ToString("N0") @(awaiting == 1 ? "micrograph" : "micrographs") will be denoised when training finishes, then continue processing.</span> }
                 else if (Session.HasModel) { <span>Until then, model v@(Session.Model) denoises new movies.</span> }
                 @if (!ExecutionActive) { <span>Training resumes when processing starts.</span> }
             }
             else
             {
-                int ready = Math.Min(Session.TrainingMoviesReady, Session.Settings.TrainAfter);
+                int ready = Math.Min(summary.TrainingMoviesReady, Session.Settings.TrainAfter);
                 <strong>Collecting movies to train the denoiser</strong>
                 <progress aria-label="Movies collected for training" max="@Session.Settings.TrainAfter" value="@ready"></progress><span>@ready.ToString("N0") of @Session.Settings.TrainAfter.ToString("N0")</span>
-                <span>Movies wait after CTF estimation until the first model is trained; @Session.AwaitingDenoiser.ToString("N0") @(Session.AwaitingDenoiser == 1 ? "is" : "are") waiting to be denoised.</span>
+                <span>Movies wait after CTF estimation until the @(Session.Model > 0 ? "next" : "first") model is trained; @awaiting.ToString("N0") @(awaiting == 1 ? "is" : "are") waiting to be denoised.</span>
             }
             <span class="spacer"></span><FluentButton Appearance="ButtonAppearance.Subtle" OnClick="@(() => ChangeView("Setup"))">Denoising settings</FluentButton>
         </div>
     }
     @if (!string.IsNullOrEmpty(Session.Problem)) { <div class="message-bar danger session-problem" role="alert"><span>@Session.Problem</span></div> }
+    else if (FailureProblem is { } failure) { <div class="message-bar danger session-problem" role="alert"><span>@failure</span></div> }
+    @* A job marked Interrupted without an execution attempt keeps its last warning; it describes a run that is over. *@
+    @if (ExecutionActive && !string.IsNullOrWhiteSpace(_job.ExecutionWarning)) { <div class="message-bar warning execution-warning" role="status"><span>@_job.ExecutionWarning</span></div> }
     @if (!string.IsNullOrEmpty(_actionError)) { <div class="message-bar danger action-error" role="alert"><span>@_actionError</span><span class="spacer"></span><FluentButton Appearance="ButtonAppearance.Subtle" OnClick="@(() => _actionError = null)">Dismiss</FluentButton></div> }
     <main class="workspace @_view.ToLowerInvariant()">
         @if (_view == "Setup")
@@ -136,7 +143,8 @@ else {
         {
             <div class="exports-workspace">
                 <p class="exports-intro">Each export is a Relay job you can connect downstream. It writes the accepted selection when it runs, so clearing and running it again exports the session as it is then. Processing can keep running.</p>
-                @{ var micrographExport = Session.ExportCounts(false); var particleExport = Session.ExportCounts(true); int awaitingExtraction = micrographExport.Movies - particleExport.Movies; }
+                @* The last refresh's counts: ExportCounts walks every movie under the session's lock. Without picking, nothing awaits it. *@
+                @{ var counts = Session.Counts; var micrographExport = counts.MicrographExport; var particleExport = counts.ParticleExport; int awaitingExtraction = Session.Settings.PickingEnabled ? micrographExport.Movies - particleExport.Movies : 0; }
                 <div class="export-options">
                     <section class="export-option">
                         <h2>Micrographs</h2>

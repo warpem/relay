@@ -365,8 +365,7 @@ public partial class AmplitudeSpectrumViewer : IAsyncDisposable
     {
         var movie = new Movie(basePath);
 
-        var fittingRangeMin = movie.CTF.PixelSize * 2 / rangeMin;
-        var fittingRangeMax = movie.CTF.PixelSize * 2 / rangeMax;
+        var (fittingRangeMin, fittingRangeMax) = FittedRange(movie.OptionsCTF, movie.CTF.PixelSize, rangeMin, rangeMax);
 
         var experimentalData = movie.PS1D;
         var simulatedData = movie.Simulated1D;
@@ -416,8 +415,7 @@ public partial class AmplitudeSpectrumViewer : IAsyncDisposable
     /// <returns>A WarpSeriesData object containing all data for the chart visualization</returns>
     internal static WarpSeriesData GetTiltWarpSeries(TiltSeries tiltSeries, int tiltIndex, decimal rangeMin, decimal rangeMax)
     {
-        var fittingRangeMin = tiltSeries.CTF.PixelSize * 2 / rangeMin;
-        var fittingRangeMax = tiltSeries.CTF.PixelSize * 2 / rangeMax;
+        var (fittingRangeMin, fittingRangeMax) = FittedRange(tiltSeries.OptionsCTF, tiltSeries.CTF.PixelSize, rangeMin, rangeMax);
 
         // Get the experimental and simulated data for the specific tilt
         var experimentalData = tiltSeries.TiltPS1D[tiltIndex];
@@ -457,6 +455,13 @@ public partial class AmplitudeSpectrumViewer : IAsyncDisposable
                                   tiltSeries.CTFSpecimenThicknessAngstrom > 0 ? tiltSeries.CTFSpecimenThicknessAngstrom : null
         );
     }
+
+    /// <summary>
+    /// The frequencies the shown fit used, as fractions of Nyquist: those saved with it, as the 2D spectrum uses, since a
+    /// result is still shown after the range changes. Metadata without them takes the given range in Å.
+    /// </summary>
+    private static (decimal Min, decimal Max) FittedRange(ProcessingOptionsMovieCTF options, decimal pixelSize, decimal rangeMin, decimal rangeMax) =>
+        options is { RangeMin: > 0 } fitted && fitted.RangeMax > fitted.RangeMin ? (fitted.RangeMin, fitted.RangeMax) : (pixelSize * 2 / rangeMin, pixelSize * 2 / rangeMax);
 
     // JSON nulls keep unsupported frequencies as gaps in Chart.js instead of zero correlations.
     private static float?[] GetQualityValues(float2[] curve) =>

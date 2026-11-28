@@ -133,7 +133,8 @@ public sealed record ExecutionCoordinatorSnapshot(
 
 public sealed record BackendReceipt(string Id);
 
-public sealed record BackendObservation(BackendObservationKind Kind, string Detail = null);
+// Preempted: the scheduler took the allocation back, so a worker's end says nothing about its health.
+public sealed record BackendObservation(BackendObservationKind Kind, string Detail = null, bool Preempted = false);
 
 public sealed record WorkerGroupRequest(
     int QueueId,
@@ -144,7 +145,9 @@ public sealed record WorkerLaunchSnapshot(
     Guid OperationId,
     WorkerPhase Phase,
     BackendReceipt Receipt,
-    DateTimeOffset? RetryAfter = null);
+    DateTimeOffset? RetryAfter = null,
+    DateTimeOffset? RunningSince = null,
+    int? Submission = null);
 
 public sealed record WorkerGroupSnapshot(
     int QueueId,
@@ -152,12 +155,19 @@ public sealed record WorkerGroupSnapshot(
     int SubmissionLimit,
     int TotalSubmissions,
     bool Prepared,
-    WorkerLaunchSnapshot[] Workers);
+    WorkerLaunchSnapshot[] Workers,
+    int PeakDesiredCount = 0,
+    int RenewedSubmissions = 0,
+    int QuickEnds = 0,
+    DateTimeOffset? LastQuickEnd = null,
+    DateTimeOffset? StartAfter = null,
+    int QuickEndSubmission = 0);
 
 public sealed record WorkerObservation(
     string ReceiptId,
     BackendObservationKind Kind,
-    string Detail = null);
+    string Detail = null,
+    bool Preempted = false);
 
 public abstract record ExecutionEffect(Guid AttemptId);
 
@@ -181,6 +191,7 @@ public sealed record CancelWorkers(Guid AttemptId, IReadOnlyList<BackendReceipt>
 
 public sealed class WorkerGroupState
 {
+    private const int RetainedEndedWorkers = 16;
     private readonly List<WorkerLaunchState> _workers = new();
 
     internal WorkerGroupState(WorkerGroupRequest request)
@@ -192,6 +203,7 @@ public sealed class WorkerGroupState
 
         QueueId = request.QueueId;
         DesiredCount = request.DesiredCount;
+        PeakDesiredCount = request.DesiredCount;
         SubmissionLimit = request.SubmissionLimit;
     }
 
@@ -202,24 +214,46 @@ public sealed class WorkerGroupState
         SubmissionLimit = snapshot.SubmissionLimit;
         TotalSubmissions = snapshot.TotalSubmissions;
         Prepared = snapshot.Prepared;
+        // Snapshots from before resizing raised the limit have no peak; their current target stands in for it.
+        PeakDesiredCount = Math.Max(snapshot.PeakDesiredCount, snapshot.DesiredCount);
+        RenewedSubmissions = snapshot.RenewedSubmissions;
+        QuickEnds = snapshot.QuickEnds;
+        LastQuickEnd = snapshot.LastQuickEnd;
+        StartAfter = snapshot.StartAfter;
+        QuickEndSubmission = snapshot.QuickEndSubmission;
         _workers.AddRange((snapshot.Workers ?? Array.Empty<WorkerLaunchSnapshot>())
             .Select(worker => new WorkerLaunchState(worker)));
     }
 
     public int QueueId { get; }
     public int DesiredCount { get; internal set; }
-    public int SubmissionLimit { get; }
+    public int SubmissionLimit { get; internal set; }
     public int TotalSubmissions { get; internal set; }
     public bool Prepared { get; internal set; }
+    // The highest target so far. Resizing above it raises the limit in proportion; shrinking and growing back cannot.
+    public int PeakDesiredCount { get; internal set; }
+    // Submissions given back by workers that ran long enough to have been worth them, or were preempted, so routine
+    // turnover never exhausts the limit; only workers that end soon after starting use it up.
+    public int RenewedSubmissions { get; internal set; }
+    public int RemainingSubmissions => Math.Max(0, SubmissionLimit + RenewedSubmissions - TotalSubmissions);
+    // Workers that ended soon after starting since one last kept running, and when replacements may next be submitted.
+    public int QuickEnds { get; internal set; }
+    public DateTimeOffset? LastQuickEnd { get; internal set; }
+    public DateTimeOffset? StartAfter { get; internal set; }
+    // Submissions made when the last early end was counted: workers from up to there ending too are the same incident.
+    public int QuickEndSubmission { get; internal set; }
     public IReadOnlyList<WorkerLaunchState> Workers => _workers;
     public int AliveCount => _workers.Count(worker => worker.Phase != WorkerPhase.Ended);
     public int RunningCount => _workers.Count(worker => worker.Phase == WorkerPhase.Running);
 
     internal WorkerLaunchState AddStartingWorker()
     {
-        var worker = new WorkerLaunchState(Guid.NewGuid());
-        _workers.Add(worker);
+        // Submissions are given back, so a long-lived pool would otherwise keep every ended worker in each snapshot.
+        foreach (var old in _workers.Where(worker => worker.Phase == WorkerPhase.Ended).SkipLast(RetainedEndedWorkers).ToList())
+            _workers.Remove(old);
         TotalSubmissions++;
+        var worker = new WorkerLaunchState(Guid.NewGuid()) { Submission = TotalSubmissions };
+        _workers.Add(worker);
         return worker;
     }
 
@@ -229,7 +263,13 @@ public sealed class WorkerGroupState
         SubmissionLimit,
         TotalSubmissions,
         Prepared,
-        _workers.Select(worker => worker.CreateSnapshot()).ToArray());
+        _workers.Select(worker => worker.CreateSnapshot()).ToArray(),
+        PeakDesiredCount,
+        RenewedSubmissions,
+        QuickEnds,
+        LastQuickEnd,
+        StartAfter,
+        QuickEndSubmission);
 }
 
 public sealed class WorkerLaunchState
@@ -246,14 +286,21 @@ public sealed class WorkerLaunchState
         Phase = snapshot.Phase;
         Receipt = snapshot.Receipt;
         RetryAfter = snapshot.RetryAfter;
+        RunningSince = snapshot.RunningSince;
+        Submission = snapshot.Submission;
     }
 
     public Guid OperationId { get; }
     public WorkerPhase Phase { get; internal set; }
     public BackendReceipt Receipt { get; internal set; }
     public DateTimeOffset? RetryAfter { get; internal set; }
+    // When the scheduler was first seen running it: how long it lived decides whether its end was a failure.
+    public DateTimeOffset? RunningSince { get; internal set; }
+    // Its ordinal among the group's submissions; absent in snapshots from before it was recorded.
+    public int? Submission { get; internal init; }
 
-    internal WorkerLaunchSnapshot CreateSnapshot() => new(OperationId, Phase, Receipt, RetryAfter);
+    internal WorkerLaunchSnapshot CreateSnapshot() =>
+        new(OperationId, Phase, Receipt, RetryAfter, RunningSince, Submission);
 }
 
 public sealed class ExecutionAttempt

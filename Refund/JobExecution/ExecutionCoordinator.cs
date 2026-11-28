@@ -8,6 +8,12 @@ namespace Refund.JobExecution;
 public sealed class ExecutionCoordinator
 {
     internal static readonly TimeSpan UnconfirmedWorkerRetryDelay = TimeSpan.FromMinutes(2);
+    // A worker that ran this long did useful work: its end is routine turnover, not a failure.
+    internal static readonly TimeSpan HealthyWorkerLifetime = TimeSpan.FromMinutes(10);
+    internal static readonly TimeSpan MaxReplacementBackoff = TimeSpan.FromMinutes(30);
+    private static readonly TimeSpan ReplacementBackoffBase = TimeSpan.FromSeconds(15);
+    // Marks the health detail the worker pool sets, so it never replaces (or clears) the manager's own.
+    private const string PoolWarningPrefix = "Worker pool: ";
     // Recognize warnings persisted by versions that treated worker uncertainty as parent failure.
     private const string LegacyUntraceableWorkerDetail =
         "A worker submission has an unknown outcome and no scheduler receipt; " +
@@ -485,6 +491,8 @@ public sealed class ExecutionCoordinator
         }
 
         worker.Phase = isRunning ? WorkerPhase.Running : WorkerPhase.Pending;
+        if (isRunning)
+            worker.RunningSince ??= Now();
     }
 
     public void WorkerStartFailed(
@@ -499,7 +507,7 @@ public sealed class ExecutionCoordinator
         if (worker is not { Phase: WorkerPhase.Starting or WorkerPhase.Cancelling })
             return;
 
-        worker.Phase = WorkerPhase.Ended;
+        EndWorker(attempt, worker);
     }
 
     public void WorkerStartIndeterminate(
@@ -545,12 +553,15 @@ public sealed class ExecutionCoordinator
                     break;
                 case BackendObservationKind.Running:
                     if (worker.Phase is WorkerPhase.Starting or WorkerPhase.Pending or WorkerPhase.Running)
+                    {
                         worker.Phase = WorkerPhase.Running;
+                        worker.RunningSince ??= Now();
+                    }
                     break;
                 case BackendObservationKind.Succeeded:
                 case BackendObservationKind.Failed:
                 case BackendObservationKind.Canceled:
-                    worker.Phase = WorkerPhase.Ended;
+                    EndWorker(attempt, worker, observation.Preempted);
                     break;
             }
         }
@@ -584,7 +595,10 @@ public sealed class ExecutionCoordinator
         if (attempt.WorkerGroup is not { } workerGroup)
             throw new InvalidOperationException("This job does not have a worker pool.");
 
-        int remainingSubmissions = Math.Max(0, workerGroup.SubmissionLimit - workerGroup.TotalSubmissions);
+        // A target above the peak brings submissions for the new workers, as if the attempt had started with them.
+        int raise = Math.Max(0, desiredCount - workerGroup.PeakDesiredCount) *
+                    (workerGroup.SubmissionLimit / Math.Max(1, workerGroup.PeakDesiredCount));
+        int remainingSubmissions = workerGroup.RemainingSubmissions + raise;
         int retainedWorkers = workerGroup.Workers.Count(worker => worker.Phase is not (
             WorkerPhase.Ended or WorkerPhase.Cancelling or WorkerPhase.Stopping));
         int maximumSize = retainedWorkers + remainingSubmissions;
@@ -594,6 +608,8 @@ public sealed class ExecutionCoordinator
                 $"remaining lifetime submission budget is {remainingSubmissions}.");
 
         workerGroup.DesiredCount = desiredCount;
+        workerGroup.SubmissionLimit += raise;
+        workerGroup.PeakDesiredCount = Math.Max(workerGroup.PeakDesiredCount, desiredCount);
     }
 
     public void Recover()
@@ -642,6 +658,9 @@ public sealed class ExecutionCoordinator
         foreach (var attempt in _attempts.Values.Where(attempt =>
                      !attempt.IsTerminal && attempt.Phase == ExecutionPhase.Running))
             ReconcileWorkers(attempt);
+        // The pool's warning describes a running pool; a stopping or ended attempt reports its own outcome.
+        foreach (var attempt in _attempts.Values.Where(attempt => attempt.Phase != ExecutionPhase.Running))
+            SetPoolWarning(attempt, null);
 
         foreach (var attempt in _attempts.Values.Where(attempt =>
                      !attempt.IsTerminal && attempt.Phase == ExecutionPhase.Finalizing))
@@ -708,13 +727,21 @@ public sealed class ExecutionCoordinator
         foreach (var worker in workerGroup.Workers.Where(worker => worker.Phase == WorkerPhase.Indeterminate))
         {
             worker.RetryAfter ??= Now() + UnconfirmedWorkerRetryDelay;
+            // Usually sbatch exited non-zero or timed out: a failed submission, so it backs off like one.
             if (Now() >= worker.RetryAfter.Value)
-                worker.Phase = WorkerPhase.Ended;
+                EndWorker(attempt, worker);
         }
+
+        // A worker that started running since the last early end has kept running: replacements work again.
+        if (workerGroup.QuickEnds > 0 && workerGroup.Workers.Any(worker => worker.Phase == WorkerPhase.Running &&
+                worker.RunningSince is { } since && since >= workerGroup.LastQuickEnd &&
+                Now() - since >= HealthyWorkerLifetime))
+            ResetBackoff(workerGroup);
 
         int excess = workerGroup.AliveCount - workerGroup.DesiredCount;
         if (excess > 0)
         {
+            SetPoolWarning(attempt, null);
             int retiring = workerGroup.Workers.Count(worker =>
                 worker.Phase is WorkerPhase.Cancelling or WorkerPhase.Stopping);
             foreach (var worker in workerGroup.Workers
@@ -728,10 +755,89 @@ public sealed class ExecutionCoordinator
             return;
         }
 
-        int availableSubmissions = workerGroup.SubmissionLimit - workerGroup.TotalSubmissions;
-        int toStart = Math.Min(Math.Min(-excess, availableSubmissions), 5);
+        int deficit = -excess;
+        int availableSubmissions = workerGroup.RemainingSubmissions;
+        int toStart = Math.Min(Math.Min(deficit, availableSubmissions), 5);
+        // While workers keep ending soon after starting (a broken node, module or scheduler), submit one replacement at
+        // a time, ever further apart, instead of spending the whole budget in seconds.
+        var backoff = ReplacementBackoff(workerGroup.QuickEnds);
+        if (backoff > TimeSpan.Zero && toStart > 0)
+        {
+            toStart = Now() >= (workerGroup.StartAfter ?? DateTimeOffset.MinValue) ? 1 : 0;
+            if (toStart > 0)
+                workerGroup.StartAfter = Now() + backoff;
+        }
         for (int index = 0; index < toStart; index++)
             workerGroup.AddStartingWorker();
+
+        SetPoolWarning(attempt,
+            deficit > 0 && availableSubmissions == 0
+                ? $"no worker submissions are left ({workerGroup.TotalSubmissions} made; a worker gives its " +
+                  $"submission back only after running {HealthyWorkerLifetime.TotalMinutes:0} minutes or being preempted), so " +
+                  $"{workerGroup.AliveCount} of {workerGroup.DesiredCount} workers remain. Raise the target above " +
+                  $"{workerGroup.PeakDesiredCount} workers, or restart, to submit more."
+                // Shown for as long as the backoff holds, not only between probes.
+                : workerGroup.QuickEnds >= 3
+                    ? $"workers ended soon after starting {workerGroup.QuickEnds} times in a row. Until one keeps running for " +
+                      $"{HealthyWorkerLifetime.TotalMinutes:0} minutes, replacements are submitted one at a time, " +
+                      $"{(backoff >= TimeSpan.FromMinutes(1) ? $"{backoff.TotalMinutes:0} min" : $"{backoff.TotalSeconds:0} s")} apart."
+                    : null);
+    }
+
+    // Ends a worker and, unless the pool stopped it itself, classifies the end. One that ran long enough, or was
+    // preempted, gives its submission back; one that ended soon after starting, or never ran, delays the next
+    // replacement exponentially.
+    private void EndWorker(ExecutionAttempt attempt, WorkerLaunchState worker, bool preempted = false)
+    {
+        var previous = worker.Phase;
+        worker.Phase = WorkerPhase.Ended;
+        var workerGroup = attempt.WorkerGroup;
+        if (attempt.Phase != ExecutionPhase.Running || previous is WorkerPhase.Cancelling or WorkerPhase.Stopping)
+            return;
+
+        bool ranLong = Now() - worker.RunningSince >= HealthyWorkerLifetime;
+        if (ranLong || preempted)
+        {
+            workerGroup.RenewedSubmissions++;
+            if (ranLong && worker.RunningSince >= workerGroup.LastQuickEnd)
+                ResetBackoff(workerGroup);
+            return;
+        }
+
+        // Workers submitted before the last counted early end that end too (a module failure hitting the whole pool)
+        // are the same incident; only replacements that also end early make the loop longer.
+        if (workerGroup.QuickEnds > 0 && !(worker.Submission > workerGroup.QuickEndSubmission))
+            return;
+        workerGroup.QuickEnds++;
+        workerGroup.QuickEndSubmission = workerGroup.TotalSubmissions;
+        workerGroup.LastQuickEnd = Now();
+        workerGroup.StartAfter = Now() + ReplacementBackoff(workerGroup.QuickEnds);
+    }
+
+    // The first early end is replaced at once (other schedulers report a preemption as a plain failure); then 15 s,
+    // 30 s, ... up to 30 min.
+    private static TimeSpan ReplacementBackoff(int quickEnds) => quickEnds <= 1
+        ? TimeSpan.Zero
+        : TimeSpan.FromTicks(Math.Min(MaxReplacementBackoff.Ticks,
+            ReplacementBackoffBase.Ticks << Math.Min(quickEnds - 2, 20)));
+
+    private static void ResetBackoff(WorkerGroupState workerGroup)
+    {
+        workerGroup.QuickEnds = 0;
+        workerGroup.LastQuickEnd = null;
+        workerGroup.StartAfter = null;
+    }
+
+    private static void SetPoolWarning(ExecutionAttempt attempt, string warning)
+    {
+        bool current = attempt.HealthDetail?.StartsWith(PoolWarningPrefix, StringComparison.Ordinal) == true;
+        if (warning != null && (current || attempt.Health == ExecutionHealth.Healthy))
+        {
+            attempt.Health = ExecutionHealth.Indeterminate;
+            attempt.HealthDetail = PoolWarningPrefix + warning;
+        }
+        else if (warning == null && current)
+            MarkObservationHealthy(attempt);
     }
 
     private void PrepareFinalization(ExecutionAttempt attempt)

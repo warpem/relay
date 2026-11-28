@@ -111,8 +111,10 @@ Relay is a platform for cryo-EM data processing workflows with these key compone
 - Terminal execution outcomes map to Finished, Failed, Aborted, or Interrupted on the job.
 - Live pool resizing uses `DataManager.ResizeJobPool` / MCP `resize_job_pool` and the queue card's
   Workers controls. Change only the running attempt's target (minimum 1); preserve future-run
-  parameters and the lifetime submission budget. Scale-down requests immediate cancellation and
-  retains stopping workers until terminal evidence arrives.
+  parameters. Only a target above the attempt's peak raises its submission budget. Scale-down requests
+  immediate cancellation and retains stopping workers until terminal evidence arrives. Workers ending
+  within 10 minutes of starting spend the budget and back replacements off; longer-lived and preempted
+  (Slurm PREEMPTED) ones give their submission back.
 - See `docs/superpowers/specs/2026-09-06-unified-job-execution-design.md` for the contract and
   `docs/execution-review-2026-09-13.md` for review findings, corrections, and accepted boundaries.
 

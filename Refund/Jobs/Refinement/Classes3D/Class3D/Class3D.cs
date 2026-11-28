@@ -1116,8 +1116,8 @@ public class Class3D : RelionJob, IClusterJob, IPooledJob, IPoolStatus
     /// <summary>
     /// Wraps a fully-composed argument set into a pool worker command. CPU: one relion_refine_pool
     /// --worker process. GPU: ProcessesPerGpu background processes sharing the single GPU this worker
-    /// job was granted, then a wait. Public seam so it is unit-testable without a connected input port
-    /// graph (the arg dict is supplied directly).
+    /// job was granted, then a wait that ends with a failed process's status. Public seam so it is
+    /// unit-testable without a connected input port graph (the arg dict is supplied directly).
     ///
     /// GPU launch contract (docs/pool_gpu_runbook.md): each GPU worker gets an explicit empty device
     /// list <c>--gpu ""</c> — bare <c>--gpu</c> would make RELION's getOption() swallow the next token
@@ -1137,9 +1137,8 @@ public class Class3D : RelionJob, IClusterJob, IPooledJob, IPoolStatus
             return $"cd {RunDirectory}\nrelion_refine_pool {flat} --worker --half 0";
 
         var lines = new List<string> { $"cd {RunDirectory}" };
-        for (int i = 0; i < ProcessesPerGpu; i++)
-            lines.Add($"relion_refine_pool {flat} --gpu \"\" --gpu_shares {ProcessesPerGpu} --worker --half 0 &");
-        lines.Add("wait");
+        lines.AddRange(JobTools.ComposeBackgroundAndWait(Enumerable.Repeat(
+            $"relion_refine_pool {flat} --gpu \"\" --gpu_shares {ProcessesPerGpu} --worker --half 0", ProcessesPerGpu).ToList()));
         return string.Join("\n", lines);
     }
 

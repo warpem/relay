@@ -79,5 +79,42 @@ public class AmplitudeSpectrumQualityTests : IDisposable
         else Assert.Empty(result.QualityValues);
     }
 
+    // After the CTF range changes, a fit not yet redone is still shown: with the range it used, as its 2D spectrum is.
+    [Fact]
+    public void MovieView_ShowsTheRangeTheFitUsed()
+    {
+        string path = Path.Combine(_root, "ranged.mrc");
+        // Fit 30-4 Å at 1 Å/px; the spectrum peaks inside 20-3 Å but outside 30-4 Å.
+        var spectrum = Enumerable.Range(0, 32).Select(i => new float2(i / 64f, i is > 16 and <= 21 ? 50 : 1 + i % 3)).ToArray();
+        new Movie(path)
+        {
+            PS1D = spectrum,
+            CTF = new CTF { PixelSize = 1 },
+            OptionsCTF = new ProcessingOptionsMovieCTF { PixelSize = 1, Window = 512, RangeMin = 2 / 30m, RangeMax = 2 / 4m },
+        }.SaveMeta();
+
+        var result = AmplitudeSpectrumViewer.GetWarpSeries(path, 20, 3);
+        Assert.Equal(((int)(64 * (2 / 30.0) / 2), (int)(64 * .5 / 2)), (result.MinRange, result.MaxRange));
+        Assert.True(result.MaxNormalized < 50, $"{result.MaxNormalized}");
+    }
+
+    [Fact]
+    public void TiltView_ShowsTheRangeTheFitUsed()
+    {
+        string path = Path.Combine(_root, "ranged.tomostar");
+        File.WriteAllText(path, "data_\nloop_\n_wrpMovieName #1\n_wrpAngleTilt #2\n_wrpDose #3\na.mrc -30 1\n");
+        var series = new TiltSeries(path)
+        {
+            CTF = new CTF { PixelSize = 1 },
+            OptionsCTF = new ProcessingOptionsMovieCTF { PixelSize = 1, Window = 512, RangeMin = 2 / 30m, RangeMax = 2 / 4m },
+        };
+        series.TiltPS1D.Add(Spectrum());
+        series.TiltSimulatedScale.Add(new Cubic1D([new float2(0, 1), new float2(0.5f, 1)]));
+        series.SaveMeta();
+
+        var result = AmplitudeSpectrumViewer.GetTiltWarpSeries(new TiltSeries(path), 0, 20, 3);
+        Assert.Equal(((int)(64 * (2 / 30.0) / 2), (int)(64 * .5 / 2)), (result.MinRange, result.MaxRange));
+    }
+
     public void Dispose() => Directory.Delete(_root, true);
 }

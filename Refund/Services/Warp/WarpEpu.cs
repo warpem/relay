@@ -10,7 +10,9 @@ namespace Refund.Services.Warp;
 /// EPU session it was recorded in, which keeps groups from different sessions apart: re-centring the beam between
 /// sessions moves every position.
 /// </summary>
-public sealed record WarpBeamShift(double X, double Y, string Session = "");
+/// <param name="Sequence">The export that first read the shift (1, 2, …): grouping takes shifts read earlier first
+/// (<see cref="WarpEpu.Group"/>).</param>
+public sealed record WarpBeamShift(double X, double Y, string Session = "", int Sequence = 0);
 
 /// <summary>
 /// Reads beam shift from Thermo Fisher EPU's per-exposure XML and groups exposures by it into optics groups, so groups
@@ -24,7 +26,7 @@ public sealed record WarpBeamShift(double X, double Y, string Session = "");
 /// </remarks>
 public static partial class WarpEpu
 {
-    [GeneratedRegex(@"FoilHole_\d+_Data_\d+_\d+_\d{8}_\d{6}", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"FoilHole_\d+_Data_\d+_\d+_(\d{8})_(\d{6})", RegexOptions.IgnoreCase)]
     private static partial Regex ExposureCore();
     [GeneratedRegex(@"_(fractions|eer)$", RegexOptions.IgnoreCase)]
     private static partial Regex CameraSuffix();
@@ -38,6 +40,13 @@ public static partial class WarpEpu
         string stem = Stem(fileName);
         var core = ExposureCore().Match(stem);
         return core.Success ? core.Value.ToLowerInvariant() : stem.ToLowerInvariant();
+    }
+
+    /// <summary>When EPU recorded the exposure, from the date and time in its name (the microscope's local time); null without them.</summary>
+    public static DateTime? Acquired(string fileName)
+    {
+        var core = ExposureCore().Match(Path.GetFileName(fileName));
+        return core.Success && DateTime.TryParseExact(core.Groups[1].Value + core.Groups[2].Value, "yyyyMMddHHmmss", CultureInfo.InvariantCulture, DateTimeStyles.None, out var at) ? at : null;
     }
 
     /// <summary>The EPU XML beside the movie, or null.</summary>
@@ -77,7 +86,8 @@ public static partial class WarpEpu
 
     /// <summary>
     /// Finds exposures' XMLs: beside each movie, else in a metadata folder indexed once, on the first movie not found
-    /// beside its XML.
+    /// beside its XML. A movie found as a link (an input folder of links into EPU's storage, say) is looked for as the
+    /// link first and then as the movie it leads to, which is where EPU wrote its XML and which may be named otherwise.
     /// </summary>
     public sealed class Finder(string metadataFolder)
     {
@@ -85,10 +95,18 @@ public static partial class WarpEpu
 
         public string Find(string moviePath)
         {
-            if (Beside(moviePath) is { } beside) return beside;
+            string target = LinkTarget(moviePath);
+            if ((Beside(moviePath) ?? (target != null ? Beside(target) : null)) is { } beside) return beside;
             if (string.IsNullOrWhiteSpace(metadataFolder) || !Directory.Exists(metadataFolder)) return null;
             _index ??= Index(metadataFolder);
-            return _index.GetValueOrDefault(Key(Path.GetFileName(moviePath)));
+            return _index.GetValueOrDefault(Key(Path.GetFileName(moviePath))) ?? (target != null ? _index.GetValueOrDefault(Key(Path.GetFileName(target))) : null);
+        }
+
+        /// <summary>The file a link finally leads to; null for a file that is no link, or a link that cannot be followed.</summary>
+        private static string LinkTarget(string path)
+        {
+            try { return File.ResolveLinkTarget(path, returnFinalTarget: true)?.FullName; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
         }
 
         private static Dictionary<string, string> Index(string folder)
@@ -106,18 +124,19 @@ public static partial class WarpEpu
     }
 
     /// <summary>
-    /// Optics group of each exposure, 1-based in order of first appearance; 0 without a beam shift. In acquisition
-    /// order, an exposure joins the nearest group of its EPU session whose mean position is within
-    /// <paramref name="radius"/>, otherwise it starts a new one. An exposure's group depends only on the exposures
-    /// before it, so groups given out never change as movies arrive.
+    /// Optics group of each exposure, 1-based in order of first appearance; 0 without a beam shift. Exposures are taken
+    /// in the order their shifts were read (<see cref="WarpBeamShift.Sequence"/>), then in acquisition order; each joins
+    /// the nearest group of its EPU session whose mean position is within <paramref name="radius"/>, otherwise it starts
+    /// a new one. An exposure's group depends only on the exposures taken before it, so groups given out never change as
+    /// movies arrive, nor when an earlier exposure's shift is read only later (its XML missing or unreadable before).
     /// </summary>
     public static int[] Group(IReadOnlyList<WarpBeamShift> shifts, double radius)
     {
         var groups = new List<(string Session, double SumX, double SumY, int Count)>();
         var result = new int[shifts.Count];
-        for (int i = 0; i < shifts.Count; i++)
+        foreach (int i in Enumerable.Range(0, shifts.Count).Where(i => shifts[i] != null).OrderBy(i => shifts[i].Sequence))
         {
-            if (shifts[i] is not { } s) continue;
+            var s = shifts[i];
             int best = -1; double distance = radius;
             for (int g = 0; g < groups.Count; g++)
             {

@@ -36,7 +36,12 @@
             <div><dt>Last input</dt><dd>@WarpSessionText.Age(summary.LastInputAt)</dd></div>
             <div><dt>Queue</dt><dd>@WarpSessionText.Queue(summary)</dd></div>
             <div><dt>Denoiser</dt><dd>@WarpSessionText.Denoiser(summary)</dd></div>
-            <div><dt>Received</dt><dd>@summary.Received.ToString("N0")</dd></div>
+            @* The pie's centre already counts the movies received; while processing owns workers, their health is shown here instead. *@
+            @if (WarpSessionText.Workers(_job) is { } workers)
+            {
+                <div class="@(WarpSessionText.WorkersShort(_job) ? "warning" : null)" title="@WorkersTitle"><dt>Workers</dt><dd>@workers</dd></div>
+            }
+            else { <div><dt>Received</dt><dd>@summary.Received.ToString("N0")</dd></div> }
             <div><dt>Processed</dt><dd>@summary.Complete.ToString("N0")@if (WarpSessionText.Rate(summary) is { } rate) { <small>@rate</small> }</dd></div>
             <div><dt>Accepted</dt><dd>@summary.Accepted.ToString("N0")</dd></div>
             <div><dt>Particles</dt><dd>@summary.ParticleCount.ToString("N0")</dd></div>
@@ -66,6 +71,9 @@ else
         Load();
         _timer ??= new Timer(_ => Refresh(), null, 2000, 2000);
     }
+
+    // The rest of the pool and, when execution reports one, its problem.
+    private string WorkersTitle => string.IsNullOrWhiteSpace(_job.ExecutionWarning) ? WarpSessionText.WorkerDetail(_job) : $"{WarpSessionText.WorkerDetail(_job)}. {_job.ExecutionWarning}";
 
     // A cleared or deleted session has no data to show; a new one exists once processing starts again.
     private void Load() => _summary = _job == null || _job.Status is JobStatus.Clearing or JobStatus.Deleted ? null : DataManager.WarpSessions.GetSummary(_job.Identity);

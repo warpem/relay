@@ -59,6 +59,7 @@ public partial class SingleAxisScatter : IAsyncDisposable
     /// <summary>Disable independent wheel/synchronized zoom for plots with an externally managed shared domain.</summary>
     [Parameter] public bool EnableZoom { get; set; } = true;
     private bool _previousEnableZoom = true;
+    private (double, double, double?, double?, double)? _previousDisplay;
 
     /// <summary>
     /// Custom tooltip template for hovered points.
@@ -219,8 +220,14 @@ public partial class SingleAxisScatter : IAsyncDisposable
         _previousPointsCollections = PointsCollections.Select(collection => collection.ToList()).ToList();
         _previousPoints = Points.ToList();
 
+        // The band, the y-axis limits and the point size reach the browser only with an update, so a changed filter moves
+        // the band even when no point changed.
+        var display = (RangeHighlightMin, RangeHighlightMax, YAxisMin, YAxisMax, PointRadius);
+        bool displayChanged = _previousDisplay is { } previousDisplay && previousDisplay != display;
+        _previousDisplay = display;
+
         // Update JS if points or other parameters changed
-        if (pointsChanged || zoomModeChanged)
+        if (pointsChanged || zoomModeChanged || displayChanged)
             await UpdateScatterAsync();
 
         await base.OnParametersSetAsync();

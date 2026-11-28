@@ -30,12 +30,14 @@ public partial class DataManager
     public async Task<ReadOnlySpace> CreateSpace(ReadOnlyUser user, ReadOnlyProject project, Space template = null)
     {
         ReadOnlySpace createdSpace = null;
+        var roots = string.IsNullOrEmpty(template?.RootDirectory) ? null : await AttachedRoots(template.RootDirectory);
         await ExecuteWithLock(async () =>
         {
             try
             {
                 var originalUser = ResolveUser(user.Id);
                 var originalProject = ResolveProject(project.Id);
+                if (roots != null) EnsureRootNotAttached(roots);
 
                 Space newSpace = _dataRepository.CreateSpace(originalUser, originalProject, template);
                 createdSpace = newSpace.AsReadOnly();
@@ -70,12 +72,14 @@ public partial class DataManager
     public async Task<ReadOnlySpace> ReconnectSpace(ReadOnlyUser user, ReadOnlyProject project, string spacePath)
     {
         ReadOnlySpace reconnectedSpace = null;
+        var roots = string.IsNullOrEmpty(spacePath) ? null : await AttachedRoots(Path.GetDirectoryName(Path.GetFullPath(spacePath)) ?? "");
         await ExecuteWithLock(async () =>
         {
             try
             {
                 var originalUser = ResolveUser(user.Id);
                 var originalProject = ResolveProject(project.Id);
+                if (roots != null) EnsureRootNotAttached(roots);
 
                 // Delegate to the DataRepository to handle the actual reconnection
                 Space space = _dataRepository.ReconnectSpace(originalUser, originalProject, spacePath, _userRepository.Users);
@@ -179,6 +183,50 @@ public partial class DataManager
 
         // Raise events outside of lock
         await SpaceDeleted.InvokeHierarchy(space, GroupName.SpaceHierarchy(space.Project.Id, space.Id));
+    }
+
+    // Two spaces on one folder would run two copies of its jobs on the same files (two Warp sessions on one queue and
+    // checkpoint), so a space is attached only to a folder no other space uses, compared through links. Resolving links
+    // touches every attached space's file system, so it happens outside the command lock (one stale mount must not hold
+    // up every command); under the lock, only spaces attached since are resolved.
+    private sealed record RootCheck(string Root, Dictionary<string, string> Resolved);
+
+    private async Task<RootCheck> AttachedRoots(string root)
+    {
+        var attached = await ExecuteWithLock(() => Task.FromResult(_dataRepository.Projects.SelectMany(p => p.Spaces)
+            .Select(s => s.RootDirectory).Where(r => !string.IsNullOrEmpty(r)).Distinct().ToList()));
+        return await Task.Run(() => new RootCheck(CanonicalDirectory(root), attached.ToDictionary(r => r, CanonicalDirectory)));
+    }
+
+    // Under the command lock.
+    private void EnsureRootNotAttached(RootCheck check)
+    {
+        var comparison = OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+        if (_dataRepository.Projects.SelectMany(p => p.Spaces).Any(s => !string.IsNullOrEmpty(s.RootDirectory) && string.Equals(
+                check.Resolved.TryGetValue(s.RootDirectory, out var resolved) ? resolved : CanonicalDirectory(s.RootDirectory), check.Root, comparison)))
+            throw new InvalidOperationException("That folder is already used by a connected space.");
+    }
+
+    /// <summary>The folder's path with every symbolic link in it resolved, so two spellings of one folder compare equal.</summary>
+    internal static string CanonicalDirectory(string path)
+    {
+        string full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+        for (int hops = 0; hops < 64; hops++)
+        {
+            string root = Path.GetPathRoot(full) ?? "", current = root;
+            FileSystemInfo target = null;
+            foreach (string part in full[root.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
+            {
+                current = Path.Combine(current, part);
+                try { target = new DirectoryInfo(current).ResolveLinkTarget(returnFinalTarget: true); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+                if (target != null) break;
+            }
+            if (target == null) return full;
+            // The rest of the path follows the link, and the target may go through links itself: start over from there.
+            full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.Combine(target.FullName, Path.GetRelativePath(current, full))));
+        }
+        return full;
     }
 
     #endregion

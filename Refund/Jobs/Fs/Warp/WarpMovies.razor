@@ -145,10 +145,13 @@
             string query = View.Query.Trim();
             bool isNumber = int.TryParse(query.TrimStart('#').Replace(",", ""), out int number);
             _matches.Clear();
-            foreach (var movie in Session.Movies)
-                if ((View.Status == "All" || Session.Status(movie) == View.Status) && (query.Length == 0 || movie.Name.Contains(query, StringComparison.OrdinalIgnoreCase) || isNumber && movie.Index + 1 == number))
+            var movies = Session.Movies;
+            // A status takes a few lookups: each movie's is found once here, not again in every comparison of a sort by it.
+            string[] statuses = View.Status == "All" && View.SortColumn != "status" ? null : movies.Select(Session.Status).ToArray();
+            foreach (var movie in movies)
+                if ((View.Status == "All" || statuses[movie.Index] == View.Status) && (query.Length == 0 || movie.Name.Contains(query, StringComparison.OrdinalIgnoreCase) || isNumber && movie.Index + 1 == number))
                     _matches.Add(movie);
-            _matches.Sort(CompareMovies);
+            _matches.Sort((a, b) => CompareMovies(a, b, statuses));
             View.Selected.RemoveWhere(index => index < 0 || index >= Session.Movies.Count);
             UpdateSelectionCounts();
         }
@@ -163,11 +166,11 @@
         }
     }
 
-    private int CompareMovies(WarpMovie a, WarpMovie b)
+    private int CompareMovies(WarpMovie a, WarpMovie b, string[] statuses)
     {
         int result;
         if (View.SortColumn == "filename") result = string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase);
-        else if (View.SortColumn == "status") result = string.Compare(Session.Status(a), Session.Status(b), StringComparison.Ordinal);
+        else if (View.SortColumn == "status") result = string.Compare(statuses[a.Index], statuses[b.Index], StringComparison.Ordinal);
         else
         {
             double? av = Value(a, View.SortColumn), bv = Value(b, View.SortColumn);

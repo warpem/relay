@@ -26,15 +26,51 @@ public sealed class JobStatusTests
     }
 
     [Fact]
-    public void StoppedResumableJobsReadAsPausedNextToTheirPauseIcon()
+    public void OrdinaryJobsKeepTheirLifecycleWords()
     {
         JobRegistry.EnsurePopulated();
-        Assert.Equal("Paused", new WarpJob { Status = JobStatus.Aborted }.AsReadOnly().GetStatusDescription());
-        Assert.Equal("Pausing", new WarpJob { Status = JobStatus.Aborting }.AsReadOnly().GetStatusDescription());
-        Assert.Equal("Aborted", new Note { Status = JobStatus.Aborted }.AsReadOnly().GetStatusDescription());
-        Assert.Equal("Running", new WarpJob { Status = JobStatus.Running }.AsReadOnly().GetStatusDescription());
-        Assert.Equal("Paused", new WarpJob { Status = JobStatus.Aborted }.AsReadOnly().GetStatusLabel());
-        Assert.Equal("Finalizing", new WarpJob { Status = JobStatus.Finalizing }.AsReadOnly().GetStatusLabel());
+        var note = new Note { Status = JobStatus.Aborted }.AsReadOnly();
+        Assert.Equal("Aborted", note.GetStatusLabel());
+        Assert.Equal("Aborted", note.GetStatusDescription());
+        Assert.False(note.IsPaused(JobStatus.Aborted));
+        Assert.Equal("Aborted", note.EventLabel(EventType.Aborted));
+        Assert.Equal("Running", new Note { Status = JobStatus.Running }.AsReadOnly().GetStatusLabel());
+        Assert.Equal("Finalizing: collecting results and logs", new Note { Status = JobStatus.Finalizing }.AsReadOnly().GetStatusDescription());
+        Assert.Equal("Interrupted", note.EventLabel(EventType.Interrupted));
+    }
+
+    [Theory]
+    [InlineData(JobStatus.Running, "Processing", false)]
+    [InlineData(JobStatus.Aborting, "Pausing", false)]
+    [InlineData(JobStatus.Finalizing, "Stopping", false)]
+    [InlineData(JobStatus.Aborted, "Paused", true)]
+    [InlineData(JobStatus.Interrupted, "Paused", true)]
+    [InlineData(JobStatus.Finished, "Paused", true)]
+    [InlineData(JobStatus.Failed, "Stopped by error", false)]
+    [InlineData(JobStatus.Building, "Building", false)]
+    public void WarpSessionsReadAsPausedWhenTheyStop(JobStatus status, string label, bool paused)
+    {
+        JobRegistry.EnsurePopulated();
+        var job = new WarpJob { Status = status }.AsReadOnly();
+        Assert.Equal(label, job.GetStatusLabel());
+        Assert.Equal(paused, job.IsPaused(status));
+        // Every way a session stops keeps its checkpoint, so no tooltip calls it aborted or interrupted.
+        Assert.DoesNotContain("Abort", job.GetStatusDescription());
+        Assert.DoesNotContain("Interrupt", job.GetStatusDescription());
+    }
+
+    [Fact]
+    public void WarpTimelineSpeaksOfProcessingAndPauses()
+    {
+        JobRegistry.EnsurePopulated();
+        var job = new WarpJob().AsReadOnly();
+        Assert.Equal("Processing", job.EventLabel(EventType.RunningStarted));
+        Assert.Equal("Pausing", job.EventLabel(EventType.Aborting));
+        Assert.Equal("Paused", job.EventLabel(EventType.Aborted));
+        Assert.Equal("Paused by a Relay restart", job.EventLabel(EventType.Interrupted));
+        Assert.Equal("Stopped by error", job.EventLabel(EventType.Failed));
+        Assert.Equal("Created", job.EventLabel(EventType.Created));
+        Assert.Equal("Cleared", job.EventLabel(EventType.ClearingFinished));
     }
 
     [Fact]

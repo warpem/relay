@@ -42,15 +42,13 @@
                 @S("InputPattern", "File pattern", "Wildcard matched against movie file names, e.g. FoilHole*.eer")
                 @B("Recursive", "Include subfolders")
                 @D("TotalDose", "Total dose", .01, 10000, .1, "e⁻/Å²")
-                @N("EerGrouping", "EER frame groups", 1, 10000)
+                @N("EerGrouping", "EER frame groups", 1, WarpSession.MaxEerGroups)
                 @D("MinimumFileSizeMb", "Minimum file size", 0, 1000000, 1, "MB")
                 @B("CorrectGain", "Gain correction")
                 @if (Draft.CorrectGain)
                 {
                     @P("GainPath", "Gain reference", SelectionMode.SingleFile)
-                    @B("GainFlipX", "Flip gain X")
-                    @B("GainFlipY", "Flip gain Y")
-                    @B("GainTranspose", "Transpose gain")
+                    @CameraOrientation
                 }
                 @B("EpuOpticsGroups", "Get optics groups from EPU")
                 @if (Draft.EpuOpticsGroups)
@@ -97,7 +95,12 @@
                     <div class="advanced-label">Advanced</div>
                     @D("Cc", "Chromatic aberration", 0, 10, .01, "mm")
                     @B("CorrectDefects", "Defect correction")
-                    @if (Draft.CorrectDefects) { @P("DefectsPath", "Defect map", SelectionMode.SingleFile) }
+                    @if (Draft.CorrectDefects)
+                    {
+                        @if (EerInput) { <span class="setting-note row-note" role="note">EER movies are not defect-corrected: Warp reads them without the defect map.</span> }
+                        @P("DefectsPath", "Defect map", SelectionMode.SingleFile)
+                        @if (!Draft.CorrectGain && !EerInput) { @CameraOrientation }
+                    }
                 }
             </div>
         </section>
@@ -106,8 +109,8 @@
             <div class="field-grid">
                 @D("CtfMin", "Low-resolution limit", 1, 1000, .1, "Å")
                 @D("CtfMax", "High-resolution limit", 1, 1000, .1, "Å")
-                @D("DefocusMin", "Minimum defocus", -100, 100, .01, "µm")
-                @D("DefocusMax", "Maximum defocus", -100, 100, .01, "µm")
+                @D("DefocusMin", "Minimum defocus", 0, 100, .01, "µm")
+                @D("DefocusMax", "Maximum defocus", 0, 100, .01, "µm")
                 @B("CtfGridAuto", "Automatic defocus grid")
                 @if (!Draft.CtfGridAuto) { @N("CtfGridX", "Grid width", 1, 100) @N("CtfGridY", "Grid height", 1, 100) }
                 @B("FitPhase", "Phase plate")
@@ -132,7 +135,7 @@
             </div>
             <div class="training-state @(Session.Training ? "active" : Session.HasModel && Session.Settings.Denoise ? "ready" : "")">
                 <div><b>@TrainingTitle</b><span>@TrainingDetail</span></div>
-                <FluentButton Size="ButtonSize.Small" Disabled="@(!Session.Running || Session.Training || Session.StageCounts[1] < Session.Settings.TrainCount || !Session.Settings.Denoise)" OnClick="Train" Title="@TrainBlockedReason">@(Session.HasModel ? "Train new model" : "Train now")</FluentButton>
+                <FluentButton Size="ButtonSize.Small" Disabled="@(TrainBlockedReason != null)" OnClick="Train" Title="@TrainBlockedReason">@(Session.HasModel ? "Train new model" : "Train now")</FluentButton>
                 @if (Session.Training) { @if (Session.TrainingProgress is { } progress) { <progress aria-label="Training denoiser" max="100" value="@progress.Percent"></progress> } else { <progress aria-label="Training denoiser"></progress> } }
                 @if (Session.OlderModelMovies is var older && older > 0)
                 {
@@ -175,8 +178,9 @@
                 @if (_advanced)
                 {
                     <div class="advanced-label">Advanced</div>
-                    @N("SkipFirst", "Skip first", 0, 10000, 1, "frames")
-                    @N("SkipLast", "Skip last", 0, 10000, 1, "frames")
+                    @* EER movies are skipped by frame group (WarpSession.ValidateSettings). *@
+                    @N("SkipFirst", "Skip first", 0, 10000, 1, EerInput ? "groups" : "frames")
+                    @N("SkipLast", "Skip last", 0, 10000, 1, EerInput ? "groups" : "frames", EerInput ? $"Skips together must leave at least {(Draft.Denoise ? 2 : 1)} of the {Draft.EerGrouping:N0} EER frame groups" : null)
                 }
             </div>
         </section>
@@ -212,12 +216,18 @@
     private WarpSettings _checkedSettings;
     private IReadOnlyList<WarpCalibrationPreset> _presets = [];
     private IEnumerable<string> PresetNames => _presets.Select(p => p.Name);
-    private string TrainingTitle => !Session.Settings.Denoise ? "Denoising is off" : Session.Training ? (Session.TrainingProgress is { } progress ? $"Training a new model: {progress.Percent}%, epoch {progress.Epoch} of {progress.Epochs}" : "Training a new model") : Session.HasModel ? $"Model v{Session.Model} ready" : $"Collecting training data: {Math.Min(Session.StageCounts[1], Session.Settings.TrainCount):N0} of {Session.Settings.TrainCount:N0} movies";
-    private string TrainBlockedReason => !Session.Settings.Denoise ? "Denoising is off" : !Session.Running ? "Start processing to train" : Session.Training ? "Training is in progress" : Session.StageCounts[1] < Session.Settings.TrainCount ? $"Needs {Session.Settings.TrainCount:N0} movies with CTF results" : null;
-    private string TrainingDetail => !Session.Settings.Denoise ? "Picking uses the aligned averages." : Session.Training ? (Session.HasModel ? $"Model v{Session.Model} denoises new movies until training finishes." : "Movie processing pauses so the first model has the GPU; it resumes with denoising.") : Session.HasModel ? $"Trained on {Session.Settings.TrainCount:N0} micrographs; it denoises new movies." : (Locked ? "Training starts automatically when enough CTF results are available." : "Training begins after processing starts and enough movies are ready.") + StartingModelNote;
-    private string StartingModelNote => Session.Settings.PretrainedDenoiser ? " The first model is fine-tuned from the pretrained model." :
-        string.IsNullOrWhiteSpace(Session.Settings.DenoiserStart) ? " The first model is trained from scratch, which needs far more training than one sample gives: expect poor denoising." :
-        $" The first model is fine-tuned from {System.IO.Path.GetFileName(Session.Settings.DenoiserStart)}.";
+    // Training needs TrainAfter movies with current training halves (TrainingMoviesReady), as the header counts them;
+    // a CTF result alone is not enough. Counting walks every movie, so it is counted once per parameter set.
+    private int _trainingReady;
+    // A model dropped because its inputs changed (ForgetModel) is replaced by the next one, trained as the first was.
+    private string NextModel => Session.Model > 0 ? "next model" : "first model";
+    private string TrainingTitle => !Session.Settings.Denoise ? "Denoising is off" : Session.Training ? (Session.TrainingProgress is { } progress ? $"Training a new model: {progress.Percent}%, epoch {progress.Epoch} of {progress.Epochs}" : "Training a new model") : Session.HasModel ? $"Model v{Session.Model} ready" : $"Collecting training data: {Math.Min(_trainingReady, Session.Settings.TrainAfter):N0} of {Session.Settings.TrainAfter:N0} movies";
+    // Also what disables the Train button, so the button and its tooltip agree.
+    private string TrainBlockedReason => !Session.Settings.Denoise ? "Denoising is off" : !Session.Running ? "Start processing to train" : Session.Training ? "Training is in progress" : _trainingReady < Session.Settings.TrainAfter ? $"Needs training data from {Session.Settings.TrainAfter:N0} movies; {_trainingReady:N0} so far" : null;
+    private string TrainingDetail => !Session.Settings.Denoise ? "Picking uses the aligned averages." : Session.Training ? (Session.HasModel ? $"Model v{Session.Model} denoises new movies until training finishes." : $"Movie processing pauses so the {NextModel} has the GPU; it resumes with denoising.") : Session.HasModel ? $"Trained on {Session.Settings.TrainCount:N0} micrographs; it denoises new movies." : (Locked ? "Training starts automatically once enough movies have training data." : "Training begins after processing starts and enough movies are ready.") + StartingModelNote;
+    private string StartingModelNote => Session.Settings.PretrainedDenoiser ? $" The {NextModel} is fine-tuned from the pretrained model." :
+        string.IsNullOrWhiteSpace(Session.Settings.DenoiserStart) ? $" The {NextModel} is trained from scratch, which needs far more training than one sample gives: expect poor denoising." :
+        $" The {NextModel} is fine-tuned from {System.IO.Path.GetFileName(Session.Settings.DenoiserStart)}.";
 
     protected override void OnParametersSet()
     {
@@ -225,6 +235,7 @@
         _selectedPreset ??= Draft.Preset;
         if (_checkedSettings != null && _checkedSettings != Draft) { _checks = null; _checkedSettings = null; }
         _changed = WarpSession.ChangedSettings(Draft, Session.Settings);
+        _trainingReady = Session.TrainingMoviesReady;
     }
 
     private async Task SetProperty(string name, object value)
@@ -258,9 +269,18 @@
     private RenderFragment S(string property, string label, string help = "") => Field(property, label, new UiString(property, label, help), null);
     // A field whose value differs from the applied settings tints until Apply.
     private string Row(string classes, params string[] properties) => properties.Any(_changed.Contains) ? classes + " changed" : classes;
+    // The camera orientation applies to the gain reference and the defect map alike (the worker flips both), so it is
+    // shown with the first of them in use; EER movies are read without the defect map.
+    private bool DefectsUsed => Draft.CorrectDefects && !EerInput;
+    private RenderFragment CameraOrientation => builder => {
+        string flipped = Draft.CorrectGain && DefectsUsed ? "gain and defect map" : Draft.CorrectGain ? "gain" : "defect map";
+        builder.AddContent(0, B("GainFlipX", $"Flip {flipped} X")); builder.AddContent(1, B("GainFlipY", $"Flip {flipped} Y")); builder.AddContent(2, B("GainTranspose", $"Transpose {flipped}"));
+    };
+    // Warp's EER loader applies only the gain; the pattern is all Setup knows of the format.
+    private bool EerInput => string.Equals(Path.GetExtension(Draft.InputPattern ?? ""), ".eer", StringComparison.OrdinalIgnoreCase);
     private bool IsDisabled(string property) => Locked ||
         (!Draft.PickingEnabled && property is "Diameter" or "MinSeparation" or "Box" or "RescaleParticles" or "RescaledBox" or "JunkDistance") ||
-        (!Draft.CorrectGain && property is "GainPath" or "GainFlipX" or "GainFlipY" or "GainTranspose") ||
+        (!Draft.CorrectGain && property is "GainPath") || (!Draft.CorrectGain && !DefectsUsed && property is "GainFlipX" or "GainFlipY" or "GainTranspose") ||
         (!Draft.Denoise && property is "TrainCount" or "FineTune" or "FineTuneEvery" or "TrainingEpochs" or "PretrainedDenoiser" or "DenoiserStart" or "EraseObjects") ||
         (!Draft.DetectJunk && property is "EraseObjects" or "JunkDistance");
     private RenderFragment B(string property, string label) => builder => {
