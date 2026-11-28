@@ -419,7 +419,25 @@ and backend machinery as primary attempts.
 
 The coordinator:
 
-- submits missing workers without exceeding the stable lifetime submission limit;
+- submits missing workers without exceeding the attempt's submission limit. A worker that ran for at least
+  ten minutes and then ended on its own, or that the scheduler preempted (Slurm `PREEMPTED`), gives its
+  submission back, so routine turnover never exhausts the limit. A preemption never counts as an early end;
+- backs replacements off while workers end within ten minutes of starting, or fail to submit (including
+  a submission retired without a receipt): the first early end is replaced at once, later ones one at a
+  time, 15 s apart and doubling up to 30 min, until a worker that started running since the last early
+  end has run for ten minutes. Workers submitted before the last counted early end that also end early
+  belong to the same incident (a broken module ending the whole pool, say) and do not lengthen
+  the backoff; only replacements that end early do;
+- reports a spent limit while workers are missing, or three or more early ends in a row while the
+  backoff holds, as attempt health, without replacing the manager's own health detail;
+- keeps only the most recent ended workers in the attempt state; `TotalSubmissions` still counts all.
+
+Accepted boundary: workers that keep failing after running ten minutes or more give their submissions
+back and are replaced indefinitely, at most the target's worth per ten minutes. Scheduler states such as
+TIMEOUT map to failure, so the pool cannot tell such a crash from routine turnover; the job's own
+progress and task failures report it. Only Slurm reports a preemption distinctly; other schedulers
+requeue or suspend preempted jobs, or report them as plain failures, which the first-early-end grace
+covers.
 - uses batch scheduler observation and cancellation when configured, otherwise the same per-receipt
   operations as primary scheduler jobs;
 - replaces workers that have positively reached a terminal state;
@@ -450,13 +468,14 @@ be at least one. An increase is rejected if retained workers plus remaining subm
 the new target; a decrease remains available even when replacement submissions are exhausted.
 
 The job definition's pool size remains the default for future attempts. Resizing one active attempt
-does not silently edit that default. The lifetime replacement limit is separate from `DesiredSize`,
-so decreasing and later increasing a pool cannot accidentally reset or inflate its failure budget.
+does not silently edit that default. The replacement limit is separate from `DesiredSize`: only a target
+above the attempt's peak raises it, by the limit's per-worker share for each new worker, so decreasing
+and later increasing a pool cannot reset or inflate its failure budget.
 
 Scale-down requests immediate cancellation of excess workers, including running workers when selected.
 It keeps workers already cancelling or stopping in the calculation and does not issue their cancellation
 again after the scheduler accepts it. Workers remain tracked until terminal evidence arrives. Scale-up
-uses the remaining lifetime submission budget; resizing never replenishes that budget. The UI and MCP
+uses the remaining submission budget plus any raise for a new peak. The UI and MCP
 report the active desired count separately from the job definition's default for future attempts.
 
 ## 11. Cancellation, clearing, and rerun

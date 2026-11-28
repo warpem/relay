@@ -68,8 +68,9 @@ finding. The parameter freeze remains appropriate.
 `DataManager.ResizeJobPool`, the queue card's Workers controls, and MCP `resize_job_pool` change only the
 running attempt's desired worker count. The minimum target is one. The job's configured pool size remains
 the default for future runs. Scale-down requests immediate cancellation of excess workers and waits for
-terminal observations; scale-up uses the remaining lifetime submission budget and rejects unattainable
-increases. Resizing never replenishes that budget. `get_job.Pool` and the UI expose the active target and
+terminal observations; scale-up uses the remaining submission budget and rejects unattainable
+increases. (Later changed: a target above the attempt's peak raises the budget by that many workers'
+share, and workers that ran ten minutes give their submission back; see spec section 10.) `get_job.Pool` and the UI expose the active target and
 running, pending, stopping, and submitted counts.
 
 ## Other operating boundaries
