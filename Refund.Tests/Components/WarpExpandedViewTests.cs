@@ -192,6 +192,22 @@ public sealed class WarpExpandedViewTests
         Assert.Equal(h.Job.Id, Field<ReadOnlyWarpJob>(h.View, "_job").Id);
     }
 
+    [Fact]
+    public async Task TheHeaderCountsMoviesFoundButNotYetAdded()
+    {
+        await using var h = await Harness.CreateAsync();
+        await h.OpenAsync();
+        Assert.DoesNotContain("stat-rate incoming", await h.HtmlAsync());
+        SetField(h.Session, "_discoveryProgress", new WarpDiscoveryProgress(10234, 0, false, DateTime.UtcNow.AddSeconds(29.5)));
+        await h.CallAsync(h.View, "StateHasChanged");
+        string html = await h.HtmlAsync();
+        Assert.Contains("10,234 found", html);
+        Assert.Contains("the next look starts in 30 s", html);
+        SetField(h.Session, "_discoveryProgress", new WarpDiscoveryProgress(0, 500, false, null));
+        await h.CallAsync(h.View, "StateHasChanged");
+        Assert.Contains("adding 500", await h.HtmlAsync());
+    }
+
     // A Warp job is set up and started from its expanded view, so a new one's card says so instead of staying blank.
     [Fact]
     public async Task ABuildingCardSaysToOpenTheJob()

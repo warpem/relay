@@ -18,6 +18,22 @@ public sealed partial class WarpSession
     private readonly Dictionary<string,(long Length,long WriteTicks,DateTime Observed)> _candidates=new(StringComparer.Ordinal);
     private IEnumerator<string> _discovery;
     private DateTime _nextDiscovery;
+    /// <summary>
+    /// New movies discovery has seen but not yet added: a movie joins only once a second listing finds it unchanged, which
+    /// over a large folder comes many seconds after the first, so this is shown meanwhile.
+    /// </summary>
+    public WarpDiscoveryProgress DiscoveryProgress=>Volatile.Read(ref _discoveryProgress);
+    private WarpDiscoveryProgress _discoveryProgress=WarpDiscoveryProgress.None;
+    /// <summary>New files the listing under way saw still changing, and how many the last one left waiting.</summary>
+    private readonly List<(string Path,long Acquired)> _passWaiting=[];
+    private int _waiting;
+    /// <summary>
+    /// New files the last listing saw still changing, earliest recorded first. Each is looked at again on its own from 2 s
+    /// after that listing (<see cref="Recheck"/>), rather than at the next one, which over a large tree comes up to a minute
+    /// later.
+    /// </summary>
+    private readonly Queue<string> _recheck=new();
+    private DateTime _recheckAfter;
     private string _runId="";
     private bool _trainRequested,_trainingFailed,_processingChanged;
     private string _trainingOutput="";
@@ -263,7 +279,7 @@ public sealed partial class WarpSession
             scheduler?.Dispose();
             lock(_sync)
             {
-                Running=false;Training=false;_discovery?.Dispose();_discovery=null;
+                Running=false;Training=false;_discovery?.Dispose();_discovery=null;_discoveryProgress=WarpDiscoveryProgress.None;
                 foreach(var item in _inflight.Values)if(item.MovieIndex>=0){_movies[item.MovieIndex].ActiveStage="";_changedRows.Add(item.MovieIndex);}
                 unclaimed=_inflight.Keys.ToArray();_inflight.Clear();_runCancellation.Dispose();_runCancellation=null;RefreshStates();Save();
             }
@@ -286,10 +302,12 @@ public sealed partial class WarpSession
     private void DiscoverBatch(CancellationToken token)
     {
         // Movies a stopped run had still to add are found again (they stay settled), in order with that pass's; other settings' go.
-        if(_foundRun!=_runId||!ReferenceEquals(_discoverySettings,Settings)){_toAdd.Clear();_foundRun=_runId;_batchPending=false;}
+        if(_foundRun!=_runId||!ReferenceEquals(_discoverySettings,Settings)){_toAdd.Clear();_foundRun=_runId;_batchPending=false;_recheck.Clear();}
         // A pass starts once the last one's movies are all added.
         if(_toAdd.Count==0&&(_discovery!=null||DateTime.UtcNow>=_nextDiscovery))ListBatch(token);
+        else if(_discovery==null&&_recheck.Count>0&&DateTime.UtcNow>=_recheckAfter)Recheck(token);
         AddFound(token);
+        PublishDiscoveryProgress();
     }
     private void ListBatch(CancellationToken token)
     {
@@ -311,6 +329,8 @@ public sealed partial class WarpSession
                 if(_verifyKnown)_nextVerification=DateTime.UtcNow+TimeSpan.FromTicks(Math.Max(TimeSpan.TicksPerMinute,2*_rescan.Ticks));
                 lock(_sync){_moved=MovedMovies();_ids=_movies.Select(m=>m.Id).ToHashSet(StringComparer.Ordinal);}
                 _passProblem="";_passFound=false;_passSessionFiles=0;_passTime=TimeSpan.Zero;
+                // The listing looks at the files still waiting itself.
+                _passWaiting.Clear();_waiting=_recheck.Count;_recheck.Clear();
             }
             int count=0;
             while(count<ListingEntriesPerTick&&time.ElapsedMilliseconds<250)
@@ -321,6 +341,8 @@ public sealed partial class WarpSession
                     // Every match another session's: the input folder is, or holds only, another session's processing folder.
                     if(_passProblem.Length==0&&!_passFound&&_passSessionFiles>0)_passProblem="Only another Warp session's files match in the movie folder; choose the folder the movies themselves are in.";
                     _discovery.Dispose();_discovery=null;QueueFound();
+                    foreach(var (waiting,_) in _passWaiting.OrderBy(w=>w.Acquired).ThenBy(w=>w.Path,StringComparer.Ordinal))_recheck.Enqueue(waiting);
+                    _passWaiting.Clear();_recheckAfter=DateTime.UtcNow.AddSeconds(2);
                     // A listing's problems are shown once its movies are added, with theirs.
                     _batchProblem=_passProblem;_batchPending=true;_nextDiscovery=DateTime.UtcNow+(_rescan=RescanInterval(_passTime+time.Elapsed));
                     _passProblem="";break;
@@ -359,13 +381,13 @@ public sealed partial class WarpSession
                     }
                     if(!largeEnough)continue;
                     if(!_candidates.TryGetValue(path,out var observed)||observed.Length!=source.Length||observed.WriteTicks!=source.WriteTicks)
-                    {_candidates[path]=(source.Length,source.WriteTicks,DateTime.UtcNow);continue;}
-                    if(DateTime.UtcNow-observed.Observed<TimeSpan.FromSeconds(2))continue;
+                    {_candidates[path]=(source.Length,source.WriteTicks,DateTime.UtcNow);_passWaiting.Add((path,Acquired(info.Name,source)));continue;}
+                    if(DateTime.UtcNow-observed.Observed<TimeSpan.FromSeconds(2)){_passWaiting.Add((path,Acquired(info.Name,source)));continue;}
                     // A movie in the folder its data moved to (the input folder pointed there) keeps its row and results.
                     moved=_moved.TryGetValue(info.Name,out var row)&&row!=null&&row.SourceLength==source.Length&&Math.Abs(row.SourceWriteTicks-source.WriteTicks)<TimeSpan.TicksPerSecond?row:null;
                 }
                 if(moved!=null)_moved.Remove(info.Name);
-                _found[path]=(info.Name,source,WarpEpu.Acquired(info.Name)?.Ticks??source.WriteTicks,moved);
+                _found[path]=(info.Name,source,Acquired(info.Name,source),moved);
             }
         }
         catch(Exception ex) when(ex is IOException or UnauthorizedAccessException){_discovery?.Dispose();_discovery=null;QueueFound();_nextDiscovery=DateTime.UtcNow.AddSeconds(10);_discoveryProblem="Can't read the movie folder: "+ex.Message;_logger.Warning(ex,"Warp input discovery failed");}
@@ -453,6 +475,48 @@ public sealed partial class WarpSession
             }
         }
         if(_batchPending&&_toAdd.Count==0){_discoveryProblem=_batchProblem;_batchPending=false;}
+    }
+    private static long Acquired(string name,FileStats source)=>WarpEpu.Acquired(name)?.Ticks??source.WriteTicks;
+    /// <summary>
+    /// Looks again at the new files the last listing saw still changing, for 250 ms a tick, and queues those unchanged for 2 s
+    /// to be added, as a listing would. One still changing waits its turn again; one gone or made a row meanwhile is dropped
+    /// (the next listing finds it if it comes back).
+    /// </summary>
+    private void Recheck(CancellationToken token)
+    {
+        var time=Stopwatch.StartNew();
+        try
+        {
+            for(int i=_recheck.Count;i>0&&time.ElapsedMilliseconds<250;i--)
+            {
+                token.ThrowIfCancellationRequested();
+                string path=_recheck.Dequeue();
+                (long Length,long WriteTicks,DateTime Observed) observed;
+                lock(_sync)if(_byInput.ContainsKey(path)||!_candidates.TryGetValue(path,out observed))continue;
+                if(DateTime.UtcNow-observed.Observed<TimeSpan.FromSeconds(2)){_recheck.Enqueue(path);continue;}
+                var info=new FileInfo(path);
+                if(SourceStats(info) is not {} source||source.Length==0||source.Length<(long)(Settings.MinimumFileSizeMb*1000000)){lock(_sync)_candidates.Remove(path);continue;}
+                WarpMovie moved;
+                lock(_sync)
+                {
+                    if(source.Length!=observed.Length||source.WriteTicks!=observed.WriteTicks){_candidates[path]=(source.Length,source.WriteTicks,DateTime.UtcNow);_recheck.Enqueue(path);continue;}
+                    moved=_moved.TryGetValue(info.Name,out var row)&&row!=null&&row.SourceLength==source.Length&&Math.Abs(row.SourceWriteTicks-source.WriteTicks)<TimeSpan.TicksPerSecond?row:null;
+                }
+                if(moved!=null)_moved.Remove(info.Name);
+                _found[path]=(info.Name,source,Acquired(info.Name,source),moved);
+            }
+        }
+        // The next listing looks at what is left.
+        catch(Exception ex) when(ex is IOException or UnauthorizedAccessException){_recheck.Clear();}
+        finally{QueueFound();}
+    }
+    private void PublishDiscoveryProgress()
+    {
+        bool listing=_discovery!=null,checking=listing||_recheck.Count>0&&DateTime.UtcNow>=_recheckAfter;
+        // A listing confirms what the last one left waiting: until it has seen as many, that count stands.
+        int waiting=listing?Math.Max(_passWaiting.Count+_found.Count,_waiting):_recheck.Count;
+        Volatile.Write(ref _discoveryProgress,waiting+_toAdd.Count==0&&!listing?WarpDiscoveryProgress.None
+            :new(waiting,_toAdd.Count,checking,checking?null:_recheck.Count>0?_recheckAfter:_nextDiscovery));
     }
     /// <summary>Movies whose link and metadata <see cref="AddFound"/> writes at once: the filesystem's latency, not its bandwidth, limits it.</summary>
     internal const int AddConcurrency=16;
@@ -1038,4 +1102,12 @@ public sealed partial class WarpSession
                 if(m.Particles>0&&!File.Exists(m.ParticleStackPath))throw new IOException("Extracted particle stack is missing.");break;
         }
     }
+}
+/// <summary>
+/// What discovery has seen and not yet added: movies still changing or waiting for a second look to confirm them, movies
+/// being added, whether they are being looked at now, and when the next look starts if not.
+/// </summary>
+public sealed record WarpDiscoveryProgress(int Waiting,int Adding,bool Checking,DateTime? NextCheck)
+{
+    public static readonly WarpDiscoveryProgress None=new(0,0,false,null);
 }

@@ -83,6 +83,35 @@ public sealed partial class SessionServiceTests
         Discover(f.Session);Assert.Equal(first+1,f.Session.Movies.Count);Discover(f.Session);
         Assert.Equal("c.tiff",f.Session.Movies[first+1].Name);Assert.Equal(2,f.Session.Movies[first+1].SourceLength);
     }
+    // A new file joins once a second look finds it unchanged for 2 s. That look is at the files themselves, 2 s after the
+    // listing that saw them: the next listing, over a large tree, comes up to a minute later. Until then they are counted.
+    [Fact]
+    public void NewFilesAreLookedAtAgainWithoutWaitingForTheNextListing()
+    {
+        if(OperatingSystem.IsWindows())return;
+        using var f=new Fixture();Discoverable(f);var t=new DateTime(2025,6,1,0,0,0,DateTimeKind.Utc);
+        Write(f,"c.tiff",t.AddMinutes(2));Write(f,"a.tiff",t);Write(f,"b.tiff",t.AddMinutes(1));
+        Assert.Equal(WarpDiscoveryProgress.None,f.Session.DiscoveryProgress);
+        Discover(f.Session,settled:false);
+        Assert.Empty(f.Session.Movies);
+        var progress=f.Session.DiscoveryProgress;
+        Assert.Equal((3,0,false),(progress.Waiting,progress.Adding,progress.Checking));Assert.True(progress.NextCheck<DateTime.UtcNow.AddSeconds(3));
+        // One still being copied waits for another look; the others join in the order they were recorded.
+        File.WriteAllBytes(Path.Combine(f.Root,"b.tiff"),[1,2]);
+        Recheck(f.Session);
+        Assert.Equal(["a.tiff","c.tiff"],f.Session.Movies.Select(m=>m.Name));Assert.Equal(1,f.Session.DiscoveryProgress.Waiting);
+        Recheck(f.Session);
+        Assert.Equal("b.tiff",f.Session.Movies[2].Name);Assert.Equal(2,f.Session.Movies[2].SourceLength);
+        Assert.Equal(WarpDiscoveryProgress.None,f.Session.DiscoveryProgress);
+    }
+    /// <summary>The look at the files the last listing left waiting, once their 2 s are up, with no listing due.</summary>
+    private static void Recheck(WarpSession session)
+    {
+        var candidates=Field<Dictionary<string,(long Length,long WriteTicks,DateTime Observed)>>(session,"_candidates");
+        foreach(string key in candidates.Keys.ToArray()){var c=candidates[key];candidates[key]=(c.Length,c.WriteTicks,DateTime.UtcNow.AddSeconds(-5));}
+        SetField(session,"_recheckAfter",DateTime.MinValue);SetField(session,"_nextDiscovery",DateTime.MaxValue);
+        Invoke(session,"DiscoverBatch",CancellationToken.None);Invoke(session,"Publish");
+    }
     [Fact]
     public void AMovieThatCannotBeAddedIsShownUntilItIs()
     {

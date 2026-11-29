@@ -69,5 +69,14 @@ public static class WarpSessionText
         : $"Collecting {Math.Min(session.TrainingMoviesReady, session.TrainAfter):N0}/{session.TrainAfter:N0}";
 
     /// <summary>Movies processed per hour, e.g. "1,290 / h"; null without an estimate.</summary>
+    /// <summary>New movies discovery has seen and not yet added, shown under the received count; null when there are none.</summary>
+    public static string Incoming(WarpDiscoveryProgress p) => p.Adding > 0 ? $"adding {p.Adding:N0}" : p.Waiting > 0 ? $"{p.Waiting:N0} found" : null;
+    public static string IncomingDetail(WarpDiscoveryProgress p)
+    {
+        string waiting = p.Waiting == 0 ? "" : $"{p.Waiting:N0} new {(p.Waiting == 1 ? "movie was" : "movies were")} found. A movie is added once a second look finds its file unchanged for 2 s, so one still being copied is not read early; "
+            + (p.Checking ? "they are being looked at again now." : p.NextCheck is { } next && next > DateTime.UtcNow ? $"the next look starts in {Math.Ceiling((next - DateTime.UtcNow).TotalSeconds):N0} s." : "the next look starts shortly.");
+        string adding = p.Adding == 0 ? "" : $"{p.Adding:N0} {(p.Adding == 1 ? "movie is" : "movies are")} being added to the session.";
+        return string.Join(" ", new[] { adding, waiting }.Where(t => t.Length > 0));
+    }
     public static string Rate(WarpSessionSummary session) => session.ProcessingRate is { } rate ? $"{rate:N0} / h" : null;
 }
