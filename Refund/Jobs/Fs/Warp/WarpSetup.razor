@@ -50,6 +50,13 @@
                     @P("GainPath", "Gain reference", SelectionMode.SingleFile)
                     @CameraOrientation
                 }
+                @B("CorrectDefects", "Defect correction")
+                @if (Draft.CorrectDefects)
+                {
+                    @if (EerInput) { <span class="setting-note row-note" role="note">EER movies are not defect-corrected: Warp reads them without the defect map.</span> }
+                    @P("DefectsPath", "Defect map", SelectionMode.SingleFile)
+                    @if (!Draft.CorrectGain && !EerInput) { @CameraOrientation }
+                }
                 @B("EpuOpticsGroups", "Get optics groups from EPU")
                 @if (Draft.EpuOpticsGroups)
                 {
@@ -94,13 +101,6 @@
                 {
                     <div class="advanced-label">Advanced</div>
                     @D("Cc", "Chromatic aberration", 0, 10, .01, "mm")
-                    @B("CorrectDefects", "Defect correction")
-                    @if (Draft.CorrectDefects)
-                    {
-                        @if (EerInput) { <span class="setting-note row-note" role="note">EER movies are not defect-corrected: Warp reads them without the defect map.</span> }
-                        @P("DefectsPath", "Defect map", SelectionMode.SingleFile)
-                        @if (!Draft.CorrectGain && !EerInput) { @CameraOrientation }
-                    }
                 }
             </div>
         </section>

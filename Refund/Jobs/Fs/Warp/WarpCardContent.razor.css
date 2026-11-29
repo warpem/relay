@@ -1,6 +1,8 @@
 /* Warp job card: movie status proportions beside the session figures the Warp header shows. */
 .warp-card { display: grid; grid-template-columns: 104px max-content minmax(0, 1fr); align-items: center; gap: 14px; width: 100%; height: 100%; padding: 6px 14px; font-size: 11px; line-height: 1.25; box-sizing: border-box; }
 
+.warp-card-hint { display: flex; align-items: center; justify-content: center; height: 100%; opacity: .6; }
+
 .status-pie { width: 104px; height: 104px; }
 .status-pie circle { fill: none; stroke-width: 15; }
 .status-pie .ring { stroke: var(--colorNeutralStroke2); }

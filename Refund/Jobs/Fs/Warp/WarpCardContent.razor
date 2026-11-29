@@ -6,7 +6,12 @@
 @implements IDisposable
 
 @* The card reads the session's summary, never the session: showing a board loads no Warp session. *@
-@if (_summary is { } summary)
+@if (Job?.Status == JobStatus.Building)
+{
+    @* A Warp job is set up and started from its expanded view, not by queueing it like other jobs. *@
+    <div class="warp-card-hint">Open to configure and run</div>
+}
+else if (_summary is { } summary)
 {
     var counts = StatusCounts(summary);
     int total = counts.Sum(c => c.Count);
@@ -51,7 +56,7 @@
 }
 else
 {
-    @* Until a summary exists (a new or cleared session, or one being summarized for the first time). *@
+    @* Until a summary exists (a session being summarized for the first time). *@
     <Refund.Components.Jobs.BasicJobCardContent Job="@Job" />
 }
 

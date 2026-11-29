@@ -192,6 +192,17 @@ public sealed class WarpExpandedViewTests
         Assert.Equal(h.Job.Id, Field<ReadOnlyWarpJob>(h.View, "_job").Id);
     }
 
+    // A Warp job is set up and started from its expanded view, so a new one's card says so instead of staying blank.
+    [Fact]
+    public async Task ABuildingCardSaysToOpenTheJob()
+    {
+        await using var h = await Harness.CreateAsync();
+        Assert.Equal(JobStatus.Building, h.Job.Status);
+        Assert.Contains("Open to configure and run", await h.RenderAsync<WarpCardContent>(new() { [nameof(WarpCardContent.Job)] = h.Job }));
+        Field<WarpJob>(h.Job, "_job").Status = JobStatus.Aborted;
+        Assert.DoesNotContain("Open to configure and run", await h.RenderAsync<WarpCardContent>(new() { [nameof(WarpCardContent.Job)] = h.Job }));
+    }
+
     [Fact]
     public async Task HeaderAndCardShowWorkerHealth()
     {
@@ -298,7 +309,6 @@ public sealed class WarpExpandedViewTests
     {
         await using var h = await Harness.CreateAsync();
         await h.OpenAsync();
-        SetField(h.Setup!, "_advanced", true);
         await h.CallAsync(h.Setup!, "SetProperty", nameof(WarpSettings.InputPattern), pattern);
         await h.CallAsync(h.Setup!, "SetProperty", nameof(WarpSettings.CorrectGain), gain);
         await h.CallAsync(h.Setup!, "SetProperty", nameof(WarpSettings.CorrectDefects), defects);
