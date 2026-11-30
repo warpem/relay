@@ -285,13 +285,13 @@ check them out, so run `git submodule update --init` in the worktree before buil
 
 - **Emoji**: `Emoji/Emoji.csproj` generates `EmojiLibrary.ByGlyph` at build time from the
   `fluentui-emoji/assets/**/metadata.json` files. With the submodule missing the build still
-  succeeds but produces an empty table (`Emoji.dll` ~10 KB instead of ~370 KB). The app then starts
+  succeeds but produces an empty table (`Emoji.dll` is tiny). The app then starts
   normally but opening the "new project" dialog crashes: `EmojiLibrary.GetRandom()` throws
   `ArgumentOutOfRangeException` on the empty list.
 - **Warp**: after pulling, run `git submodule update` so `Warp/` matches the commit `main` records.
   A stale checkout fails to compile with API errors in `Refund/Services/Warp/`.
 
-Before deploying a build, check that `Emoji.dll` in the publish output is ~370 KB.
+Before deploying a build, check that `Emoji.dll` in the publish output isn't suspiciously small.
 
 ## Domain-Specific Terms
 
