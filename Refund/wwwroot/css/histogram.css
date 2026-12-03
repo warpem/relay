@@ -1,3 +1,5 @@
+/* The range histogram (Components/Histogram): Histogram.razor and createRangeHistogram in its module build the
+   same DOM. Global, so a chart built in JavaScript is styled too; Relay links it, the module links it otherwise. */
 .histogram-container {
     display: flex;
     flex-direction: column;
@@ -69,23 +71,6 @@
 .histogram-scale-option:disabled {
     cursor: default;
     opacity: 0.4;
-}
-
-.histogram-bar {
-    transition: stroke 0.2s ease;
-}
-
-.histogram-bar:hover {
-    stroke: #555;
-    stroke-width: 1px;
-}
-
-.histogram-bar.primary {
-    /* Styles for primary bars */
-}
-
-.histogram-bar.secondary {
-    /* Styles for secondary bars */
 }
 
 .histogram-labels {

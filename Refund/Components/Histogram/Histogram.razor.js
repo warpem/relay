@@ -1,5 +1,18 @@
 const histograms = new Map();
 
+const STYLESHEET = new URL('../../css/histogram.css', import.meta.url).href;
+
+/** Links the shared stylesheet once (Relay's page links it too; hosts outside Relay rely on this). */
+function ensureStylesheet() {
+    if (typeof document === 'undefined') return;
+    for (const link of document.querySelectorAll('link[rel="stylesheet"]'))
+        if (link.href === STYLESHEET) return;
+    const link = document.createElement('link');
+    link.rel = 'stylesheet';
+    link.href = STYLESHEET;
+    document.head.appendChild(link);
+}
+
 /** Debounce helper with cancel support */
 function debounce(fn, wait) {
     let t;
@@ -17,14 +30,17 @@ function debounce(fn, wait) {
 }
 
 class Histogram {
-    constructor(histogramId, rangeId, rangeStartHandleId, rangeEndHandleId, dotNetRef) {
+    /**
+     * elements: { svg, rangeSelection, rangeStartHandle, rangeEndHandle }; listener: invokeMethodAsync('OnRangeChanged',
+     * start, end) on release (Blazor's DotNetObjectReference, or any object with that method).
+     */
+    constructor({ svg, rangeSelection, rangeStartHandle, rangeEndHandle }, listener) {
         // DOM references
-        this.svg = document.getElementById(histogramId);
-        this.id = histogramId;
-        this.rangeSelection = document.getElementById(rangeId);
-        this.rangeStartHandle = document.getElementById(rangeStartHandleId);
-        this.rangeEndHandle = document.getElementById(rangeEndHandleId);
-        this.dotNetRef = dotNetRef;
+        this.svg = svg;
+        this.rangeSelection = rangeSelection;
+        this.rangeStartHandle = rangeStartHandle;
+        this.rangeEndHandle = rangeEndHandle;
+        this.dotNetRef = listener;
 
         // Config
         this.binSizes = [];
@@ -417,13 +433,13 @@ export function initializeHistogram(
     dotNetRef,
     config
 ) {
-    const histogram = new Histogram(
-        histogramId,
-        rangeId,
-        rangeStartHandleId,
-        rangeEndHandleId,
-        dotNetRef
-    );
+    ensureStylesheet();
+    const histogram = new Histogram({
+        svg: document.getElementById(histogramId),
+        rangeSelection: document.getElementById(rangeId),
+        rangeStartHandle: document.getElementById(rangeStartHandleId),
+        rangeEndHandle: document.getElementById(rangeEndHandleId)
+    }, dotNetRef);
     histograms.set(histogramId, histogram);
     histogram.update(config);
 }
@@ -441,4 +457,87 @@ export function disposeHistogram(histogramId) {
         histogram.dispose();
         histograms.delete(histogramId);
     }
+}
+
+/** Range ends as Histogram.razor shows them: fewer decimals for larger magnitudes. */
+function formatEnd(value) {
+    const a = Math.abs(value);
+    const digits = a < 0.01 ? 4 : a < 1 ? 2 : a < 10 ? 1 : 0;
+    return String(Number(value.toFixed(digits)));
+}
+
+/**
+ * The range histogram of Histogram.razor for a page built in JavaScript: the same chart, lin/log toggle, range handles
+ * and end labels, appended to parent. Its range inputs are the caller's. onRangeChanged(start, end) fires on release.
+ * Returns { element, update(config), dispose() }; config takes Histogram.razor's parameters in camelCase (binSizes,
+ * minRange, maxRange, selectedRangeStart, selectedRangeEnd, rangeSelectionEnabled, stepSize, minGap, logarithmicY,
+ * color, disabled).
+ */
+export function createRangeHistogram(parent, { onRangeChanged } = {}) {
+    ensureStylesheet();
+    const make = (tag, cls) => {
+        const node = document.createElement(tag);
+        if (cls) node.className = cls;
+        return node;
+    };
+    const container = make('div', 'histogram-container');
+    const chart = make('div', 'histogram-chart');
+    const scale = make('div', 'histogram-scale');
+    scale.setAttribute('role', 'group');
+    scale.setAttribute('aria-label', 'Vertical axis scale');
+    const option = (text, title, log) => {
+        const b = make('button', 'histogram-scale-option');
+        b.type = 'button';
+        b.title = title;
+        b.textContent = text;
+        b.addEventListener('click', () => {
+            if (config.disabled || config.logarithmicY === log) return;
+            config = { ...config, logarithmicY: log };
+            apply();
+        });
+        return b;
+    };
+    const lin = option('lin', 'Linear vertical scale', false), log = option('log', 'Logarithmic vertical scale', true);
+    const bar = make('span');
+    bar.setAttribute('aria-hidden', 'true');
+    bar.textContent = '|';
+    scale.append(lin, bar, log);
+    const rangeSelection = make('div', 'histogram-range-selection');
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('class', 'histogram-svg');
+    const handles = make('div', 'histogram-range-handles');
+    const rangeStartHandle = make('div', 'histogram-range-handle left');
+    const rangeEndHandle = make('div', 'histogram-range-handle right');
+    handles.append(rangeStartHandle, rangeEndHandle);
+    chart.append(scale, rangeSelection, svg, handles);
+    const labels = make('div', 'histogram-labels');
+    const minLabel = make('div', 'histogram-label min-label'), maxLabel = make('div', 'histogram-label max-label');
+    labels.append(minLabel, maxLabel);
+    container.append(chart, labels);
+    parent.appendChild(container);
+
+    const histogram = new Histogram({ svg, rangeSelection, rangeStartHandle, rangeEndHandle }, {
+        invokeMethodAsync: (_, start, end) => { onRangeChanged?.(start, end); return Promise.resolve(); }
+    });
+    let config = { rangeSelectionEnabled: true, minRange: 0, maxRange: 1, selectedRangeStart: 0, selectedRangeEnd: 1 };
+    function apply() {
+        lin.setAttribute('aria-pressed', String(!config.logarithmicY));
+        log.setAttribute('aria-pressed', String(!!config.logarithmicY));
+        lin.disabled = log.disabled = !!config.disabled;
+        for (const handle of [rangeStartHandle, rangeEndHandle]) handle.classList.toggle('disabled', !!config.disabled);
+        minLabel.textContent = formatEnd(config.minRange);
+        maxLabel.textContent = formatEnd(config.maxRange);
+        histogram.update(config);
+    }
+    return {
+        element: container,
+        update(next) {
+            config = { ...config, ...next };
+            apply();
+        },
+        dispose() {
+            histogram.dispose();
+            container.remove();
+        }
+    };
 }
