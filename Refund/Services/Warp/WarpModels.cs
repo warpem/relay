@@ -1,12 +1,6 @@
 using System.Text.Json.Serialization;
 namespace Refund.Services.Warp;
 
-/// <param name="SpaceDirectory">The root of the session's space, which jobs run in; the movies' metadata names their data
-/// folder relative to it. Null keeps that folder absolute.</param>
-public sealed record WarpSessionIdentity(int ProjectId,int SpaceId,int JobId,string SessionDirectory,string QueueDirectory,string SpaceDirectory=null)
-{
-    public string Key => $"{ProjectId}/{SpaceId}/{JobId}";
-}
 [Flags] public enum WarpStage { None=0,Motion=1,Ctf=2,Enhance=4,Pick=8,Extract=16,All=31 }
 public enum WarpDisposition { Auto,Keep,Exclude }
 public sealed record WarpSettings

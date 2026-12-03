@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Text.Json;
 using Refund.Jobs.Fs.Warp;
+using Refund.Services.LiveSession;
 using Refund.Services.Warp;
 using Refund.Utils;
 using Serilog;
@@ -17,7 +18,7 @@ public sealed class WarpExportCompilerTests
     {
         string root = Path.Combine(Path.GetTempPath(), "warp session export " + Guid.NewGuid());
         Directory.CreateDirectory(root);
-        using var manager = new WarpSessionManager(Log.Logger);
+        using var manager = new LiveSessionManager<WarpSession, WarpSettings, WarpSessionSummary>(Log.Logger);
         var session = Session(manager, root, new() { InputPath = root, OutputPath = root, Pixel = 1, TargetPixelSize = 2, ParticleBounds = new(.5, 1, 0, 10) });
         string processing = Path.Combine(root, "unique_movie name.eer");
         var metadata = new Movie(processing, root, [])
@@ -116,7 +117,7 @@ public sealed class WarpExportCompilerTests
         string root = Path.Combine(Path.GetTempPath(), "warp-epu-export-" + Guid.NewGuid());
         string data = Path.Combine(root, "epu", "Images-Disc1", "GridSquare_1", "Data");
         Directory.CreateDirectory(data);
-        using var manager = new WarpSessionManager(Log.Logger);
+        using var manager = new LiveSessionManager<WarpSession, WarpSettings, WarpSessionSummary>(Log.Logger);
         var session = Session(manager, root, new() { InputPath = data, OutputPath = root, Pixel = 1, TargetPixelSize = 2 });
         // Two shots of one hole, one of another hole, and one movie whose EPU XML is missing.
         (double X, double Y)?[] shifts = [(0, 0), (.1, 0), (.02, 0), null];
@@ -162,7 +163,7 @@ public sealed class WarpExportCompilerTests
         string[] late = ["beamShift3", "beamShift1", "beamShift2", "beamShift1"];
         try
         {
-            using (var manager = new WarpSessionManager(Log.Logger))
+            using (var manager = new LiveSessionManager<WarpSession, WarpSettings, WarpSessionSummary>(Log.Logger))
             {
                 var session = Session(manager, root, new() { InputPath = data, OutputPath = root, Pixel = 1, TargetPixelSize = 2 });
                 var xmls = AddEpuMovies(session, root, data, shifts.Length);
@@ -177,9 +178,9 @@ public sealed class WarpExportCompilerTests
             }
             // Restored from its checkpoint, the session still knows which shifts were read late: taken in acquisition
             // order instead, the first movie would start the first group and renumber the others.
-            using (var manager = new WarpSessionManager(Log.Logger))
+            using (var manager = new LiveSessionManager<WarpSession, WarpSettings, WarpSessionSummary>(Log.Logger))
             {
-                var restored = manager.GetOrCreate(new WarpSessionIdentity(1, 1, 1, root, Path.Combine(root, "tasks")));
+                var restored = manager.GetOrCreate(new LiveSessionIdentity(1, 1, 1, root, Path.Combine(root, "tasks")));
                 Assert.Equal(late, GroupNames((await restored.ExportAsync(false, Path.Combine(root, "third"), root)).StarPath));
             }
         }
@@ -191,7 +192,7 @@ public sealed class WarpExportCompilerTests
     {
         string root = Path.Combine(Path.GetTempPath(), "warp-export-counts-" + Guid.NewGuid());
         Directory.CreateDirectory(root);
-        using var manager = new WarpSessionManager(Log.Logger);
+        using var manager = new LiveSessionManager<WarpSession, WarpSettings, WarpSessionSummary>(Log.Logger);
         var session = Session(manager, root);
         try
         {
@@ -215,7 +216,7 @@ public sealed class WarpExportCompilerTests
     {
         string root = Path.Combine(Path.GetTempPath(), "warp-export-unreadable-" + Guid.NewGuid());
         Directory.CreateDirectory(root);
-        using var manager = new WarpSessionManager(Log.Logger);
+        using var manager = new LiveSessionManager<WarpSession, WarpSettings, WarpSessionSummary>(Log.Logger);
         var session = Session(manager, root);
         try
         {
@@ -243,7 +244,7 @@ public sealed class WarpExportCompilerTests
     {
         string root = Path.Combine(Path.GetTempPath(), "warp-export-resolution-" + Guid.NewGuid());
         Directory.CreateDirectory(root);
-        using var manager = new WarpSessionManager(Log.Logger);
+        using var manager = new LiveSessionManager<WarpSession, WarpSettings, WarpSessionSummary>(Log.Logger);
         var session = Session(manager, root);
         try
         {
@@ -270,7 +271,7 @@ public sealed class WarpExportCompilerTests
     {
         string root = Path.Combine(Path.GetTempPath(), "warp-export-gone-" + Guid.NewGuid());
         Directory.CreateDirectory(root);
-        using var manager = new WarpSessionManager(Log.Logger);
+        using var manager = new LiveSessionManager<WarpSession, WarpSettings, WarpSessionSummary>(Log.Logger);
         var session = Session(manager, root);
         try
         {
@@ -297,7 +298,7 @@ public sealed class WarpExportCompilerTests
     {
         string root = Path.Combine(Path.GetTempPath(), "warp-export-rewritten-" + Guid.NewGuid());
         Directory.CreateDirectory(root);
-        using var manager = new WarpSessionManager(Log.Logger);
+        using var manager = new LiveSessionManager<WarpSession, WarpSettings, WarpSessionSummary>(Log.Logger);
         var session = Session(manager, root);
         try
         {
@@ -319,7 +320,7 @@ public sealed class WarpExportCompilerTests
     {
         string root = Path.Combine(Path.GetTempPath(), "warp-export-unreadable-many-" + Guid.NewGuid());
         Directory.CreateDirectory(root);
-        using var manager = new WarpSessionManager(Log.Logger);
+        using var manager = new LiveSessionManager<WarpSession, WarpSettings, WarpSessionSummary>(Log.Logger);
         var session = Session(manager, root);
         try
         {
@@ -344,7 +345,7 @@ public sealed class WarpExportCompilerTests
     {
         string root = Path.Combine(Path.GetTempPath(), "warp-export-gone-late-" + Guid.NewGuid());
         Directory.CreateDirectory(root);
-        using var manager = new WarpSessionManager(Log.Logger);
+        using var manager = new LiveSessionManager<WarpSession, WarpSettings, WarpSessionSummary>(Log.Logger);
         var session = Session(manager, root);
         try
         {
@@ -368,7 +369,7 @@ public sealed class WarpExportCompilerTests
     {
         string root = Path.Combine(Path.GetTempPath(), "warp-stage-metadata-" + Guid.NewGuid());
         Directory.CreateDirectory(root);
-        using var manager = new WarpSessionManager(Log.Logger);
+        using var manager = new LiveSessionManager<WarpSession, WarpSettings, WarpSessionSummary>(Log.Logger);
         var session = Session(manager, root);
         try
         {
@@ -439,9 +440,9 @@ public sealed class WarpExportCompilerTests
         finally { Directory.Delete(root, true); }
     }
 
-    private static WarpSession Session(WarpSessionManager manager, string root, WarpSettings? settings = null)
+    private static WarpSession Session(LiveSessionManager<WarpSession, WarpSettings, WarpSessionSummary> manager, string root, WarpSettings? settings = null)
     {
-        var session = manager.GetOrCreate(new WarpSessionIdentity(1, 1, 1, root, Path.Combine(root, "tasks")));
+        var session = manager.GetOrCreate(new LiveSessionIdentity(1, 1, 1, root, Path.Combine(root, "tasks")));
         session.Apply(settings ?? new() { InputPath = root, OutputPath = root, Pixel = 1, TargetPixelSize = 2 });
         return session;
     }

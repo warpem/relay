@@ -192,7 +192,7 @@ public partial class DataManager
                 foreach (var jobId in originalInst.SubJobIds)
                 {
                     var job = originalSpace.FindJob(jobId);
-                    if (job != null) EnsureCanModifyWarp(originalUser, job);
+                    if (job != null) EnsureCanModifyLiveSession(originalUser, job);
                     if (job != null && !job.CanTransitionState(JobStatus.Deleted))
                         throw new Exception(
                             $"Sub-job {job.QualifiedName} cannot be deleted (status: {job.Status}). " +
@@ -316,7 +316,7 @@ public partial class DataManager
     /// Queues all Building sub-jobs of a factory instance for execution.
     /// Each sub-job is assigned to a queue via queueAssignments (jobId -> queueId).
     /// Jobs assigned to queue -1 go to the local queue; others go to the matching cluster queue.
-    /// A Warp session starts as Start processing does, and only locally. Every sub-job is checked before any is queued,
+    /// A live session starts as Start processing does, and only locally. Every sub-job is checked before any is queued,
     /// so a refused session leaves the whole instance as it was.
     /// </summary>
     public async Task RunFactoryInstance(
@@ -325,7 +325,7 @@ public partial class DataManager
     {
         var queuedJobSnapshots = new List<ReadOnlyJob>();
         // Sessions whose settings were applied, saved once the lock is released.
-        var applied = new List<Refund.Services.Warp.WarpSessionLease>();
+        var applied = new List<Refund.Services.LiveSession.ILiveSessionLease<Refund.Services.LiveSession.ILiveSession>>();
 
         await ExecuteWithLock(async () =>
         {
@@ -350,18 +350,18 @@ public partial class DataManager
                         queueId = _queueRepository.LocalQueue.Id; // default to local
 
                     var queue = ResolveQueue(queueId);
-                    if (job is Refund.Jobs.Fs.Warp.WarpJob session)
+                    if (job is Refund.Jobs.LiveSession.LiveSessionJob session)
                     {
-                        EnsureWarpQueuedLocally(job.QualifiedName, queue.Id, queue.QualifiedName);
-                        applied.Add(AcceptWarpStart(originalUser, session, session.PoolQueueId, session.NGpus));
+                        EnsureLiveSessionQueuedLocally(job.QualifiedName, queue.Id, queue.QualifiedName);
+                        applied.Add(AcceptLiveSessionStart(originalUser, session, session.PoolQueueId, session.NGpus));
                     }
                     toQueue.Add((job, queue));
                 }
 
                 foreach (var (job, queue) in toQueue)
                 {
-                    if (job is Refund.Jobs.Fs.Warp.WarpJob warpJob)
-                        await QueueAcceptedWarpStart(originalUser, warpJob);
+                    if (job is Refund.Jobs.LiveSession.LiveSessionJob sessionJob)
+                        await QueueAcceptedLiveSessionStart(originalUser, sessionJob);
                     else
                     {
                         _dataRepository.UpdateJob(originalUser, job, j =>
@@ -389,7 +389,7 @@ public partial class DataManager
                 throw;
             }
         });
-        try { foreach (var lease in applied) await FlushWarpSession(lease); }
+        try { foreach (var lease in applied) await FlushLiveSession(lease); }
         finally { foreach (var lease in applied) lease.Dispose(); }
 
         foreach (var job in queuedJobSnapshots)

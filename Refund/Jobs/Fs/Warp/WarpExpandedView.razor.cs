@@ -4,6 +4,7 @@ using Microsoft.FluentUI.AspNetCore.Components;
 using Refund.DataModel.ReadOnly;
 using Refund.DataModel;
 using Refund.Components;
+using Refund.Services.LiveSession;
 using Refund.Services.Warp;
 using Refund.Services.Core.DataManager;
 
@@ -22,8 +23,8 @@ public partial class WarpExpandedView
     private DotNetObjectReference<WarpExpandedView> _layoutSelf;
     private bool _wideScreen, _follow = true, _disposed, _clientReady, _busy;
     private readonly List<GroupEventSubscription> _exportSubscriptions = [];
-    // Keeps the session loaded while this view is open; idle sessions are unloaded (WarpSessionManager).
-    private WarpSessionLease _lease;
+    // Keeps the session loaded while this view is open; idle sessions are unloaded (LiveSessionManager).
+    private ILiveSessionLease<WarpSession> _lease;
     // Why the session could not be leased (being removed, its folder open as another job's, or an unreadable checkpoint);
     // the next job update tries again.
     private string _leaseError;
@@ -51,7 +52,7 @@ public partial class WarpExpandedView
     private string ViewStorageKey => $"relay.warp.{_job.Identity.Key}.view";
     private bool ExecutionActive => Session?.Running == true || _job.Status == JobStatus.Waiting || _job.Status.IsUnsettled();
     private bool Stopping => _job.Status is JobStatus.Aborting or JobStatus.Finalizing;
-    // Worded like the job's status everywhere else (WarpJob.StatusLabel): pausing and paused, or stopped by an error.
+    // Worded like the job's status everywhere else (LiveSessionJob.StatusLabel): pausing and paused, or stopped by an error.
     private string ExecutionLabel => Stopping ? _job.StatusLabel(_job.Status) : Session.Running ? "Processing" : ExecutionActive ? "Starting"
         : _job.IsPaused(_job.Status) || _job.Status == JobStatus.Failed ? _job.StatusLabel(_job.Status) : "Not started";
     // Why an error stopped processing when the session has no problem to show (an error before processing started, or
@@ -208,19 +209,19 @@ public partial class WarpExpandedView
     }
     private async Task Action(Func<Task> action) { _actionError = null; try { await action(); } catch (Exception ex) { _actionError = ex.Message; } }
     // Every shared mutation passes Relay's authenticated job authorization boundary.
-    private Task UpdateSetupSession(Action<WarpSession> update) => DataManager.UpdateWarpSession(RelaySession.User, _job, update);
-    private Task UpdateSession(Action<WarpSession> update) => Action(() => DataManager.UpdateWarpSession(RelaySession.User, _job, update));
+    private Task UpdateSetupSession(Action<WarpSession> update) => DataManager.UpdateLiveSession(RelaySession.User, _job, update);
+    private Task UpdateSession(Action<WarpSession> update) => Action(() => DataManager.UpdateLiveSession(RelaySession.User, _job, update));
     private void OpenResources() { _perDevice = _job.PerDevice; _memoryPerWorker = _job.MemoryPerWorker; _resourceError = null; _resourcesOpen = !_resourcesOpen; }
     private void RevertResources() { _perDevice = _job.PerDevice; _memoryPerWorker = _job.MemoryPerWorker; _resourceError = null; }
     private async Task SaveResources() {
         if (ExecutionActive || _busy) return;
         _busy = true; _resourceError = null;
-        try { await DataManager.ConfigureWarpWorkers(RelaySession.User, _job, _queueId, _poolSize, _perDevice, _memoryPerWorker); _resourcesOpen = false; }
+        try { await DataManager.ConfigureLiveSessionWorkers(RelaySession.User, _job, _queueId, _poolSize, _perDevice, _memoryPerWorker); _resourcesOpen = false; }
         catch (Exception ex) { _resourceError = ex.Message; }
         finally { _busy = false; }
     }
-    private async Task ToggleProcessing() { if (_busy) return; _busy = true; try { await Action(() => ExecutionActive ? DataManager.StopWarpJob(RelaySession.User, _job) : DataManager.StartWarpJob(RelaySession.User, _job, _queueId, _poolSize)); } finally { _busy = false; } }
-    private async Task Resize(int size) { if (size < 1 || _busy) return; _busy = true; try { await Action(async () => { await DataManager.ResizeWarpJob(RelaySession.User, _job, size); _poolSize = size; }); } finally { _busy = false; } }
+    private async Task ToggleProcessing() { if (_busy) return; _busy = true; try { await Action(() => ExecutionActive ? DataManager.StopLiveSession(RelaySession.User, _job) : DataManager.StartLiveSession(RelaySession.User, _job, _queueId, _poolSize)); } finally { _busy = false; } }
+    private async Task Resize(int size) { if (size < 1 || _busy) return; _busy = true; try { await Action(async () => { await DataManager.ResizeLiveSession(RelaySession.User, _job, size); _poolSize = size; }); } finally { _busy = false; } }
     // Each export is its own Relay job; the session's record finds it by the captured STAR it was made from.
     /// <summary>This session's export jobs, newest first.</summary>
     private List<ReadOnlyWarpExportJob> ExportJobs() =>

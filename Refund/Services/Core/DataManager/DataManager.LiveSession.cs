@@ -1,0 +1,233 @@
+using Refund.DataModel;
+using Refund.DataModel.ReadOnly;
+using Refund.Jobs.Fs.Warp;
+using Refund.Jobs.LiveSession;
+using Refund.Services.LiveSession;
+using Serilog;
+
+namespace Refund.Services.Core.DataManager;
+
+public partial class DataManager
+{
+    private Task RunLocalJobAsync(Job job, CancellationToken token)
+    {
+        if (job is LiveSessionJob sessionJob)
+            return RunLiveSessionAsync(sessionJob, token);
+        if (job is WarpExportJob export)
+            return RunWarpExportAsync(export, token);
+        ((ILocalJob)job).RunLocal(token);
+        return Task.CompletedTask;
+    }
+
+    private async Task RunLiveSessionAsync(LiveSessionJob job, CancellationToken token)
+    {
+        // The lease keeps the session loaded for the whole run.
+        using var lease = job.AcquireSession(this);
+        var session = lease.Session;
+        using var progressCancellation = new CancellationTokenSource();
+        var progress = ProjectLiveSessionProgressAsync(job, session, progressCancellation.Token);
+        // The task window follows the pool's live size: a resize changes the target, not NGpus.
+        session.WorkerProcesses = () => Math.Max(1, job.PoolDesiredSize ?? job.NGpus) * Math.Max(1, job.PerDevice);
+        try { await job.RunSessionAsync(session, token); }
+        finally
+        {
+            progressCancellation.Cancel();
+            try { await progress; } catch (OperationCanceledException) { }
+            await PublishLiveSessionProgressAsync(job, session);
+        }
+    }
+
+    private async Task ProjectLiveSessionProgressAsync(LiveSessionJob job, ILiveSession session, CancellationToken token)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(2));
+        while (await timer.WaitForNextTickAsync(token))
+            await PublishLiveSessionProgressAsync(job, session);
+    }
+
+    private async Task PublishLiveSessionProgressAsync(LiveSessionJob job, ILiveSession session)
+    {
+        var (total, failed, processed) = session.Progress;
+        if (job.NItemsTotal == total && job.NItemsFailed == failed && job.NItemsProcessed == processed) return;
+        _dataRepository.UpdateJob(job.UpdatedBy, job, _ =>
+        {
+            job.NItemsTotal = total; job.NItemsFailed = failed; job.NItemsProcessed = processed;
+        });
+        await JobUpdated.InvokeHierarchy(job.AsReadOnly(), GroupName.JobHierarchy(job.Space.Project.Id, job.Space.Id, job.Id));
+    }
+
+    private (User User, LiveSessionJob Job) ResolveWritableLiveSession(ReadOnlyUser user, ReadOnlyLiveSessionJob job)
+    {
+        ArgumentNullException.ThrowIfNull(user);
+        ArgumentNullException.ThrowIfNull(job);
+        var actor = ResolveUser(user.Id);
+        var sessionJob = ResolveJob(job.Space.Project.Id, job.Space.Id, job.Id) as LiveSessionJob
+            ?? throw new InvalidOperationException("This job is not a Warp session.");
+        EnsureCanModifyLiveSession(actor, sessionJob);
+        if (sessionJob.Status is JobStatus.Deleted or JobStatus.Clearing)
+            throw new InvalidOperationException("The session is being removed.");
+        return (actor, sessionJob);
+    }
+
+    /// <summary>
+    /// Viewers and non-members may look at a session but not change it; the generic job commands and factory runs and
+    /// deletions check this too.
+    /// </summary>
+    private static void EnsureCanModifyLiveSession(User actor, Job job)
+    {
+        if (job is not LiveSessionJob) return;
+        var project = job.Space.Project;
+        if (actor == null || actor.Role == UserRole.Viewer || (actor.Role != UserRole.Admin &&
+            project.Owner?.Id != actor.Id && !project.Members.Any(member => member.Id == actor.Id)))
+            throw new UnauthorizedAccessException("You do not have permission to modify this preprocessing session.");
+    }
+
+    private void EnsureLiveSessionStopped(LiveSessionJob sessionJob)
+    {
+        if (_queueRepository.HasExecutionAttempt(sessionJob) || sessionJob.Status is
+            JobStatus.Waiting or JobStatus.Staging or JobStatus.Running or JobStatus.Aborting or JobStatus.Finalizing)
+            throw new InvalidOperationException("Stop processing and wait for its workers to finish before changing setup.");
+    }
+
+    /// <summary>
+    /// Starts processing on the given worker queue and pool size; without them, on those the session is configured for,
+    /// read under the lock so a worker change that commits first is used rather than overwritten.
+    /// </summary>
+    public async Task StartLiveSession(ReadOnlyUser user, ReadOnlyLiveSessionJob job, int? poolQueueId = null, int? poolSize = null)
+    {
+        ILiveSessionLease<ILiveSession> applied = null;
+        try
+        {
+            await ExecuteWithLock(async () =>
+            {
+                var (actor, sessionJob) = ResolveWritableLiveSession(user, job);
+                applied = AcceptLiveSessionStart(actor, sessionJob, poolQueueId ?? sessionJob.PoolQueueId, poolSize ?? sessionJob.NGpus);
+                await QueueAcceptedLiveSessionStart(actor, sessionJob);
+            });
+            await FlushLiveSession(applied);
+        }
+        finally { applied?.Dispose(); }
+        await JobQueued.InvokeHierarchy(job, GroupName.JobHierarchy(job.Space.Project.Id, job.Space.Id, job.Id));
+    }
+
+    /// <summary>
+    /// First half of a start, under the lock: checks everything that can refuse it (leaving a paused session paused) and
+    /// records the worker setup; factory runs accept every session sub-job before they queue any. The caller saves the
+    /// session with <see cref="FlushLiveSession"/> once it has left the lock, then disposes the returned lease.
+    /// </summary>
+    private ILiveSessionLease<ILiveSession> AcceptLiveSessionStart(User actor, LiveSessionJob sessionJob, int poolQueueId, int poolSize)
+    {
+        EnsureCanModifyLiveSession(actor, sessionJob); // factory runs come here without ResolveWritableLiveSession
+        EnsureLiveSessionStopped(sessionJob);
+        if (poolSize < 1) throw new InvalidOperationException("At least one GPU worker is required.");
+        if (ResolveQueue(poolQueueId) is not Refund.JobQueues.ClusterQueue cluster || cluster.IsManaged || !cluster.QueueType.HasFlag(JobQueueType.GPU))
+            throw new InvalidOperationException($"{sessionJob.TypeName} requires an external scheduler queue for its GPU workers.");
+        cluster.ValidateSubmissionConfiguration();
+        var lease = sessionJob.AcquireSession(this);
+        try
+        {
+            var session = lease.Session;
+            sessionJob.ApplySettings(session);
+            _dataRepository.UpdateJob(actor, sessionJob, _ =>
+            {
+                sessionJob.KeepSettings(session);
+                sessionJob.UseWorkerPool = true;
+                sessionJob.PoolQueueId = poolQueueId;
+                sessionJob.NGpus = poolSize;
+            });
+            EnsureJobInputsValid(sessionJob);
+            return lease;
+        }
+        catch { lease.Dispose(); throw; }
+    }
+
+    /// <summary>
+    /// Saves what a command changed in the session under the lock, outside it: writing a large catalog takes a while. The
+    /// command has taken effect by then, so a failure is logged, not reported; the session's save loop saves again.
+    /// </summary>
+    private static async Task FlushLiveSession(ILiveSessionLease<ILiveSession> lease)
+    {
+        if (lease == null) return;
+        try { await lease.Session.FlushAsync(); }
+        catch (Exception ex) { Log.ForContext<DataManager>().Error(ex, "Saving the Warp session of job {JobId} failed", lease.Session.Identity.JobId); }
+    }
+
+    /// <summary>Second half of a start, under the same lock as <see cref="AcceptLiveSessionStart"/>.</summary>
+    private async Task QueueAcceptedLiveSessionStart(User actor, LiveSessionJob sessionJob)
+    {
+        _dataRepository.UpdateJob(actor, sessionJob, _ =>
+        {
+            // Reset execution status, never the durable session directory.
+            sessionJob.Status = JobStatus.Building;
+            sessionJob.QueueId = _queueRepository.LocalQueue.Id;
+            sessionJob.SubmittedByUsername = actor.Username;
+        });
+        await _queueRepository.QueueJobAsync(sessionJob, _queueRepository.LocalQueue);
+    }
+
+    public async Task StopLiveSession(ReadOnlyUser user, ReadOnlyLiveSessionJob job)
+    {
+        await ExecuteWithLock(async () =>
+        {
+            var (_, sessionJob) = ResolveWritableLiveSession(user, job);
+            if (!_queueRepository.HasExecutionAttempt(sessionJob)) return;
+            await _queueRepository.CancelJobAsync(sessionJob);
+        });
+    }
+
+    public async Task ResizeLiveSession(ReadOnlyUser user, ReadOnlyLiveSessionJob job, int size)
+    {
+        await ExecuteWithLock(async () =>
+        {
+            var (actor, sessionJob) = ResolveWritableLiveSession(user, job);
+            if (size < 1) throw new ArgumentOutOfRangeException(nameof(size));
+            if (_queueRepository.HasExecutionAttempt(sessionJob))
+                await _queueRepository.ResizeWorkerGroupAsync(sessionJob, size);
+            else
+            {
+                EnsureLiveSessionStopped(sessionJob);
+                _dataRepository.UpdateJob(actor, sessionJob, _ => sessionJob.NGpus = size);
+            }
+        });
+        await JobUpdated.InvokeHierarchy(job, GroupName.JobHierarchy(job.Space.Project.Id, job.Space.Id, job.Id));
+    }
+
+    public async Task ConfigureLiveSessionWorkers(ReadOnlyUser user, ReadOnlyLiveSessionJob job,
+        int poolQueueId, int poolSize, int perDevice, int memoryPerWorker)
+    {
+        await ExecuteWithLock(() =>
+        {
+            var (actor, sessionJob) = ResolveWritableLiveSession(user, job);
+            EnsureLiveSessionStopped(sessionJob);
+            if (poolSize < 1 || perDevice < 1 || memoryPerWorker < 1)
+                throw new ArgumentOutOfRangeException(nameof(poolSize), "Worker resources must be positive.");
+            if (ResolveQueue(poolQueueId) is not Refund.JobQueues.ClusterQueue queue || queue.IsManaged || !queue.QueueType.HasFlag(JobQueueType.GPU))
+                throw new InvalidOperationException("Select an external scheduler queue.");
+            _dataRepository.UpdateJob(actor, sessionJob, _ =>
+            {
+                sessionJob.PoolQueueId = poolQueueId; sessionJob.NGpus = poolSize;
+                sessionJob.PerDevice = perDevice; sessionJob.MemoryPerWorker = memoryPerWorker;
+            });
+            return Task.CompletedTask;
+        });
+        await JobUpdated.InvokeHierarchy(job, GroupName.JobHierarchy(job.Space.Project.Id, job.Space.Id, job.Id));
+    }
+
+    public Task UpdateLiveSession<TSession>(ReadOnlyUser user, ReadOnlyLiveSessionJob job, Action<TSession> update) where TSession : ILiveSession =>
+        UpdateLiveSession<TSession, bool>(user, job, session => { update(session); return true; });
+
+    /// <summary>
+    /// Checks the user and takes the lease under the lock, so a session being removed is not loaded again; the update runs
+    /// after it, as it waits for the session's own lock, which processing can hold for a while.
+    /// </summary>
+    public async Task<T> UpdateLiveSession<TSession, T>(ReadOnlyUser user, ReadOnlyLiveSessionJob job, Func<TSession, T> update) where TSession : ILiveSession
+    {
+        using var lease = await LeaseWritableLiveSession(user, job);
+        return await Task.Run(() => update((TSession)lease.Session)).ConfigureAwait(false);
+    }
+
+    private Task<ILiveSessionLease<ILiveSession>> LeaseWritableLiveSession(ReadOnlyUser user, ReadOnlyLiveSessionJob job) => ExecuteWithLock(() =>
+    {
+        var (_, sessionJob) = ResolveWritableLiveSession(user, job);
+        return Task.FromResult(sessionJob.AcquireSession(this));
+    });
+}

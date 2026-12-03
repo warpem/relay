@@ -1,3 +1,4 @@
+using Refund.Services.LiveSession;
 using Refund.Services.Warp;
 using static Refund.Tests.Warp.WarpReflection;
 
@@ -9,8 +10,8 @@ internal sealed class WarpSessionFixture:IDisposable
     public const string Header="data_particles\n\nloop_\n_rlnCoordinateX #1\n_rlnCoordinateY #2\n_rlnAutopickFigureOfMerit #3\n_wrpAutopickPower #4\n";
     public const string TwoPicks=Header+"10 20 0.5 1\n30 40 0.9 0.5\n";
     public string Root{get;}=Path.Combine(Path.GetTempPath(),"warp-session-"+Guid.NewGuid().ToString("N"));
-    public WarpSessionManager Manager{get;}=new();
-    public WarpSessionIdentity Identity{get;}
+    public LiveSessionManager<WarpSession, WarpSettings, WarpSessionSummary> Manager{get;}=new();
+    public LiveSessionIdentity Identity{get;}
     public WarpSession Session{get;}
     public WarpSessionFixture(){Directory.CreateDirectory(Root);Identity=new(1,2,3,Root,Path.Combine(Root,"tasks"));Session=Manager.GetOrCreate(Identity);Session.Apply(new(){InputPath=Root});}
     /// <summary>A movie with every stage current and <paramref name="picks"/>; given <paramref name="extracted"/>, its extraction kept one particle.</summary>

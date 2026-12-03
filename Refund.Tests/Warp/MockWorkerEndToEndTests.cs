@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Reflection;
 using System.Text.Json;
+using Refund.Services.LiveSession;
 using Refund.Services.Warp;
 using Warp;
 using Warp.Tools;
@@ -156,8 +157,8 @@ public sealed class MockWorkerEndToEndTests
     sealed class Fixture:IAsyncDisposable
     {
         public string Root{get;}=Path.Combine(Path.GetTempPath(),"Warp session mock's "+Guid.NewGuid().ToString("N"));
-        public WarpSessionManager Manager{get;}=new();
-        public WarpSessionIdentity Identity{get;}
+        public LiveSessionManager<WarpSession, WarpSettings, WarpSessionSummary> Manager{get;}=new();
+        public LiveSessionIdentity Identity{get;}
         public WarpSession Session{get;private set;}
         /// <summary>Where an export job named <paramref name="name"/> would write.</summary>
         public string ExportDirectory(string name)=>Path.Combine(Root,"exports",name);

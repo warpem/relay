@@ -2,6 +2,7 @@ using System.Reflection;
 using Microsoft.JSInterop;
 using Refund.Components.SingleAxisScatter;
 using Refund.Jobs.Fs.Warp;
+using Refund.Services.LiveSession;
 using Refund.Services.Warp;
 using static Refund.Tests.JobExecution.WarpFacade;
 
@@ -192,7 +193,7 @@ public sealed class WarpRefreshTests
     private sealed class Fixture : IDisposable
     {
         private readonly string _root = Path.Combine(Path.GetTempPath(), "warp-plots-" + Guid.NewGuid().ToString("N"));
-        private readonly WarpSessionManager _manager = new();
+        private readonly LiveSessionManager<WarpSession, WarpSettings, WarpSessionSummary> _manager = new();
         public WarpSession Session { get; }
         public List<WarpMovie> Movies { get; }
 
@@ -200,7 +201,7 @@ public sealed class WarpRefreshTests
         public Fixture(int count)
         {
             Directory.CreateDirectory(_root);
-            Session = _manager.GetOrCreate(new WarpSessionIdentity(1, 2, 3, _root, Path.Combine(_root, "tasks")));
+            Session = _manager.GetOrCreate(new LiveSessionIdentity(1, 2, 3, _root, Path.Combine(_root, "tasks")));
             Session.Apply(new WarpSettings { InputPath = _root });
             var movies = Movies = Field<List<WarpMovie>>(Session, "_movies");
             var keys = Field<Dictionary<string, ulong>>(Session, "_stageKeys");

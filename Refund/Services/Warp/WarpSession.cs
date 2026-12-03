@@ -30,11 +30,11 @@ public sealed record WarpCounts(int Accepted,int Complete,int Pending,int Failed
     public static readonly WarpCounts Empty=new(0,0,0,0,0,0,ImmutableArray.Create(new int[5]),ImmutableArray.Create(new int[WarpSession.StatusNames.Length]),0,0,0);
 }
 
-public sealed partial class WarpSession : IDisposable
+public sealed partial class WarpSession : ILiveSession<WarpSession,WarpSettings,WarpSessionSummary>
 {
     private readonly object _sync=new();
     private readonly Serilog.ILogger _logger;
-    public WarpSessionIdentity Identity {get;}
+    public LiveSessionIdentity Identity {get;}
     private readonly List<WarpMovie> _movies=[];
     private ImmutableList<WarpMovie> _view=ImmutableList<WarpMovie>.Empty;
     private readonly HashSet<int> _changedRows=[];
@@ -55,6 +55,7 @@ public sealed partial class WarpSession : IDisposable
     /// <summary>The settings processing runs with. Discovery looks where they say: any new settings count as a new folder (see <see cref="FileListing{TRow}.FolderChanged"/>).</summary>
     public WarpSettings Settings {get;private set{field=value;_listing.Folder=DiscoveryFolder(value);}}=new();
     public IReadOnlyList<WarpMovie> Movies=>_view;
+    public int ItemCount=>_view.Count;
     /// <summary>
     /// One past the last movie with any result, partial or outdated; 0 before the first. Movies discovered after it
     /// have nothing to show yet.
@@ -76,7 +77,7 @@ public sealed partial class WarpSession : IDisposable
     public string Problem=>_stateFile.Failure is {} failure?"Checkpoint could not be saved: "+failure:_runProblem.Length>0?_runProblem:_trainingProblem.Length>0?_trainingProblem:_discoveryProblem.Length>0?_discoveryProblem:_halvesProblem;
     private string _runProblem="",_discoveryProblem="";
     /// <summary>The last checkpoint save failed; what changed since <see cref="SavedAt"/> exists only in memory.</summary>
-    internal bool CheckpointFailing=>_stateFile.Failure!=null;
+    public bool SavesFailing=>_stateFile.Failure!=null;
     public DateTime? StartedAt {get;private set;}
     public DateTime? LastInputAt {get;private set;}
     public DateTime? LastResultAt {get;private set;}
@@ -86,6 +87,8 @@ public sealed partial class WarpSession : IDisposable
     private volatile WarpCounts _counts=WarpCounts.Empty;
     /// <summary>The counts of the latest refresh, all from the same one.</summary>
     public WarpCounts Counts=>_counts;
+    /// <summary>Movies, failed ones, and processed ones (complete or failed), the last two from one refresh.</summary>
+    public (int Total,int Failed,int Processed) Progress{get{var counts=_counts;return (_view.Count,counts.Failed,counts.Complete+counts.Failed);}}
     public int Accepted=>_counts.Accepted;
     /// <summary>Movies with current results from every stage the settings require; accepted movies are a subset.</summary>
     public int Complete=>_counts.Complete;
@@ -119,7 +122,13 @@ public sealed partial class WarpSession : IDisposable
     public string DenoiserStatus=>!Settings.Denoise?"Off":Training?"Training denoiser":HasModel?$"Model v{Model}":$"Collecting movies to train the denoiser: {Math.Min(TrainingMoviesReady,Settings.TrainAfter):N0} of {Settings.TrainAfter:N0}";
     public static readonly string[] StatusNames=["Unprocessed","Partial","Ready","Outdated","Filtered","Kept","Excluded","Failed"];
     /// <summary>The session's <see cref="WarpSessionSummary"/>, saved beside its checkpoint for cards of unloaded sessions.</summary>
-    public const string SummaryFile="warp-summary.json";
+    public static string SummaryFile=>"warp-summary.json";
+    public static string Name=>"Warp session";
+    public static string ItemsName=>"movies";
+    public static WarpSession Create(LiveSessionIdentity identity,Serilog.ILogger logger,WarpSettings initialSettings)=>new(identity,logger,initialSettings);
+    /// <summary>Only a loaded session processes; a saved one that says otherwise is from a run that ended without its last
+    /// save (Relay was killed), so it reads as stopped.</summary>
+    public static WarpSessionSummary Stopped(WarpSessionSummary saved)=>saved with{Running=false,Training=false,TrainingPercent=0,ProcessingRate=null};
     /// <summary>What the card and header show, as of now.</summary>
     public WarpSessionSummary Summary
     {
@@ -144,7 +153,7 @@ public sealed partial class WarpSession : IDisposable
     }
     private WarpStage RequiredStages=>Settings.PickingEnabled?WarpStage.All:WarpStage.Motion|WarpStage.Ctf|WarpStage.Enhance;
 
-    internal WarpSession(WarpSessionIdentity identity,Serilog.ILogger logger,WarpSettings initialSettings=null)
+    internal WarpSession(LiveSessionIdentity identity,Serilog.ILogger logger,WarpSettings initialSettings=null)
     {
         Identity=identity;_logger=logger;
         Directory.CreateDirectory(identity.SessionDirectory);
@@ -240,7 +249,7 @@ public sealed partial class WarpSession : IDisposable
         Publish();
     }
     /// <summary>Writes the checkpoint now if anything is unsaved.</summary>
-    internal Task FlushAsync()=>SaveAsync();
+    public Task FlushAsync()=>SaveAsync();
     public string GetSettingsImpact(WarpSettings next)
     {
         if(next==Settings)return "";

@@ -10,8 +10,8 @@ namespace Refund.Tests.Warp;
 public sealed class SessionResidencyTests : IDisposable
 {
     private readonly string _root = Path.Combine(Path.GetTempPath(), "warp-residency-" + Guid.NewGuid().ToString("N"));
-    private readonly WarpSessionManager _manager = new(idleUnload: TimeSpan.FromMinutes(10));
-    private WarpSessionIdentity Identity(int job = 1) => new(1, 1, job, Path.Combine(_root, job.ToString()), Path.Combine(_root, job.ToString(), "tasks"));
+    private readonly LiveSessionManager<WarpSession, WarpSettings, WarpSessionSummary> _manager = new(idleUnload: TimeSpan.FromMinutes(10));
+    private LiveSessionIdentity Identity(int job = 1) => new(1, 1, job, Path.Combine(_root, job.ToString()), Path.Combine(_root, job.ToString(), "tasks"));
 
     private WarpSession Populate(WarpSession session, int movies)
     {
@@ -106,7 +106,7 @@ public sealed class SessionResidencyTests : IDisposable
     [Fact]
     public void WithoutATimeoutNothingUnloads()
     {
-        using var manager = new WarpSessionManager();
+        using var manager = new LiveSessionManager<WarpSession, WarpSettings, WarpSessionSummary>();
         manager.GetOrCreate(Identity());
         Assert.Equal(0, manager.UnloadIdle(DateTime.UtcNow + TimeSpan.FromDays(1)));
         Assert.Single(manager.LoadedSessions);
@@ -131,24 +131,24 @@ public sealed class SessionResidencyTests : IDisposable
     }
 
     private static SemaphoreSlim SaveGate(WarpSession session) => Field<SemaphoreSlim>(Field<SessionStateFile>(session, "_stateFile"), "_gate");
-    private static string Checkpoint(WarpSessionIdentity identity) => Path.Combine(identity.SessionDirectory, "warp-mini.json");
+    private static string Checkpoint(LiveSessionIdentity identity) => Path.Combine(identity.SessionDirectory, "warp-mini.json");
     // What clearing does to the folder once the session is gone (WarpJob.Clear).
-    private static void ClearFolder(WarpSessionIdentity identity)
+    private static void ClearFolder(LiveSessionIdentity identity)
     {
         Directory.Delete(identity.SessionDirectory, true); Directory.CreateDirectory(identity.SessionDirectory);
         WarpSession.KeepFilters(identity.SessionDirectory, new());
     }
-    private static void UntilQuiet(WarpSessionManager manager) =>
+    private static void UntilQuiet(LiveSessionManager<WarpSession, WarpSettings, WarpSessionSummary> manager) =>
         WaitUntil(() => Field<System.Collections.ICollection>(manager, "_unloading").Count == 0, "the unload finished");
     // A session saved by an earlier run of Relay (another manager).
-    private WarpSessionIdentity Saved(int movies)
+    private LiveSessionIdentity Saved(int movies)
     {
         var identity = Identity();
-        using (var earlier = new WarpSessionManager()) Populate(earlier.GetOrCreate(identity), movies);
+        using (var earlier = new LiveSessionManager<WarpSession, WarpSettings, WarpSessionSummary>()) Populate(earlier.GetOrCreate(identity), movies);
         return identity;
     }
     // The checkpoint becomes a pipe: a load blocks reading it until release is set, then reads what was saved.
-    private static Task BlockLoad(WarpSessionIdentity identity, ManualResetEventSlim opened, ManualResetEventSlim release)
+    private static Task BlockLoad(LiveSessionIdentity identity, ManualResetEventSlim opened, ManualResetEventSlim release)
     {
         byte[] saved = File.ReadAllBytes(Checkpoint(identity));
         File.Delete(Checkpoint(identity));
@@ -275,7 +275,7 @@ public sealed class SessionResidencyTests : IDisposable
         Assert.StartsWith("Checkpoint could not be saved", session.Problem);
         lease.Dispose();
         Assert.Equal(0, _manager.UnloadIdle(DateTime.UtcNow + TimeSpan.FromHours(1)));
-        Assert.True(Assert.Single(_manager.LoadedSessions).CheckpointFailing);
+        Assert.True(Assert.Single(_manager.LoadedSessions).SavesFailing);
         Assert.True(_manager.IsCurrent(session));
         Assert.Equal(3.5, _manager.GetOrCreate(identity).MaxCtf);
         // Once saving works again it unloads, and nothing is lost.
@@ -297,15 +297,15 @@ public sealed class SessionResidencyTests : IDisposable
     {
         // A folder gone for good (deleted outside Relay, a read-only remount) kept the session, and its retries, forever.
         var errors = new Errors();
-        using var manager = new WarpSessionManager(new Serilog.LoggerConfiguration().WriteTo.Sink(errors).CreateLogger(), TimeSpan.FromMinutes(10));
+        using var manager = new LiveSessionManager<WarpSession, WarpSettings, WarpSessionSummary>(new Serilog.LoggerConfiguration().WriteTo.Sink(errors).CreateLogger(), TimeSpan.FromMinutes(10));
         var identity = Identity();
         var session = Populate(manager.GetOrCreate(identity), 3);
         session.Apply(session.Settings);
         Directory.CreateDirectory(Checkpoint(identity) + ".writing");
         session.FilterMetric("ctf-max", 3.5);
         session.Apply(session.Settings);
-        Assert.Equal(0, manager.UnloadIdle(DateTime.UtcNow + TimeSpan.FromMinutes(10) + WarpSessionManager.KeepUnsaved - TimeSpan.FromMinutes(1)));
-        Assert.Equal(1, manager.UnloadIdle(DateTime.UtcNow + TimeSpan.FromMinutes(10) + WarpSessionManager.KeepUnsaved + TimeSpan.FromMinutes(1)));
+        Assert.Equal(0, manager.UnloadIdle(DateTime.UtcNow + TimeSpan.FromMinutes(10) + LiveSessionManager.KeepUnsaved - TimeSpan.FromMinutes(1)));
+        Assert.Equal(1, manager.UnloadIdle(DateTime.UtcNow + TimeSpan.FromMinutes(10) + LiveSessionManager.KeepUnsaved + TimeSpan.FromMinutes(1)));
         UntilQuiet(manager);
         Assert.Empty(manager.LoadedSessions);
         lock (errors.Messages) Assert.Contains(errors.Messages, m => m.Contains("are lost"));
@@ -346,7 +346,7 @@ public sealed class SessionResidencyTests : IDisposable
         Directory.CreateSymbolicLink(alias, _root);
         try
         {
-            var twin = new WarpSessionIdentity(1, 2, 1, Path.Combine(alias, "1"), Path.Combine(alias, "1", "tasks"));
+            var twin = new LiveSessionIdentity(1, 2, 1, Path.Combine(alias, "1"), Path.Combine(alias, "1", "tasks"));
             var lease = _manager.Acquire(identity);
             Populate(lease.Session, 2);
             Assert.Throws<InvalidOperationException>(() => _manager.Acquire(twin));

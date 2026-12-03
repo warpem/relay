@@ -31,16 +31,16 @@ public sealed partial class SessionServiceTests
         var levels=new Levels();string root=Path.Combine(Path.GetTempPath(),"warp-save-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(root);
         try
         {
-            using var manager=new WarpSessionManager(new Serilog.LoggerConfiguration().MinimumLevel.Debug().WriteTo.Sink(levels).CreateLogger(),TimeSpan.FromMinutes(10));
-            var identity=new WarpSessionIdentity(1,2,3,root,Path.Combine(root,"tasks"));var session=manager.GetOrCreate(identity);session.Apply(new(){InputPath=root});
+            using var manager=new LiveSessionManager<WarpSession, WarpSettings, WarpSessionSummary>(new Serilog.LoggerConfiguration().MinimumLevel.Debug().WriteTo.Sink(levels).CreateLogger(),TimeSpan.FromMinutes(10));
+            var identity=new LiveSessionIdentity(1,2,3,root,Path.Combine(root,"tasks"));var session=manager.GetOrCreate(identity);session.Apply(new(){InputPath=root});
             // The checkpoint's temporary file is a folder: every save fails, as on a read-only remount.
             string blocker=Path.Combine(root,"warp-mini.json.writing");Directory.CreateDirectory(blocker);
             for(int i=0;i<3;i++)session.Apply(session.Settings with{CtfMax=session.Settings.CtfMax+1});
-            Assert.True(session.CheckpointFailing);
+            Assert.True(session.SavesFailing);
             Assert.Equal(1,levels.Count(Serilog.Events.LogEventLevel.Error,"Warp session {Session} checkpoint failed"));
             Assert.True(levels.Count(Serilog.Events.LogEventLevel.Debug,"Warp session {Session} checkpoint still failing")>=2);
             Directory.Delete(blocker);session.Apply(session.Settings with{CtfMax=session.Settings.CtfMax+1});session.Apply(session.Settings with{CtfMax=session.Settings.CtfMax+1});
-            Assert.False(session.CheckpointFailing);
+            Assert.False(session.SavesFailing);
             Assert.Equal(1,levels.Count(Serilog.Events.LogEventLevel.Information,"Warp session {Session} checkpoint saved again"));
             // A new run of failures is an error again.
             Directory.CreateDirectory(blocker);session.Apply(session.Settings with{CtfMax=session.Settings.CtfMax+1});
@@ -63,7 +63,7 @@ public sealed partial class SessionServiceTests
             // Unlinking a file from a folder that is not writable is refused (UnauthorizedAccessException), not an I/O error.
             f.Session.Apply(f.Session.Settings with{CtfMax=f.Session.Settings.CtfMax+1});
             if(!File.Exists(result))return; // permissions are not enforced (running as root)
-            Assert.False(f.Session.CheckpointFailing,f.Session.Problem);
+            Assert.False(f.Session.SavesFailing,f.Session.Problem);
             Assert.Empty(Field<Queue<string>>(Field<SessionStateFile>(f.Session,"_stateFile"),"_deleteAfterSave"));
         }
         finally{File.SetUnixFileMode(held,mode);}
@@ -74,10 +74,10 @@ public sealed partial class SessionServiceTests
         // File.Exists reads a stat error as "missing": the session started empty, and its first save replaced the catalog.
         if(OperatingSystem.IsWindows())return;
         string root=Path.Combine(Path.GetTempPath(),"warp-probe-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(root);
-        var identity=new WarpSessionIdentity(1,2,3,root,Path.Combine(root,"tasks"));
+        var identity=new LiveSessionIdentity(1,2,3,root,Path.Combine(root,"tasks"));
         try
         {
-            using(var earlier=new WarpSessionManager())earlier.GetOrCreate(identity).Apply(new(){InputPath=root});
+            using(var earlier=new LiveSessionManager<WarpSession, WarpSettings, WarpSessionSummary>())earlier.GetOrCreate(identity).Apply(new(){InputPath=root});
             string checkpoint=Path.Combine(root,"warp-mini.json");Assert.True(File.Exists(checkpoint));
             var mode=File.GetUnixFileMode(root);File.SetUnixFileMode(root,UnixFileMode.UserRead|UnixFileMode.UserWrite);
             try
@@ -161,7 +161,7 @@ public sealed partial class SessionServiceTests
         string root=Path.Combine(Path.GetTempPath(),"warp-export-axes-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(root);
         try
         {
-            using var manager=new WarpSessionManager();var session=manager.GetOrCreate(new WarpSessionIdentity(1,1,1,root,Path.Combine(root,"tasks")));
+            using var manager=new LiveSessionManager<WarpSession, WarpSettings, WarpSessionSummary>();var session=manager.GetOrCreate(new LiveSessionIdentity(1,1,1,root,Path.Combine(root,"tasks")));
             session.Apply(new(){InputPath=root,OutputPath=root,Pixel=1,TargetPixelSize=2});
             string processing=Path.Combine(root,"movie.eer");
             var metadata=new Movie(processing,root,[]){CTF=new CTF{Defocus=1.5m},CTFResolutionEstimate=3,OptionsMovement=new ProcessingOptionsMovieMovement(),OptionsCTF=new ProcessingOptionsMovieCTF{Dimensions=new float3(1000,1000,1)}};

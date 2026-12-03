@@ -24,8 +24,7 @@ public sealed partial class SessionServiceTests
             if(Equals(inflight[id]!.GetType().GetProperty("MovieIndex")!.GetValue(inflight[id]),movie.Index))inflight.Remove(id);
         movie.ActiveStage="";if(stages.Length>0)movie.ResultRevision++;
     }
-    private static void SetWorkers(WarpSession session,int processes)=>
-        typeof(WarpSession).GetProperty("WorkerProcesses",BindingFlags.Instance|BindingFlags.NonPublic)!.SetValue(session,(Func<int>)(()=>processes));
+    private static void SetWorkers(WarpSession session,int processes)=>session.WorkerProcesses=()=>processes;
 
     [Fact]
     public void TurningDenoisingOnAfterAveragingExportsTrainingHalvesAgain()

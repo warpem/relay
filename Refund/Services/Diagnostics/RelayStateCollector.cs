@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using System.Runtime;
 using Refund.Services.Core.DataManager;
-using Refund.Services.Warp;
+using Refund.Services.LiveSession;
 
 namespace Refund.Services.Diagnostics;
 
@@ -11,7 +11,7 @@ public sealed record RelayState(
     long GcHeap, long GcCommitted, long GcFragmented, long[] GenerationSizes, double GcPausePercent, int[] Collections, long TotalAllocated,
     int PoolThreads, long PendingWorkItems,
     CircuitStats.Snapshot Circuits,
-    IReadOnlyList<WarpSessionManager.LoadedSession> WarpSessions, TimeSpan? WarpIdleUnload,
+    IReadOnlyList<LoadedSession> WarpSessions, TimeSpan? WarpIdleUnload,
     IReadOnlyList<(string Queue, string Phase, int Count)> Attempts,
     int Projects, int Spaces, int Jobs, int Users, IReadOnlyList<(string Status, int Count)> JobsByStatus)
 {

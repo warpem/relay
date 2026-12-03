@@ -103,7 +103,7 @@ public partial class DataManager
     public Task UpdateJobParameters(ReadOnlyUser user, ReadOnlyJob job, Action<Job> updateAction) =>
         UpdateJob(user, job, mutable =>
         {
-            EnsureCanModifyWarp(ResolveUser(user.Id), mutable);
+            EnsureCanModifyLiveSession(ResolveUser(user.Id), mutable);
             EnsureNoPendingExecutions([mutable], $"Job {mutable.QualifiedName}", allowWaitingDependents: true);
             updateAction(mutable);
         });
@@ -131,7 +131,7 @@ public partial class DataManager
                 var originalUser = ResolveUser(user.Id);
                 var originalJob = ResolveJob(job.Space.Project.Id, job.Space.Id, job.Id);
                 deletedJob = originalJob;
-                EnsureCanModifyWarp(originalUser, originalJob);
+                EnsureCanModifyLiveSession(originalUser, originalJob);
 
                 EnsureNoPendingExecutions([originalJob], $"Job {originalJob.QualifiedName}");
 
@@ -380,7 +380,7 @@ public partial class DataManager
             Job originalJob = null;
             await UpdateJob(user, job, resolvedJob =>
             {
-                EnsureCanModifyWarp(originalUser, resolvedJob);
+                EnsureCanModifyLiveSession(originalUser, resolvedJob);
                 EnsureNoPendingExecutions(
                     [resolvedJob],
                     $"Job {resolvedJob.QualifiedName}",
@@ -473,7 +473,7 @@ public partial class DataManager
         {
             var originalUser = ResolveUser(user.Id);
             var mutableJob = ResolveJob(job.Space.Project.Id, job.Space.Id, job.Id);
-            EnsureCanModifyWarp(originalUser, mutableJob);
+            EnsureCanModifyLiveSession(originalUser, mutableJob);
             if (!mutableJob.CanTransitionState(JobStatus.Aborting))
                 throw new Exception($"Job cannot be aborted from its current state ({mutableJob.Status}).");
 
@@ -492,7 +492,7 @@ public partial class DataManager
         {
             var originalUser = ResolveUser(user.Id);
             var originalJob = ResolveJob(job.Space.Project.Id, job.Space.Id, job.Id);
-            EnsureCanModifyWarp(originalUser, originalJob);
+            EnsureCanModifyLiveSession(originalUser, originalJob);
             await _queueRepository.ResizeWorkerGroupAsync(originalJob, desiredSize);
             _dataRepository.UpdateJob(originalUser, originalJob, _ => { });
         });
@@ -515,7 +515,7 @@ public partial class DataManager
     /// 4. Raises events to notify subscribers about the job status change
     ///
     /// Local execution means the job will run on the same machine where the Relay server is running.
-    /// A Warp session starts as <see cref="StartWarpJob"/> does, with the worker queue and pool size it is configured for.
+    /// A live session starts as <see cref="StartLiveSession"/> does, with the worker queue and pool size it is configured for.
     /// </remarks>
     public Task QueueLocalJob(ReadOnlyUser user, ReadOnlyJob job) =>
         QueueJob(user, job, _queueRepository.LocalQueue.AsReadOnly());
@@ -542,8 +542,8 @@ public partial class DataManager
     public Task QueueClusterJob(ReadOnlyUser user, ReadOnlyJob job, ReadOnlyJobQueue queue) =>
         QueueJob(user, job, queue);
 
-    /// <summary>A Warp session runs in Relay and sends its GPU workers to its own worker queue, so it is queued only locally.</summary>
-    private void EnsureWarpQueuedLocally(string session, int queueId, string queue)
+    /// <summary>A live session runs in Relay and sends its GPU workers to its own worker queue, so it is queued only locally.</summary>
+    private void EnsureLiveSessionQueuedLocally(string session, int queueId, string queue)
     {
         if (queueId != _queueRepository.LocalQueue.Id)
             throw new InvalidOperationException(
@@ -555,12 +555,12 @@ public partial class DataManager
     {
         try
         {
-            // A Warp session starts as Start processing does, on the workers it is configured for: the generic path
+            // A live session starts as Start processing does, on the workers it is configured for: the generic path
             // would skip its settings and worker queue.
-            if (job is Refund.Jobs.Fs.Warp.ReadOnlyWarpJob warp)
+            if (job is Refund.Jobs.LiveSession.ReadOnlyLiveSessionJob session)
             {
-                EnsureWarpQueuedLocally(job.QualifiedName, queue.Id, queue.QualifiedName);
-                await StartWarpJob(user, warp);
+                EnsureLiveSessionQueuedLocally(job.QualifiedName, queue.Id, queue.QualifiedName);
+                await StartLiveSession(user, session);
                 return;
             }
 

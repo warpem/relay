@@ -241,8 +241,8 @@ public sealed partial class SessionServiceTests
         string session=Path.Combine(space,"J3");Directory.CreateDirectory(session);Directory.CreateDirectory(raw);
         try
         {
-            var identity=new WarpSessionIdentity(1,2,3,session,Path.Combine(session,"tasks"),space);
-            using(var manager=new WarpSessionManager())
+            var identity=new LiveSessionIdentity(1,2,3,session,Path.Combine(session,"tasks"),space);
+            using(var manager=new LiveSessionManager<WarpSession, WarpSettings, WarpSessionSummary>())
             {
                 var s=manager.GetOrCreate(identity);s.Apply(new(){InputPath=raw,PickingEnabled=false});
                 Directory.CreateDirectory(Path.Combine(session,"models"));InstallModel(s,Path.Combine(session,"models"),1);
@@ -265,9 +265,9 @@ public sealed partial class SessionServiceTests
             // Once the space moves, they move with it.
             Directory.Move(space,moved);
             string movedSession=Path.Combine(moved,"J3");
-            using(var manager=new WarpSessionManager())
+            using(var manager=new LiveSessionManager<WarpSession, WarpSettings, WarpSessionSummary>())
             {
-                var restored=manager.GetOrCreate(new WarpSessionIdentity(1,2,3,movedSession,Path.Combine(movedSession,"tasks"),moved));
+                var restored=manager.GetOrCreate(new LiveSessionIdentity(1,2,3,movedSession,Path.Combine(movedSession,"tasks"),moved));
                 var movie=restored.Movies[0];
                 Assert.Equal(Path.Combine(movedSession,"processing","x_a.eer"),movie.ProcessingPath);
                 Assert.Equal(Path.Combine(movedSession,"processing","average","x_a.mrc"),movie.AveragePath);
@@ -1071,8 +1071,8 @@ public sealed partial class SessionServiceTests
     private sealed class Fixture:IDisposable
     {
         public string Root{get;}=Path.Combine(Path.GetTempPath(),"warp-service-"+Guid.NewGuid().ToString("N"));
-        public WarpSessionManager Manager{get;}=new();
-        public WarpSessionIdentity Identity{get;}
+        public LiveSessionManager<WarpSession, WarpSettings, WarpSessionSummary> Manager{get;}=new();
+        public LiveSessionIdentity Identity{get;}
         public WarpSession Session{get;}
         public Fixture(){Directory.CreateDirectory(Root);Identity=new(1,2,3,Root,Path.Combine(Root,"tasks"));Session=Manager.GetOrCreate(Identity);Session.Apply(new(){InputPath=Root});}
         /// <summary>A movie with current results from every stage and two picks, and none of the other files.</summary>

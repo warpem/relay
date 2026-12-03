@@ -34,7 +34,7 @@ public sealed partial class WarpSession
     private readonly Dictionary<int,(ulong Key,long Revision)> _halvesTried=[];
     private string _trainingProblem="",_halvesProblem="";
     /// <summary>Worker processes the pool runs; the task window grows with it so none of them waits for work.</summary>
-    internal Func<int> WorkerProcesses {get;set;}
+    public Func<int> WorkerProcesses {get;set;}
     /// <summary>No-pick extractions finish without a worker; a tick does at most this many, so it never holds the lock long.</summary>
     internal const int InlineExtractionsPerTick=64;
     /// <summary>
@@ -170,7 +170,7 @@ public sealed partial class WarpSession
     /// installation), the chosen file, or null to train from scratch.
     /// </summary>
     internal static string StartingModel(WarpSettings s)=>s.PretrainedDenoiser?Noise2MicTorch.PretrainedModel:string.IsNullOrWhiteSpace(s.DenoiserStart)?null:s.DenoiserStart;
-    internal async Task RunAsync(WarpSettings settings,CancellationToken cancellationToken)
+    public async Task RunAsync(WarpSettings settings,CancellationToken cancellationToken)
     {
         lock(_sync)
         {

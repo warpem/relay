@@ -81,7 +81,7 @@ static async Task Seed(string bootstrapFile)
                 TrainingEpochs = 10, Diameter = 80, Box = 64, PickingEnabled = true, FitThickness = true
             };
         await manager.ApplyWarpSettings(user, job, settings);
-        await manager.ConfigureWarpWorkers(user, job, queue.Id, poolSize, perDevice, 2);
+        await manager.ConfigureLiveSessionWorkers(user, job, queue.Id, poolSize, perDevice, 2);
         // DataManager has no public flush operation. Flush only its normal repositories;
         // no synthetic processing state, results, worker receipts, or catalog rows are injected.
         foreach (string field in new[] { "_userRepository", "_dataRepository" })

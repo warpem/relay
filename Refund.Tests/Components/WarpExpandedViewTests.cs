@@ -118,7 +118,7 @@ public sealed class WarpExpandedViewTests
         await using var h = await Harness.CreateAsync(execute: true);
         await h.OpenAsync();
         File.WriteAllText(Path.Combine(h.Job.Identity.SessionDirectory, "processing"), "not a folder");
-        await h.Manager.StartWarpJob(h.User, h.Job, h.Manager.GetWarpWorkerQueues()[0].Id, 1);
+        await h.Manager.StartLiveSession(h.User, h.Job, h.Manager.GetWarpWorkerQueues()[0].Id, 1);
         var job = Field<WarpJob>(h.Job, "_job");
         // Execution records the error once the run's attempt has ended.
         for (int i = 0; i < 2000 && (job.Status != JobStatus.Failed || h.Manager.ExecutionAttempts.Any(a => a.Job.JobId == job.Id)); i++) await Task.Delay(10);
