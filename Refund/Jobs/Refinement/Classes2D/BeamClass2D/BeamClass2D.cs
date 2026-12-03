@@ -299,8 +299,10 @@ public class BeamClass2D : Job, IClusterJob
     public override Action TrackProgressLogs()
     {
         var stderr = base.TrackProgressLogs();
-        if (!File.Exists(PathStdOut)) return stderr;
-        string[] lines = JobTools.CleanProgressBarLines(File.ReadAllText(PathStdOut).Replace("\r\n", "\n").Split('\n'));
+        // An unchanged std.out needs no job update. The final collection reads it in full,
+        // because shared-filesystem metadata can lag behind the last progress update.
+        if (!LogTracker.TryReadChanged(PathStdOut, out string text, out var stamp)) return stderr;
+        string[] lines = JobTools.CleanProgressBarLines(text.Replace("\r\n", "\n").Split('\n'));
         var starts = new SortedDictionary<int, int> { [0] = 0 };
         for (int j = 0; j < lines.Length; j++)
         {
@@ -312,9 +314,13 @@ public class BeamClass2D : Job, IClusterJob
                 starts.TryAdd(int.Parse(published.Groups[1].Value, CultureInfo.InvariantCulture), j);
         }
         var sections = starts.ToArray();
+        bool written = false;
         for (int j = 0; j < sections.Length; j++)
-            JobTools.WriteLogFile(string.Join('\n', lines[sections[j].Value..(j + 1 < sections.Length ? sections[j + 1].Value : lines.Length)]), LogFilePath(sections[j].Key));
-        return () => { stderr?.Invoke(); LogsAvailableIteration = starts.Keys.Max(); };
+            written |= LogTracker.WriteIfChanged(string.Join('\n', lines[sections[j].Value..(j + 1 < sections.Length ? sections[j + 1].Value : lines.Length)]), LogFilePath(sections[j].Key));
+        LogTracker.Accept(PathStdOut, stamp);
+        int latest = starts.Keys.Max();
+        if (!written && latest == LogsAvailableIteration) return stderr;
+        return () => { stderr?.Invoke(); LogsAvailableIteration = latest; };
     }
 
     public override Action TrackProgressResults()
@@ -342,6 +348,7 @@ public class BeamClass2D : Job, IClusterJob
     public override void FinalizeRun(Action<Job, Action<Job>> updateCallback)
     {
         if (!CommittedIterations().Any()) throw new InvalidOperationException("Beam has no complete snapshot to finalize.");
+        ForceFullLogCollection();
         if (TrackProgressLogs() is { } logs) updateCallback(this, _ => logs());
         if (TrackProgressResults() is { } figures) updateCallback(this, _ => figures());
         if (CollectSubclassResults(finalize: true) is { } subclasses) updateCallback(this, _ => subclasses());

@@ -1804,14 +1804,22 @@ public abstract class Job : RelayBase, IFolderContent
             port.Edges.Clear();
     }
 
-    // Byte length of std.err the last time we mirrored it to ErrorFilePath.
-    // Tracking length (not content hash) is enough: std.err is append-only.
-    private long _stdErrMirroredLength = -1;
+    /// <summary>
+    /// What progress collection last read from this job's logs and wrote to its Relay copies, so an unchanged log costs
+    /// no reading, writing or job update on a maintenance tick.
+    /// </summary>
+    internal ProgressLogTracker LogTracker { get; } = new();
+
+    /// <summary>
+    /// Makes the next progress collection read every log in full. The collection after a run must not trust file
+    /// metadata, which a shared filesystem can report later than the process's last write.
+    /// </summary>
+    internal void ForceFullLogCollection() => LogTracker.ForgetReads();
 
     public virtual Action TrackProgressLogs() => CollectStandardErrorLog();
 
-    // Final collection must bypass cached file lengths: shared-filesystem metadata
-    // can lag behind the process's last stderr write.
+    // Final collection must bypass the cached length and write time: shared-filesystem
+    // metadata can lag behind the process's last stderr write.
     internal Action CollectStandardErrorLog(bool force = false)
     {
         // Ensure results directory exists
@@ -1819,19 +1827,14 @@ public abstract class Job : RelayBase, IFolderContent
 
         try
         {
-            if (!File.Exists(PathStdErr))
-                return null;
-
             // Read std.err in full and overwrite ErrorFilePath so the UI always shows
-            // a consistent, complete copy. Using the file length as a cheap change-guard
-            // avoids a redundant write+event on every tick when nothing has changed.
-            long currentLength = new FileInfo(PathStdErr).Length;
-            if (!force && currentLength == _stdErrMirroredLength)
+            // a consistent, complete copy, but only when its length or write time changed:
+            // an unchanged file needs no write and no job update.
+            if (!LogTracker.TryReadChanged(PathStdErr, out string fullErrors, out var stamp, force))
                 return null;
 
-            string fullErrors = File.ReadAllText(PathStdErr);
             File.WriteAllText(ErrorFilePath, fullErrors);
-            _stdErrMirroredLength = currentLength;
+            LogTracker.Accept(PathStdErr, stamp);
 
             return () => { };
         }

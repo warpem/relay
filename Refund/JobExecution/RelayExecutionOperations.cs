@@ -131,6 +131,9 @@ public sealed class RelayExecutionOperations : IExecutionOperations
         CancellationToken cancellationToken)
     {
         var job = FindJob(attempt);
+        // Progress collection skips logs whose length and write time look unchanged; the run's
+        // last collection reads them in full, because shared-filesystem metadata can lag.
+        job.ForceFullLogCollection();
         // Always capture the final stderr, including for jobs whose progress-log
         // override does not call the base collector or fails before producing results.
         if (job.CollectStandardErrorLog(force: true) is { } errors)

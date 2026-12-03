@@ -34,7 +34,7 @@ public abstract class BeamParticleJob : Job, IClusterJob
     public virtual bool SupportsPoseMarginalization => SupportsAlignment;
     public bool UsesGlobalSearch => SupportsAlignment && Alignment == BeamAlignment.Global;
     public bool UsesLocalSearch => SupportsAlignment && Alignment == BeamAlignment.Local;
-    public bool ShowParticleDiameter => !SupportsAlignment || UsesGlobalSearch;
+    public virtual bool ShowParticleDiameter => !SupportsAlignment || UsesGlobalSearch;
     /// <summary>Whether the command accepts --initial-resolution.</summary>
     public virtual bool UsesInitialResolution => true;
     /// <summary>Whether the command searches translations globally within --translation-range.</summary>
@@ -333,10 +333,33 @@ public abstract class BeamParticleJob : Job, IClusterJob
     {
         var stderrUpdate = base.TrackProgressLogs();
         if (!File.Exists(PathStdOut)) return stderrUpdate;
-        // Force-read on final collection too: shared-filesystem length metadata
-        // can lag behind the last progress update. Preserve one current bar line.
-        string[] lines = JobTools.CleanProgressBarLines(
-            File.ReadAllText(PathStdOut).Replace("\r\n", "\n").Split('\n'));
+        int? latest = CollectOutputLogs();
+        int[] committedIterations = CommittedIterations();
+        int committed = committedIterations.DefaultIfEmpty(-1).Max();
+        if (IsTiltSeries)
+            foreach (int i in committedIterations)
+                if (HasPublishedTiltMetadata(i) && !File.Exists(TiltProcessedItems(i))) CollectTiltSeriesItems(i);
+        // Unchanged logs and iterations need no job update; one per maintenance tick would take the
+        // global lock, save the space and notify every viewer of a running Beam job each second.
+        if (stderrUpdate == null && latest == null && committed == LastCommittedIteration) return null;
+        return () =>
+        {
+            stderrUpdate?.Invoke();
+            if (latest.HasValue) LogsAvailableIteration = latest.Value;
+            LastCommittedIteration = committed;
+        };
+    }
+
+    /// <summary>
+    /// Splits std.out at iteration headings into one Relay log per iteration, when it changed. Returns the latest
+    /// iteration logged, or null when std.out and every log are unchanged.
+    /// </summary>
+    private int? CollectOutputLogs()
+    {
+        // The final collection reads in full: shared-filesystem metadata can lag behind the last progress update.
+        if (!LogTracker.TryReadChanged(PathStdOut, out string text, out var stamp)) return null;
+        // Preserve one current bar line.
+        string[] lines = JobTools.CleanProgressBarLines(text.Replace("\r\n", "\n").Split('\n'));
         var starts = new SortedDictionary<int, int> { [0] = 0 };
         for (int index = 0; index < lines.Length; index++)
         {
@@ -345,23 +368,23 @@ public abstract class BeamParticleJob : Job, IClusterJob
             if (iteration.HasValue) starts.TryAdd(iteration.Value, index);
         }
         var sections = starts.ToArray();
+        bool written = false;
         for (int section = 0; section < sections.Length; section++)
         {
             int end = section + 1 < sections.Length ? sections[section + 1].Value : lines.Length;
-            JobTools.WriteLogFile(string.Join('\n', lines[sections[section].Value..end]), LogFilePath(sections[section].Key));
+            // Only the growing iteration's log usually changes; finished ones are not rewritten.
+            written |= LogTracker.WriteIfChanged(string.Join('\n', lines[sections[section].Value..end]), LogFilePath(sections[section].Key));
         }
+        LogTracker.Accept(PathStdOut, stamp);
         int latest = starts.Keys.Max();
-        int committed = CommittedIterations().DefaultIfEmpty(-1).Max();
-        if (IsTiltSeries)
-            foreach (int i in CommittedIterations())
-                if (HasPublishedTiltMetadata(i) && !File.Exists(TiltProcessedItems(i))) CollectTiltSeriesItems(i);
-        return () => { stderrUpdate?.Invoke(); LogsAvailableIteration = latest; LastCommittedIteration = committed; };
+        return written || latest != LogsAvailableIteration ? latest : null;
     }
 
     public override void FinalizeRun(Action<Job, Action<Job>> updateCallback)
     {
         if (CommittedIterations().Length == 0)
             throw new InvalidOperationException("Beam has no complete iteration to finalize.");
+        ForceFullLogCollection();
         var logs = TrackProgressLogs();
         if (logs != null) updateCallback(this, _ => logs());
         // Manual finalization accepts the last complete iteration of an interrupted run.

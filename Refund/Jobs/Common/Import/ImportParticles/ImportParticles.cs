@@ -254,12 +254,14 @@ public class ImportParticles : Job, IClusterJob
     public override Action TrackProgressLogs()
     {
         var stderrUpdate = base.TrackProgressLogs();
-        if (!File.Exists(PathStdOut)) return stderrUpdate;
-        // Like WarpToolsJob, read stdout on every poll, including the final collection.
-        // Import logs are small, and cached file lengths on cluster filesystems
-        // must not prevent the last output from reaching Relay's own log.
-        var lines = JobTools.CleanProgressBarLines(File.ReadAllText(PathStdOut).Split('\n'));
-        JobTools.WriteLogFile(string.Join('\n', lines), LogFilePath(0));
+        // Read stdout when its length or write time changed; an unchanged log needs no job update.
+        // The run's final collection reads it in full, so file metadata that a cluster filesystem
+        // reports late cannot keep the last output from reaching Relay's own log.
+        if (!LogTracker.TryReadChanged(PathStdOut, out string text, out var stamp)) return stderrUpdate;
+        var lines = JobTools.CleanProgressBarLines(text.Split('\n'));
+        bool written = LogTracker.WriteIfChanged(string.Join('\n', lines), LogFilePath(0));
+        LogTracker.Accept(PathStdOut, stamp);
+        if (!written && LogsAvailableIteration == 0) return stderrUpdate;
         return () => { stderrUpdate?.Invoke(); LogsAvailableIteration = 0; };
     }
 

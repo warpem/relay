@@ -69,6 +69,8 @@ public class JobTaxonomyTests
         ["BeamClass2D"]            = "💥 Beam.💥 2D classification",
         ["BeamClass3D"]            = "💥 Beam.💥 Classify 3D",
         ["BeamInit3D"]             = "💥 Beam.💥 Initial model",
+        ["BeamPca3D"]              = "💥 Beam.💥 PCA 3D",
+        ["Pca3DSelect"]            = "💥 Beam.💥 PCA 3D selection",
 
         // M
         ["CreatePopulation"]       = "M.Create population",

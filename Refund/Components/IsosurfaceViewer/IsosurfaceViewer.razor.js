@@ -9,9 +9,27 @@
  * 2D mode (XY/XZ/YZ) shows raw orthogonal slices with a contrast range shared by all
  * orientations. View mode and slice position sync with the camera lock; contrast syncs
  * with the threshold lock. All of it persists per map in localStorage.
+ *
+ * Basis (morph) mode shows mean + Σ z[k]·component[k] for a latent vector z, or under
+ * symmetry (operators given) S(z) = m + Σ_g h_g·(Σ_k z[gK + k]·component[k]) for a site-major
+ * latent of G·K coordinates. The basis lives in isosurface-basis-worker.js, which composes and
+ * contours each state; thresholds are fixed in σ of the mean map inside the mask. There is no
+ * occlusion bake in this mode (every vertex is fully lit), so a new state costs only
+ * composition, contouring and one buffer upload. Pages drive it from JS without Blazor:
+ *
+ *   const viewer = createViewer(container, { miniMode: true, storageKey: 'pca3d:<path>' });
+ *   const info = await viewer.loadBasis({ meanUrl, componentUrls, maskUrl, operators });
+ *   viewer.setLatent([z1, z2, ...]);   // coalesced: latest wins
+ *   viewer.setPlane(cx, cy);           // hover plane: m + x·P_x + y·P_y, built once per axis pair
+ *   viewer.setCoordinates(x, y);       // a point of it, cheap on every pointer move
+ *   viewer.setThreshold(1.5);          // σ of the masked mean
+ *   viewer.dispose();
  */
 
 import { fetchMRC } from '../../js/mrc-parser.js';
+import {
+    createLatestWins, latentKey, normalizeLatent, sigmaToThreshold, thresholdToSigma
+} from '../../js/isosurface-basis.js';
 import {
     compileShader,
     buildOccupancyTexture,
@@ -57,6 +75,9 @@ const STORAGE_PREFIX = 'isosurface-viewer:';
 
 function saveSettings(state) {
     if (!state.storageKey) return;
+    // Nothing to save while a map or basis loads: its threshold is not known yet, and a record
+    // without it would replace the stored one that the load is about to restore.
+    if (!state.header || (state.basis && !state.basis.ready)) return;
     try {
         const data = {
             camera: {
@@ -72,6 +93,7 @@ function saveSettings(state) {
             cameraSynced: state.cameraSynced,
             isoSynced: state.isoSynced
         };
+        if (state.basis && Number.isFinite(state.basis.sigma)) data.thresholdSigma = state.basis.sigma;
         localStorage.setItem(STORAGE_PREFIX + state.storageKey, JSON.stringify(data));
     } catch { /* quota exceeded or unavailable — ignore */ }
 }
@@ -114,7 +136,8 @@ function broadcastThreshold(sourceId, threshold) {
     for (const id of syncedThresholdInstances) {
         if (id === sourceId) continue;
         const s = instances.get(id);
-        if (s && s.header) {
+        // Basis viewers count thresholds in σ of their own mean map, so they never sync
+        if (s && s.header && !s.basis) {
             s.threshold = threshold;
             updateThresholdUI(s);
             regenerateMesh(s);
@@ -157,8 +180,8 @@ export function initialize(container, dotNetRef, fileUrl, options) {
 
     const state = createState(elementId, container, dotNetRef, fileUrl, options);
     instances.set(elementId, state);
-    syncedCameraInstances.add(elementId);
-    syncedThresholdInstances.add(elementId);
+    if (state.cameraSynced) syncedCameraInstances.add(elementId);
+    if (state.isoSynced) syncedThresholdInstances.add(elementId);
 
     createUI(state);
     setupMouseHandlers(state);
@@ -173,6 +196,7 @@ export function loadVolumeByUrl(elementId, url, storageKey) {
     const state = instances.get(elementId);
     if (!state) return;
 
+    if (state.basis) leaveBasisMode(state);
     state.fileUrl = url;
     state.storageKey = storageKey || null;
     state.header = null;
@@ -188,9 +212,11 @@ export function dispose(elementId) {
     const state = instances.get(elementId);
     if (!state) return;
 
+    state.disposed = true;
     if (state.abortController) state.abortController.abort();
     if (state.resizeObserver) state.resizeObserver.disconnect();
-    if (state.worker) state.worker.terminate();
+    if (state.basis) rejectBasisRequests(state, 'Viewer disposed');
+    stopWorker(state);
     if (state._onFullscreenChange) {
         document.removeEventListener('fullscreenchange', state._onFullscreenChange);
     }
@@ -209,10 +235,626 @@ export function dispose(elementId) {
     document.removeEventListener('mouseup', state._boundMouseUp);
     document.removeEventListener('pointerdown', state._boundDocPointerDown, true);
     if (state._tooltipRaf) cancelAnimationFrame(state._tooltipRaf);
+    // JS-created viewers free their WebGL context now instead of waiting for GC
+    // (browsers cap live contexts at about 16 per page).
+    if (state.options.releaseContextOnDispose) state.gl?.getExtension('WEBGL_lose_context')?.loseContext();
 
     syncedCameraInstances.delete(elementId);
     syncedThresholdInstances.delete(elementId);
     instances.delete(elementId);
+}
+
+// ── JS API (pages that drive the viewer without Blazor) ─────────────────────
+
+let jsViewerCounter = 0;
+let basisCounter = 0;
+
+/**
+ * Create a viewer in `container` and return a handle to it.
+ *
+ * options: what initialize() takes (miniMode, showEulerAngles, minWidth, minHeight,
+ * storageKey: localStorage key for camera, view mode and threshold), plus
+ *   syncCamera = true       join the page-wide camera / view-mode lock
+ *   syncThreshold = false   join the threshold / contrast lock (single-map mode only)
+ *   volumeUrl               load a single map right away (single-map mode)
+ *   thresholdSigma          initial basis threshold in σ (else stored, else that of 0.3 × max of the mean)
+ *   onBasisProgress(fraction)          while basis maps download
+ *   onFrame({ seq, sigma, threshold, vertexCount, hasMesh, hasSlice, timings })    per applied frame
+ *   onThresholdChange(sigma)           when the user changes the threshold in the toolbar
+ *   onError(error)                     basis load, worker or composition failures
+ *
+ * Handle: loadVolume(url, storageKey?), loadBasis(spec) → Promise<info>, setLatent(z),
+ * setPlane(cx, cy) → Promise<{timings}>, setCoordinates(x, y), setThreshold(sigma),
+ * getThreshold() → σ, getBasisInfo() → info, getSlice(source, axis, index) → Promise<slice>,
+ * dispose(). See the functions of the same names below.
+ */
+export function createViewer(container, options = {}) {
+    if (!container || typeof container.appendChild !== 'function')
+        throw new TypeError('createViewer needs a container element');
+    const assignedId = !container.id;
+    if (assignedId) container.id = `isosurface-viewer-js-${++jsViewerCounter}`;
+    const elementId = container.id;
+    const containerStyle = container.getAttribute('style');
+    initialize(container, null, options.volumeUrl ?? null, {
+        ...options,
+        syncThreshold: options.syncThreshold ?? false,
+        releaseContextOnDispose: true
+    });
+    let disposed = false;
+    return {
+        elementId,
+        container,
+        loadVolume: (url, storageKey = options.storageKey) => loadVolumeByUrl(elementId, url, storageKey),
+        loadBasis: (spec) => loadBasis(elementId, { thresholdSigma: options.thresholdSigma, ...spec }),
+        setLatent: (z) => setLatent(elementId, z),
+        setPlane: (cx, cy) => setPlane(elementId, cx, cy),
+        setCoordinates: (x, y) => setCoordinates(elementId, x, y),
+        setThreshold: (sigma) => setThreshold(elementId, sigma),
+        getThreshold: () => getThreshold(elementId),
+        getBasisInfo: () => getBasisInfo(elementId),
+        getSlice: (source, axis, index) => getBasisSlice(elementId, source, axis, index),
+        dispose() {
+            if (disposed) return;
+            disposed = true;
+            dispose(elementId);
+            container.replaceChildren();
+            if (containerStyle === null) container.removeAttribute('style');
+            else container.setAttribute('style', containerStyle);
+            if (assignedId) container.removeAttribute('id');
+        }
+    };
+}
+
+/**
+ * Switch the viewer to basis mode and load a basis. The worker fetches the maps itself
+ * (URLs are made absolute here), checks that they share one grid and voxel size, and
+ * computes the mean's statistics inside the mask (mask > 0.5) that σ refers to.
+ *
+ * spec: { meanUrl, componentUrls: string[] (component001 first), maskUrl?: string|null,
+ *         operators?: number[G][3][3] | null (symmetry operators, identity first; G > 1 needs cubic maps),
+ *         thresholdSigma?: number }
+ * Resolves with info: { dims, pixelSize, componentCount (K maps), sites (G), latentCount (G·K),
+ *   exact (per site: an exact voxel permutation rather than trilinear), hasMask,
+ *   maskedStats {mean,std,rms,min,max,count} (mean map inside the mask: the σ reference),
+ *   meanStats {min,max,mean,std} (mean map, whole box),
+ *   componentStats [{mean,std,rms,min,max,count}] (each component inside the mask; use
+ *   ±3·rms as the default signed window of map-slices.js) }.
+ * Rejects with an AbortError when superseded by another loadBasis or by dispose.
+ */
+export function loadBasis(elementId, spec = {}) {
+    const state = instances.get(elementId);
+    if (!state) return Promise.reject(new Error(`No isosurface viewer '${elementId}'`));
+    const { meanUrl, componentUrls = [], maskUrl = null, thresholdSigma = null, operators = null } = spec;
+    if (!meanUrl) return Promise.reject(new TypeError('loadBasis needs meanUrl'));
+    if (!Array.isArray(componentUrls)) return Promise.reject(new TypeError('componentUrls must be an array'));
+    if (operators != null && !Array.isArray(operators)) return Promise.reject(new TypeError('operators must be an array'));
+
+    enterBasisMode(state);
+    const b = state.basis;
+    rejectBasisRequests(state, 'Superseded by a new basis');
+    b.scheduler.invalidate();
+    b.id = ++basisCounter;
+    b.ready = false;
+    b.info = null;
+    b.lastRequestKey = null;
+    b.meshKey = null;
+    b.sliceKey = null;
+    b.firstFrame = false;
+    b.plane = null; // a plane belongs to its basis' layout: set one again for this basis (until then, latents)
+    if (Number.isFinite(thresholdSigma)) b.requestedSigma = thresholdSigma;
+
+    state.header = null;
+    state.mesh = null;
+    state.volumeData = null;
+    state.basisSlice = null;
+    state._sliceKey = null;
+    state._pickDirty = false;
+    updateSliceUI(state);
+    requestRender(state);
+    showLoading(state, 0, 'Loading maps...');
+
+    const promise = new Promise((resolve, reject) => { b.pendingLoad = { id: b.id, resolve, reject }; });
+    state.worker.postMessage({
+        type: 'loadBasis', basisId: b.id,
+        meanUrl: absoluteUrl(meanUrl),
+        componentUrls: componentUrls.map(absoluteUrl),
+        maskUrl: maskUrl ? absoluteUrl(maskUrl) : null,
+        operators: operators ? operators.map((h) => Array.from(h, (row) => Array.from(row, Number))) : null
+    });
+    return promise;
+}
+
+/**
+ * Show the structure at latent z: mean + Σ z[k]·component[k] for one site, S(z) under
+ * symmetry. z has at most latentCount (G·K, site-major) entries (missing = 0), all finite.
+ * Cheap to call on every pointer move: at most one composition is in flight, newer calls
+ * replace a queued one, and the latest state is always shown in the end. Before the basis
+ * has loaded, the last z is kept and shown first.
+ */
+export function setLatent(elementId, z) {
+    const state = instances.get(elementId);
+    if (!state) return;
+    const b = state.basis;
+    if (!b) throw new Error('setLatent needs loadBasis first');
+    b.mode = 'latent';
+    if (!b.ready) {
+        b.pendingZ = normalizeLatent(z, z?.length ?? 0);
+        return;
+    }
+    b.z = normalizeLatent(z, b.info.latentCount, latentNoun(b.info));
+    requestBasisFrame(state);
+}
+
+/**
+ * Set the hover plane: two coefficient vectors (G·K values each, missing = 0) whose maps
+ * P_x = Σ_g h_g·(Σ_k cx[gK + k]·V_k) and P_y the worker builds once (at most 2·G rotations),
+ * so that setCoordinates(x, y) shows m + x·P_x + y·P_y = S(x·cx + y·cy) at the cost of a
+ * two-map sum. Does not change what is shown until setCoordinates. Resolves with the build
+ * timings once the worker has the plane; rejects on an error (also reported to onError), or
+ * with an AbortError when a new basis replaces it. Callers may ignore the promise.
+ */
+export function setPlane(elementId, cx, cy) {
+    const state = instances.get(elementId);
+    if (!state) return Promise.resolve(null);
+    const b = state.basis;
+    if (!b) throw new Error('setPlane needs loadBasis first');
+    const count = b.ready ? b.info.latentCount : Math.max(cx?.length ?? 0, cy?.length ?? 0);
+    const plane = {
+        id: ++b.planeCounter,
+        cx: normalizeLatent(cx, count, b.ready ? latentNoun(b.info) : undefined),
+        cy: normalizeLatent(cy, count, b.ready ? latentNoun(b.info) : undefined)
+    };
+    b.plane = plane;
+    // Before the basis loads only the latest plane is ever sent
+    if (!b.ready) rejectPlaneRequests(b, 'Superseded by a newer plane', plane.id);
+    const promise = new Promise((resolve, reject) => { b.planeWaiters.set(plane.id, { resolve, reject }); });
+    promise.catch(() => {}); // ignoring the promise is fine: errors also reach onError
+    if (b.ready) {
+        sendPlane(state, plane);
+        // A queued frame of the previous plane would reach the worker after this plane replaced it
+        if (b.scheduler.hasQueued && b.scheduler.queuedPayload?.message?.plane) requestBasisFrame(state);
+    }
+    return promise;
+}
+
+/** Show the point (x, y) of the hover plane (setPlane first). Coalesced like setLatent. */
+export function setCoordinates(elementId, x, y) {
+    const state = instances.get(elementId);
+    if (!state) return;
+    const b = state.basis;
+    if (!b) throw new Error('setCoordinates needs loadBasis first');
+    if (!b.plane) throw new Error('setCoordinates needs setPlane first');
+    const cx = Number(x), cy = Number(y);
+    if (!Number.isFinite(cx) || !Number.isFinite(cy)) throw new RangeError('Plane coordinates must be finite numbers');
+    b.mode = 'plane';
+    b.coordinates = { x: cx, y: cy };
+    requestBasisFrame(state);
+}
+
+/** Set the basis threshold in σ of the mean map inside the mask (re-contours the current state). */
+export function setThreshold(elementId, sigma) {
+    const state = instances.get(elementId);
+    if (!state) return;
+    const b = state.basis;
+    if (!b) throw new Error('setThreshold takes σ of a basis; call loadBasis first');
+    if (!Number.isFinite(sigma)) throw new RangeError('Threshold σ must be a finite number');
+    if (!b.ready) {
+        b.requestedSigma = sigma;
+        return;
+    }
+    b.sigma = sigma;
+    state.threshold = sigmaToThreshold(sigma, b.info.maskedStats);
+    updateThresholdUI(state);
+    scheduleSave(state);
+    requestBasisFrame(state);
+}
+
+/** Current basis threshold in σ (null outside basis mode or before the first load). */
+export function getThreshold(elementId) {
+    const b = instances.get(elementId)?.basis;
+    const sigma = b ? (b.ready ? b.sigma : b.requestedSigma) : null;
+    return Number.isFinite(sigma) ? sigma : null;
+}
+
+function latentNoun(info) {
+    return info.sites > 1 ? `latent coordinates (${info.sites} sites × ${info.componentCount} components)` : 'components';
+}
+
+function sendPlane(state, plane) {
+    const b = state.basis;
+    state.worker.postMessage({
+        type: 'setPlane', basisId: b.id, planeId: plane.id, cx: Array.from(plane.cx), cy: Array.from(plane.cy)
+    });
+}
+
+// Settle pending setPlane promises of an older plane or basis.
+function rejectPlaneRequests(b, reason, below = Infinity) {
+    for (const [id, waiter] of b.planeWaiters) {
+        if (id >= below) continue;
+        b.planeWaiters.delete(id);
+        waiter.reject(reason instanceof Error ? reason : abortError(reason));
+    }
+}
+
+/** The info loadBasis resolved with, or null while loading / outside basis mode. */
+export function getBasisInfo(elementId) {
+    const info = instances.get(elementId)?.basis?.info;
+    return info ? structuredClone(info) : null;
+}
+
+/**
+ * One orthogonal slice of a basis map, cut in the worker (the page never holds the maps).
+ * source: 'mean' | 'composite' (the latest state the worker composed) | 'mask' | k
+ * (0-based component index: 0 = component001). axis: 'xy' | 'xz' | 'yz'. index: slice
+ * along the normal axis, default central (n / 2). Resolves with { data: Float32Array,
+ * width, height, axis, index, source } in map-slices.js orientation.
+ */
+export function getBasisSlice(elementId, source, axis = 'xy', index = null) {
+    const state = instances.get(elementId);
+    const b = state?.basis;
+    if (!b?.ready) return Promise.reject(new Error('No basis loaded'));
+    const requestId = ++b.sliceCounter;
+    return new Promise((resolve, reject) => {
+        b.slices.set(requestId, { resolve, reject });
+        state.worker.postMessage({ type: 'slice', requestId, basisId: b.id, source, axis, index });
+    });
+}
+
+// ── Basis (morph) mode ──────────────────────────────────────────────────────
+
+// DC coefficient that makes evaluateSH() return 1 in every direction (fully lit)
+const SH_DC = Math.sqrt(4.0 * Math.PI);
+
+function absoluteUrl(url) {
+    return new URL(url, document.baseURI).href;
+}
+
+function abortError(message) {
+    try { return new DOMException(message, 'AbortError'); }
+    catch { const e = new Error(message); e.name = 'AbortError'; return e; }
+}
+
+// Stop a worker and ignore anything it had already posted (a classic result could otherwise
+// still upload its mesh or hide the loading overlay of what replaced it).
+function stopWorker(state) {
+    if (!state.worker) return;
+    state.worker.onmessage = null;
+    state.worker.onerror = null;
+    state.worker.terminate();
+    state.worker = null;
+}
+
+function enterBasisMode(state) {
+    if (state.basis) return;
+    if (state.abortController) state.abortController.abort(); // a single-map load in progress
+    stopWorker(state);
+
+    const worker = new Worker(new URL('../../js/isosurface-basis-worker.js', import.meta.url), { type: 'module' });
+    const b = {
+        id: 0, ready: false, info: null,
+        z: new Float64Array(0), pendingZ: null,
+        mode: 'latent', plane: null, coordinates: null, planeCounter: 0, planeWaiters: new Map(),
+        sigma: NaN, requestedSigma: null,
+        scheduler: createLatestWins((seq, request) => worker.postMessage({ type: 'compose', seq, ...request.message })),
+        lastRequestKey: null, meshKey: null, sliceKey: null,
+        firstFrame: false, pendingLoad: null,
+        slices: new Map(), sliceCounter: 0
+    };
+    state.basis = b;
+    state.worker = worker;
+    worker.onmessage = (e) => onBasisMessage(state, e.data);
+    worker.onerror = (e) => onBasisWorkerError(state, e);
+
+    // σ of this basis' own mean: never part of the threshold / contrast lock. Set without the
+    // toggle's handler, which would save settings before the basis has a threshold.
+    if (state.isoSynced) state.toolbar.isoLockBtn?.setActive(false, { notify: false });
+    state.isoSynced = false;
+    syncedThresholdInstances.delete(state.elementId);
+    state._meshDirty = false;
+    setShArrays(state, false);
+    applyBasisToolbar(state);
+    applyModeUI(state);
+}
+
+function leaveBasisMode(state) {
+    if (!state.basis) return;
+    rejectBasisRequests(state, 'Viewer left basis mode');
+    state.basis.scheduler.invalidate();
+    stopWorker(state);
+    state.basis = null;
+    state.mesh = null;
+    state.header = null;
+    state.volumeData = null;
+    state.basisSlice = null;
+    state._sliceKey = null;
+    state._pickDirty = false;
+    setShArrays(state, true);
+    rebuildToolbar(state, document.fullscreenElement === state.container ? false : undefined);
+}
+
+// Settle every pending loadBasis and getBasisSlice promise: with an AbortError for a reason
+// string, or with the given Error.
+function rejectBasisRequests(state, reason) {
+    const b = state.basis;
+    if (!b) return;
+    const error = () => (reason instanceof Error ? reason : abortError(reason));
+    if (b.pendingLoad) {
+        const pending = b.pendingLoad;
+        b.pendingLoad = null;
+        pending.reject(error());
+    }
+    for (const pending of b.slices.values()) pending.reject(error());
+    b.slices.clear();
+    rejectPlaneRequests(b, error());
+}
+
+// Per-vertex SH arrays off: the generic attribute values from setConstantSH apply instead,
+// so no SH buffer is filled per frame and nothing is baked.
+function setShArrays(state, enabled) {
+    const gl = state.gl;
+    if (!gl || !state.vao) return;
+    gl.bindVertexArray(state.vao);
+    for (const location of [2, 3, 4]) {
+        if (enabled) gl.enableVertexAttribArray(location);
+        else gl.disableVertexAttribArray(location);
+    }
+    gl.bindVertexArray(null);
+}
+
+function setConstantSH(gl) {
+    gl.vertexAttrib4f(2, SH_DC, 0, 0, 0);
+    gl.vertexAttrib4f(3, 0, 0, 0, 0);
+    gl.vertexAttrib1f(4, 0);
+}
+
+function applyBasisToolbar(state) {
+    const t = state.toolbar;
+    const title = 'Threshold in standard deviations (σ) of the mean map inside the mask';
+    if (t.isoLockBtn) t.isoLockBtn.style.display = 'none';
+    if (t.slider) t.slider.title = title;
+    if (t.threshInput) {
+        t.threshInput.step = '0.1';
+        t.threshInput.title = title;
+    }
+}
+
+// Copy what fits of a latent vector into `count` coordinates (a carried-over or early z).
+function fitLatent(z, count) {
+    const out = new Float64Array(count);
+    if (z) out.set(z.length > count ? z.subarray(0, count) : z);
+    return out;
+}
+
+function applyBasisLoaded(state, msg) {
+    const b = state.basis;
+    const sites = msg.sites ?? 1;
+    const info = {
+        dims: { ...msg.dims },
+        pixelSize: { ...msg.pixelSize },
+        componentCount: msg.componentCount,
+        sites,
+        latentCount: msg.latentCount ?? sites * msg.componentCount,
+        exact: msg.exact ?? [true],
+        hasMask: msg.hasMask,
+        maskedStats: msg.maskedStats,
+        meanStats: msg.meanStats,
+        componentStats: msg.componentStats
+    };
+    b.info = info;
+    if (b.pendingZ && b.pendingZ.length > info.latentCount)
+        console.warn(`Latent vector has ${b.pendingZ.length} coordinates; the basis has ${info.latentCount} ${latentNoun(info)}`);
+    b.z = fitLatent(b.pendingZ ?? b.z, info.latentCount);
+    b.pendingZ = null;
+    // A plane set while this basis loaded is built now.
+    if (b.plane) {
+        if (b.plane.cx.length > info.latentCount)
+            console.warn(`Plane coefficients have ${b.plane.cx.length} coordinates; the basis has ${info.latentCount} ${latentNoun(info)}`);
+        b.plane = { id: b.plane.id, cx: fitLatent(b.plane.cx, info.latentCount), cy: fitLatent(b.plane.cy, info.latentCount) };
+        sendPlane(state, b.plane);
+    } else if (b.mode === 'plane') {
+        b.mode = 'latent';
+    }
+
+    state.header = { basis: true, dimensions: { ...info.dims }, pixelSize: { ...info.pixelSize } };
+    state.dims = { ...info.dims };
+    state.pixelSize = { ...info.pixelSize };
+    state.stats = { ...info.meanStats }; // slider and 2D contrast ranges follow the mean map
+
+    const defaultSigma = thresholdToSigma(0.3 * info.meanStats.max, info.maskedStats);
+    const saved = restoreSettings(state, state.stats, sigmaToThreshold(defaultSigma, info.maskedStats));
+    // Explicit > stored > this viewer's previous basis > default
+    let sigma = b.requestedSigma;
+    if (!Number.isFinite(sigma) && Number.isFinite(saved?.thresholdSigma)) sigma = saved.thresholdSigma;
+    if (!Number.isFinite(sigma) && Number.isFinite(b.sigma)) sigma = b.sigma;
+    if (!Number.isFinite(sigma)) sigma = defaultSigma;
+    b.requestedSigma = null;
+    b.sigma = sigma;
+    state.threshold = sigmaToThreshold(sigma, info.maskedStats);
+
+    updateThresholdUI(state);
+    updateContrastUI(state);
+    if (state.cameraSynced) {
+        broadcastCamera(state.elementId, state.camera);
+        broadcastView(state.elementId, state);
+    }
+    updateSliceUI(state);
+
+    b.ready = true;
+    showLoading(state, 0.92, state.viewMode === '3d' ? 'Generating surface...' : 'Composing map...');
+    requestBasisFrame(state);
+
+    if (b.pendingLoad?.id === b.id) {
+        const pending = b.pendingLoad;
+        b.pendingLoad = null;
+        pending.resolve(structuredClone(info));
+    }
+}
+
+// Ask for what the current view shows: the mesh in 3D, the displayed slice of the composite in
+// 2D (one slice per state, not a copy of the whole composite).
+function requestBasisFrame(state) {
+    const b = state.basis;
+    if (!b || !b.ready || state.disposed) return;
+    const plane = b.mode === 'plane' && b.plane && b.coordinates
+        ? { id: b.plane.id, x: b.coordinates.x, y: b.coordinates.y } : null;
+    const zKey = plane ? `plane:${plane.id}:${plane.x},${plane.y}` : `z:${latentKey(b.z)}`;
+    const want3d = state.viewMode === '3d';
+    const meshKey = `${zKey}|${b.sigma}`;
+    const wantSlice = want3d ? null
+        : { axis: state.viewMode, index: sliceIndex(state, SLICE_AXES[state.viewMode].n) };
+    const sliceKey = wantSlice ? `${zKey}|${wantSlice.axis}:${wantSlice.index}` : null;
+    const requestKey = want3d ? `mesh:${meshKey}` : `slice:${sliceKey}`;
+    if (requestKey === b.lastRequestKey) return; // queued, in flight or shown already
+    b.lastRequestKey = requestKey;
+    // Already on screen, and nothing in flight that could replace it
+    if (!b.scheduler.busy && (want3d ? b.meshKey === meshKey : b.sliceKey === sliceKey)) return;
+    b.scheduler.submit({
+        message: {
+            basisId: b.id, ...(plane ? { plane } : { z: Array.from(b.z) }), sigma: b.sigma,
+            wantMesh: want3d, wantSlice
+        },
+        zKey, meshKey, sliceKey
+    });
+}
+
+function setBasisThresholdFromUI(state, value, commit) {
+    const b = state.basis;
+    if (!b?.ready) return;
+    b.sigma = thresholdToSigma(value, b.info.maskedStats);
+    state.threshold = value;
+    requestBasisFrame(state);
+    if (commit) state.options.onThresholdChange?.(b.sigma);
+}
+
+function onBasisMessage(state, msg) {
+    const b = state.basis;
+    if (!b || state.disposed) return;
+    switch (msg.type) {
+        case 'basisProgress':
+            if (msg.basisId !== b.id || b.ready) return;
+            showLoading(state, 0.9 * msg.fraction, 'Downloading maps...');
+            state.options.onBasisProgress?.(msg.fraction);
+            return;
+        case 'basisLoaded':
+            if (msg.basisId === b.id) applyBasisLoaded(state, msg);
+            return;
+        case 'basisError':
+            if (msg.basisId === b.id) failBasisLoad(state, new Error(msg.message));
+            return;
+        case 'composed': {
+            const request = b.scheduler.settle(msg.seq);
+            if (request && msg.basisId === b.id) applyBasisFrame(state, msg, request);
+            return;
+        }
+        case 'composeError': {
+            const request = b.scheduler.settle(msg.seq);
+            if (request && msg.basisId === b.id) {
+                b.lastRequestKey = null; // let the next change retry
+                reportBasisError(state, new Error(msg.message));
+            }
+            return;
+        }
+        case 'planeReady':
+        case 'planeError': {
+            if (msg.basisId !== b.id) return;
+            const waiter = b.planeWaiters.get(msg.planeId);
+            b.planeWaiters.delete(msg.planeId);
+            // Older planes the worker has replaced resolve too: their maps were built
+            if (msg.type === 'planeReady') waiter?.resolve({ planeId: msg.planeId, timings: msg.timings });
+            else {
+                const error = new Error(msg.message);
+                waiter?.reject(error);
+                if (b.plane?.id === msg.planeId) reportBasisError(state, error);
+            }
+            return;
+        }
+        case 'slice':
+        case 'sliceError': {
+            const pending = b.slices.get(msg.requestId);
+            if (!pending) return;
+            b.slices.delete(msg.requestId);
+            if (msg.type === 'slice') {
+                pending.resolve({
+                    data: msg.data, width: msg.width, height: msg.height,
+                    axis: msg.axis, index: msg.index, source: msg.source
+                });
+            } else {
+                pending.reject(new Error(msg.message));
+            }
+            return;
+        }
+        default:
+            return;
+    }
+}
+
+function applyBasisFrame(state, msg, request) {
+    const b = state.basis;
+    if (msg.positions) {
+        uploadBasisMesh(state, msg.positions, msg.normals, msg.vertexCount);
+        b.meshKey = request.meshKey;
+    }
+    if (msg.slice) {
+        state.basisSlice = { ...msg.slice, key: `${msg.slice.axis}:${msg.slice.index}` };
+        state._sliceKey = null;
+        b.sliceKey = request.sliceKey;
+        if (state._hoverPos) updateSliceReadout(state, state._hoverPos.x, state._hoverPos.y);
+    }
+    if (!b.firstFrame) {
+        b.firstFrame = true;
+        hideLoading(state);
+    }
+    requestRender(state);
+    state.options.onFrame?.({
+        seq: msg.seq, sigma: msg.sigma, threshold: msg.threshold, vertexCount: msg.vertexCount,
+        hasMesh: !!msg.positions, hasSlice: !!msg.slice, timings: msg.timings
+    });
+}
+
+// Positions and normals arrive with spare capacity; upload only the used part.
+// No SH buffer: setShArrays(state, false) supplies constant, fully lit SH.
+function uploadBasisMesh(state, positions, normals, vertexCount) {
+    const gl = state.gl;
+    if (!gl) return;
+    const n = vertexCount * 3;
+    gl.bindBuffer(gl.ARRAY_BUFFER, state.posBuffer);
+    gl.bufferData(gl.ARRAY_BUFFER, positions.subarray(0, n), gl.DYNAMIC_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER, state.normBuffer);
+    gl.bufferData(gl.ARRAY_BUFFER, normals.subarray(0, n), gl.DYNAMIC_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER, null);
+    state.mesh = { vertexCount };
+    state._pickDirty = true;
+}
+
+function failBasisLoad(state, error) {
+    const b = state.basis;
+    showLoading(state, 0, 'Error: ' + error.message);
+    if (b?.pendingLoad) {
+        const pending = b.pendingLoad;
+        b.pendingLoad = null;
+        pending.reject(error);
+    }
+    reportBasisError(state, error);
+}
+
+function reportBasisError(state, error) {
+    console.error('Isosurface basis:', error);
+    // Before the first frame the overlay still says what it was waiting for; say why it stopped.
+    if (state.basis?.ready && !state.basis.firstFrame) showLoading(state, 0, 'Error: ' + error.message);
+    state.options.onError?.(error);
+}
+
+function onBasisWorkerError(state, event) {
+    const b = state.basis;
+    if (!b || state.disposed) return;
+    event.preventDefault?.();
+    b.scheduler.abandon();
+    b.lastRequestKey = null;
+    const error = new Error(event.message || 'Basis worker failed');
+    // Requests in flight get no reply from a failed worker
+    rejectBasisRequests(state, error);
+    if (!b.ready) failBasisLoad(state, error);
+    else reportBasisError(state, error);
 }
 
 // ── State factory ───────────────────────────────────────────────────────────
@@ -223,7 +865,7 @@ function createState(elementId, container, dotNetRef, fileUrl, options) {
         storageKey: options?.storageKey || null,
 
         // MRC
-        header: null, volumeData: null,
+        header: null, volumeData: null, basisSlice: null,
         stats: { min: 0, max: 1, mean: 0, std: 1 },
         dims: { x: 0, y: 0, z: 0 },
         pixelSize: { x: 1, y: 1, z: 1 },
@@ -266,11 +908,16 @@ function createState(elementId, container, dotNetRef, fileUrl, options) {
             panX: globalCamera.panX,
             panY: globalCamera.panY
         },
-        cameraSynced: true,
-        isoSynced: true,
+        cameraSynced: options?.syncCamera ?? true,
+        isoSynced: options?.syncThreshold ?? true,
 
         // Worker
         worker: null,
+
+        // Basis (morph) mode: null, or see enterBasisMode
+        basis: null,
+        _pickDirty: false, // basis mode renders the pick pass only when the tooltip reads it
+        disposed: false,
 
         // UI
         toolbar: {},
@@ -296,7 +943,13 @@ function createState(elementId, container, dotNetRef, fileUrl, options) {
             minWidth: options?.minWidth || 400,
             minHeight: options?.minHeight || 400,
             showEulerAngles: options?.showEulerAngles ?? true,
-            miniMode: options?.miniMode ?? false
+            miniMode: options?.miniMode ?? false,
+            releaseContextOnDispose: options?.releaseContextOnDispose ?? false,
+            // Basis mode callbacks (JS API only)
+            onBasisProgress: typeof options?.onBasisProgress === 'function' ? options.onBasisProgress : null,
+            onFrame: typeof options?.onFrame === 'function' ? options.onFrame : null,
+            onThresholdChange: typeof options?.onThresholdChange === 'function' ? options.onThresholdChange : null,
+            onError: typeof options?.onError === 'function' ? options.onError : null
         }
     };
 }
@@ -456,31 +1109,38 @@ function createToolbar(state, miniOverride) {
         threshInput.style.cssText = 'width:72px; height:24px; font-size:11px; font-family:monospace; border:1px solid var(--colorNeutralStroke1); border-radius:4px; padding:0 4px; text-align:right; background:var(--colorNeutralBackground1); color:var(--colorNeutralForeground1);';
     }
 
-    // Slider drag → update display only
+    // Slider drag → update display only (basis mode re-contours live: requests coalesce)
     slider.addEventListener('input', () => {
         const pct = parseFloat(slider.value) / 100;
         const val = state.stats.min + pct * (state.stats.max - state.stats.min);
         state.threshold = val;
-        if (threshInput) threshInput.value = formatThresholdValue(val);
+        if (state.basis) setBasisThresholdFromUI(state, val, false);
+        if (threshInput) threshInput.value = thresholdDisplayValue(state);
     });
 
     // Slider release → regenerate mesh + broadcast + save
     slider.addEventListener('change', () => {
         const pct = parseFloat(slider.value) / 100;
         state.threshold = state.stats.min + pct * (state.stats.max - state.stats.min);
-        if (threshInput) threshInput.value = formatThresholdValue(state.threshold);
+        if (state.basis) setBasisThresholdFromUI(state, state.threshold, true);
+        if (threshInput) threshInput.value = thresholdDisplayValue(state);
         if (state.header) regenerateMesh(state);
         if (state.isoSynced) broadcastThreshold(state.elementId, state.threshold);
         scheduleSave(state);
     });
 
-    // Number input → regenerate + broadcast + save (full mode only)
+    // Number input → regenerate + broadcast + save (full mode only). Basis mode: σ.
     if (threshInput) {
         threshInput.addEventListener('change', () => {
-            const val = parseFloat(threshInput.value);
+            let val = parseFloat(threshInput.value);
             if (isNaN(val)) return;
+            if (state.basis) {
+                if (!state.basis.info) return;
+                val = sigmaToThreshold(val, state.basis.info.maskedStats);
+                setBasisThresholdFromUI(state, val, true);
+            }
             state.threshold = val;
-            threshInput.value = formatThresholdValue(val);
+            threshInput.value = thresholdDisplayValue(state);
             const range = state.stats.max - state.stats.min;
             if (range > 0) {
                 slider.value = ((val - state.stats.min) / range) * 100;
@@ -660,6 +1320,7 @@ function createToolbar(state, miniOverride) {
         state.toolbar.resetBtn = resetBtn;
     }
 
+    if (state.basis) applyBasisToolbar(state);
     return toolbar;
 }
 
@@ -693,10 +1354,11 @@ function createLockToggle(initialActive, onToggle) {
         onToggle(active);
     });
 
-    btn.setActive = (value) => {
+    // notify: false only restyles; the caller updates the state the handler would.
+    btn.setActive = (value, { notify = true } = {}) => {
         active = value;
         applyStyle();
-        onToggle(active);
+        if (notify) onToggle(active);
     };
 
     return btn;
@@ -886,7 +1548,16 @@ function applyModeUI(state) {
     if (t.contrastSlider) t.contrastSlider.root.style.display = is2D ? '' : 'none';
     if (t.contrastLoInput) t.contrastLoInput.style.display = is2D ? '' : 'none';
     if (t.contrastHiInput) t.contrastHiInput.style.display = is2D ? '' : 'none';
-    if (t.threshLabel) t.threshLabel.textContent = is2D ? 'Contrast' : 'Threshold';
+    if (t.threshLabel) {
+        t.threshLabel.textContent = is2D ? 'Contrast' : 'Threshold';
+        if (state.basis && !is2D) {
+            // The header is uppercased; keep σ lowercase (Σ would read as a sum)
+            const sigma = document.createElement('span');
+            sigma.style.textTransform = 'none';
+            sigma.textContent = ' (σ)';
+            t.threshLabel.appendChild(sigma);
+        }
+    }
     if (t.eulerDisplay) t.eulerDisplay.style.display = is2D ? 'none' : '';
     if (t.resetBtn) t.resetBtn.title = is2D ? 'Center slice' : 'Reset camera';
     if (t.modeBtn) t.modeBtn.setMode(state.viewMode);
@@ -904,9 +1575,12 @@ function applyView(state, mode, slice) {
     if (prevMode !== mode) {
         applyModeUI(state);
         if (state._tooltip) state._tooltip.style.display = 'none';
-        if (mode === '3d' && state._meshDirty) regenerateMesh(state);
+        // Basis mode: 3D needs the current mesh, 2D the displayed slice of the composite
+        if (state.basis) requestBasisFrame(state);
+        else if (mode === '3d' && state._meshDirty) regenerateMesh(state);
     } else {
         updateSliceUI(state);
+        if (state.basis) requestBasisFrame(state); // a synced viewer moved the slice
     }
     requestRender(state);
 }
@@ -928,6 +1602,7 @@ function sliceIndex(state, axis) {
 function setSlicePosition(state, axis, posA) {
     state.slicePos = { ...state.slicePos, [axis]: posA };
     updateSliceUI(state);
+    if (state.basis) requestBasisFrame(state); // the worker cuts each displayed slice
     if (state._hoverPos) updateSliceReadout(state, state._hoverPos.x, state._hoverPos.y);
     requestRender(state);
     if (state.cameraSynced) broadcastView(state.elementId, state);
@@ -1325,7 +2000,12 @@ function uploadSlice(state) {
     const data = state.volumeData;
     const w = state.dims[axes.h], h = state.dims[axes.v];
     let pixels;
-    if (mode === 'xy') {
+    if (state.basis) {
+        // Basis mode gets each slice from the worker; until this one arrives, the last stays up
+        const s = state.basisSlice;
+        if (!s || s.key !== key || s.width !== w || s.height !== h) return;
+        pixels = s.data;
+    } else if (mode === 'xy') {
         pixels = data.subarray(k * nx * ny, (k + 1) * nx * ny);
     } else {
         pixels = new Float32Array(w * h);
@@ -1353,7 +2033,9 @@ function uploadSlice(state) {
 function renderSlice(state) {
     const gl = state.gl;
     state._sliceRect = null;
-    if (!state.sliceProgram || !state.volumeData || !state.header || !state.contrast) return;
+    // Basis mode draws once the worker has cut a slice of this orientation (its index may lag)
+    const hasData = state.basis ? state.basisSlice?.axis === state.viewMode : !!state.volumeData;
+    if (!state.sliceProgram || !hasData || !state.header || !state.contrast) return;
 
     uploadSlice(state);
 
@@ -1389,7 +2071,7 @@ function updateSliceReadout(state, cssX, cssY) {
     if (!status) return;
     state._hoverPos = cssX == null ? null : { x: cssX, y: cssY };
     const r = state._sliceRect;
-    if (cssX == null || !r || !state.volumeData) { status.clear(); return; }
+    if (cssX == null || !r || !(state.basis ? state.basisSlice : state.volumeData)) { status.clear(); return; }
 
     const u = (cssX - r.left) / r.width;
     const v = 1 - (cssY - r.top) / r.height;
@@ -1398,18 +2080,24 @@ function updateSliceReadout(state, cssX, cssY) {
     const axes = SLICE_AXES[state.viewMode];
     const ih = Math.floor(u * state.dims[axes.h]);
     const iv = Math.floor(v * state.dims[axes.v]);
-    const vox = sliceVoxel(state.viewMode, sliceIndex(state, axes.n), ih, iv);
+    const k = sliceIndex(state, axes.n);
+    const vox = sliceVoxel(state.viewMode, k, ih, iv);
     const { x: nx, y: ny } = state.dims;
-    const value = state.volumeData[vox.z * nx * ny + vox.y * nx + vox.x];
+    let value = null;
+    if (!state.basis) value = state.volumeData[vox.z * nx * ny + vox.y * nx + vox.x];
+    else if (state.basisSlice.key === `${state.viewMode}:${k}`) value = state.basisSlice.data[iv * state.basisSlice.width + ih];
     const toA = (axis) => ((vox[axis] - state.dims[axis] * 0.5) * state.pixelSize[axis]).toFixed(1);
 
     status.voxel.textContent = `${vox.x + 1}, ${vox.y + 1}, ${vox.z + 1}`;
     status.angstrom.textContent = `${toA('x')}, ${toA('y')}, ${toA('z')}`;
-    status.value.textContent = formatThresholdValue(value);
+    // Basis mode: blank until the worker has cut this slice
+    status.value.textContent = value === null ? '' : formatThresholdValue(value);
 }
 
 function bakeSH(state) {
     const gl = state.gl;
+    // Never in basis mode: every latent change would re-bake (see setConstantSH)
+    if (state.basis) return;
     if (!gl || !state.bakeProgram || !state.mesh || state.mesh.vertexCount === 0 || !state.volumeData) return;
     state.occTexture = bakeSHCoefficients(
         gl, { program: state.bakeProgram, vao: state.bakeVAO, transformFeedback: state.transformFeedback, uniforms: state.bakeUniforms },
@@ -1449,6 +2137,21 @@ function renderScene(state) {
 
     if (!state.mesh || state.mesh.vertexCount === 0) return;
 
+    bindMeshProgram(state, w, h);
+
+    gl.bindVertexArray(state.vao);
+    gl.drawArrays(gl.TRIANGLES, 0, state.mesh.vertexCount);
+    gl.bindVertexArray(null);
+
+    // Pick pass — only when not dragging (tooltip is hidden during drag). Basis mode
+    // redraws on every latent change, so it defers the pass until the tooltip reads it.
+    if (state.basis) state._pickDirty = true;
+    else if (state.pickFBO && !state._isDragging) drawPickPass(state, w, h);
+}
+
+// Program + uniforms for the mesh (shared by the colour pass and the pick pass).
+function bindMeshProgram(state, w, h) {
+    const gl = state.gl;
     gl.useProgram(state.program);
 
     const aspect = w / h;
@@ -1472,21 +2175,30 @@ function renderScene(state) {
         state.dims.z * state.pixelSize.z
     );
     gl.uniform1f(state.uniforms.modelExtent, maxExtent * 0.5);
+    if (state.basis) setConstantSH(gl);
+}
 
+function drawPickPass(state, w, h) {
+    const gl = state.gl;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, state.pickFBO);
+    gl.viewport(0, 0, w, h);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.bindVertexArray(state.vao);
     gl.drawArrays(gl.TRIANGLES, 0, state.mesh.vertexCount);
     gl.bindVertexArray(null);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+}
 
-    // Pick pass — only when not dragging (tooltip is hidden during drag)
-    if (state.pickFBO && !state._isDragging) {
-        gl.bindFramebuffer(gl.FRAMEBUFFER, state.pickFBO);
-        gl.viewport(0, 0, w, h);
-        gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-        gl.bindVertexArray(state.vao);
-        gl.drawArrays(gl.TRIANGLES, 0, state.mesh.vertexCount);
-        gl.bindVertexArray(null);
-        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    }
+// Basis mode's deferred pick pass, drawn right before a tooltip readback.
+function renderPickPassIfDirty(state) {
+    if (!state._pickDirty) return;
+    state._pickDirty = false;
+    const gl = state.gl;
+    const w = state.canvas.width, h = state.canvas.height;
+    if (!gl || !state.program || !state.pickFBO || !state.mesh || state.mesh.vertexCount === 0 || w === 0 || h === 0) return;
+    bindMeshProgram(state, w, h);
+    drawPickPass(state, w, h);
+    gl.viewport(0, 0, w, h);
 }
 
 // ── Camera ──────────────────────────────────────────────────────────────────
@@ -1697,7 +2409,8 @@ function setupMouseHandlers(state) {
             return;
         }
 
-        if (state._isDragging || !state.pickFBO || !state.mesh) {
+        // No surface, no position: the pick buffer would still hold the last surface's
+        if (state._isDragging || !state.pickFBO || !state.mesh || state.mesh.vertexCount === 0) {
             tooltip.style.display = 'none';
             return;
         }
@@ -1710,6 +2423,10 @@ function setupMouseHandlers(state) {
         state._tooltipRaf = requestAnimationFrame(() => {
             state._tooltipRaf = null;
             if (!state.gl || !state.pickFBO) return;
+            if (!state.mesh || state.mesh.vertexCount === 0 || state.viewMode !== '3d') {
+                tooltip.style.display = 'none';
+                return;
+            }
 
             const rect = state.canvas.getBoundingClientRect();
             const cssX = clientX - rect.left;
@@ -1724,6 +2441,7 @@ function setupMouseHandlers(state) {
             }
 
             const gl = state.gl;
+            renderPickPassIfDirty(state);
             const buf = new Float32Array(4);
             gl.bindFramebuffer(gl.FRAMEBUFFER, state.pickFBO);
             gl.readBuffer(gl.COLOR_ATTACHMENT1);
@@ -1951,47 +2669,7 @@ async function loadVolume(state) {
         const stats = computeStats(data);
         state.stats = stats;
 
-        // Restore settings: stored > current (re-load) > defaults
-        const isFirstLoad = !state._hasLoadedVolume;
-        state._hasLoadedVolume = true;
-        const saved = loadSettings(state.storageKey);
-        if (saved) {
-            state.threshold = saved.threshold;
-            if (saved.camera) {
-                // Apply to both instance and global so the sync
-                // callback doesn't overwrite with stale defaults
-                state.camera.orientation = [...saved.camera.orientation];
-                state.camera.distance = saved.camera.distance;
-                state.camera.panX = saved.camera.panX;
-                state.camera.panY = saved.camera.panY;
-                globalCamera.orientation = [...saved.camera.orientation];
-                globalCamera.distance = saved.camera.distance;
-                globalCamera.panX = saved.camera.panX;
-                globalCamera.panY = saved.camera.panY;
-            }
-            if (saved.viewMode && VIEW_MODES.includes(saved.viewMode)) {
-                const slice = { ...state.slicePos, ...(saved.slicePos || {}) };
-                // Mirror the camera: update global first so the lock re-sync below keeps it
-                globalView.mode = saved.viewMode;
-                globalView.slice = { ...slice };
-                applyView(state, saved.viewMode, slice);
-            }
-            if (saved.contrast) state.contrast = [...saved.contrast];
-            else if (isFirstLoad || !state.contrast) state.contrast = defaultContrast(stats);
-            if (saved.cameraSynced !== undefined)
-                state.toolbar.camLockBtn.setActive(saved.cameraSynced);
-            if (saved.isoSynced !== undefined)
-                state.toolbar.isoLockBtn.setActive(saved.isoSynced);
-        } else if (isFirstLoad) {
-            // First load with no stored settings — use defaults
-            state.threshold = 0.3 * stats.max;
-            state.contrast = defaultContrast(stats);
-            resetCamera(state);
-        } else if (!state.contrast) {
-            state.contrast = defaultContrast(stats);
-        }
-        // else: re-load in same viewer — keep current camera, threshold & contrast
-
+        restoreSettings(state, stats, 0.3 * stats.max);
         updateThresholdUI(state);
         updateContrastUI(state);
         if (state.cameraSynced) {
@@ -2000,10 +2678,11 @@ async function loadVolume(state) {
         }
 
         showLoading(state, 0.85, 'Preparing worker...');
-        if (state.worker) state.worker.terminate();
-        state.worker = new Worker('_content/Refund/js/marching-cubes-worker.js');
+        stopWorker(state);
+        const worker = new Worker('_content/Refund/js/marching-cubes-worker.js');
+        state.worker = worker;
 
-        state.worker.onmessage = (e) => {
+        worker.onmessage = (e) => {
             const msg = e.data;
             if (msg.type === 'progress') {
                 showLoading(state, 0.85 + 0.12 * (msg.percent / 100), 'Generating surface...');
@@ -2013,6 +2692,8 @@ async function loadVolume(state) {
                 showLoading(state, 0.97, 'Baking directional occlusion...');
                 // Allow browser to paint loading text, then bake synchronously on GPU
                 setTimeout(() => {
+                    // Replaced meanwhile (basis mode, another map or dispose): its overlay is not ours
+                    if (state.disposed || state.worker !== worker) return;
                     bakeSH(state);
                     hideLoading(state);
                     requestRender(state);
@@ -2041,6 +2722,51 @@ async function loadVolume(state) {
         console.error('Failed to load volume:', err);
         showLoading(state, 0, 'Error: ' + err.message);
     }
+}
+
+// Restore settings after a load: stored > current (re-load in the same viewer) > defaults.
+// Returns the stored record, if any. Basis mode takes its σ from the record itself.
+function restoreSettings(state, stats, defaultThreshold) {
+    const isFirstLoad = !state._hasLoadedVolume;
+    state._hasLoadedVolume = true;
+    const saved = loadSettings(state.storageKey);
+    if (saved) {
+        state.threshold = saved.threshold;
+        if (saved.camera) {
+            // Apply to both instance and global so the sync
+            // callback doesn't overwrite with stale defaults
+            state.camera.orientation = [...saved.camera.orientation];
+            state.camera.distance = saved.camera.distance;
+            state.camera.panX = saved.camera.panX;
+            state.camera.panY = saved.camera.panY;
+            globalCamera.orientation = [...saved.camera.orientation];
+            globalCamera.distance = saved.camera.distance;
+            globalCamera.panX = saved.camera.panX;
+            globalCamera.panY = saved.camera.panY;
+        }
+        if (saved.viewMode && VIEW_MODES.includes(saved.viewMode)) {
+            const slice = { ...state.slicePos, ...(saved.slicePos || {}) };
+            // Mirror the camera: update global first so the lock re-sync below keeps it
+            globalView.mode = saved.viewMode;
+            globalView.slice = { ...slice };
+            applyView(state, saved.viewMode, slice);
+        }
+        if (saved.contrast) state.contrast = [...saved.contrast];
+        else if (isFirstLoad || !state.contrast) state.contrast = defaultContrast(stats);
+        if (saved.cameraSynced !== undefined)
+            state.toolbar.camLockBtn.setActive(saved.cameraSynced);
+        if (saved.isoSynced !== undefined && !state.basis) // basis viewers never sync thresholds
+            state.toolbar.isoLockBtn.setActive(saved.isoSynced);
+    } else if (isFirstLoad) {
+        // First load with no stored settings — use defaults
+        state.threshold = defaultThreshold;
+        state.contrast = defaultContrast(stats);
+        resetCamera(state);
+    } else if (!state.contrast) {
+        state.contrast = defaultContrast(stats);
+    }
+    // else: re-load in same viewer — keep current camera, threshold & contrast
+    return saved;
 }
 
 function computeStats(data) {
@@ -2076,6 +2802,10 @@ function uploadMesh(state, positions, normals) {
 }
 
 function regenerateMesh(state) {
+    if (state.basis) {
+        requestBasisFrame(state);
+        return;
+    }
     if (!state.worker) return;
     if (state.viewMode !== '3d') {
         state._meshDirty = true;
@@ -2083,7 +2813,8 @@ function regenerateMesh(state) {
     }
     state._meshDirty = false;
     showLoading(state, 0.85, 'Generating surface...');
-    state.worker.postMessage({ type: 'generate', threshold: state.threshold });
+    // Only LOD 0 is drawn here; the coarser LODs are for TomogramViewerJs
+    state.worker.postMessage({ type: 'generate', threshold: state.threshold, lods: false });
 }
 
 function updateThresholdUI(state) {
@@ -2093,8 +2824,14 @@ function updateThresholdUI(state) {
         state.toolbar.slider.value = ((state.threshold - state.stats.min) / range) * 100;
     }
     if (state.toolbar.threshInput) {
-        state.toolbar.threshInput.value = formatThresholdValue(state.threshold);
+        state.toolbar.threshInput.value = thresholdDisplayValue(state);
     }
+}
+
+// The number shown in the threshold box: map units, or σ in basis mode.
+function thresholdDisplayValue(state) {
+    if (state.basis) return Number.isFinite(state.basis.sigma) ? state.basis.sigma.toFixed(2) : '';
+    return formatThresholdValue(state.threshold);
 }
 
 function formatThresholdValue(val) {

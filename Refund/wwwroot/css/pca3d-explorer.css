@@ -1,0 +1,291 @@
+/* pca3d explorer (Refund/wwwroot/js/pca3d-explorer.js), injected once per document by the explorer.
+   Every selector lives under .pca3d-x; colours, type and radii are Fluent tokens, so the explorer follows Relay's
+   light and dark themes. The host (BeamPca3DExpandedView's .pca3d-explorer) is the size container "pca3d". */
+
+.pca3d-x {
+    position: relative;
+    display: grid;
+    grid-template-columns: minmax(360px, 1.15fr) minmax(320px, 1fr) minmax(280px, 340px);
+    /* The side panel runs down beside the strip, which follows the plot and viewer directly: the flexible last row
+       takes whatever of the side panel's height the plot row does not. */
+    grid-template-rows: auto auto auto 1fr;
+    grid-template-areas:
+        "bars bars bars"
+        "tools tools tools"
+        "plot viewer side"
+        "strip strip side";
+    gap: 8px;
+    align-items: start;
+    min-width: 0;
+    color: var(--colorNeutralForeground1);
+    font-family: var(--fontFamilyBase);
+    font-size: var(--fontSizeBase300);
+    line-height: var(--lineHeightBase300, 20px);
+}
+
+.pca3d-x [hidden] { display: none !important; }
+
+
+.pca3d-x .pca3d-panel {
+    background: var(--colorNeutralBackground1);
+    border: 1px solid var(--colorNeutralStroke2);
+    border-radius: var(--borderRadiusMedium);
+    padding: 8px;
+    min-width: 0;
+    box-sizing: border-box;
+}
+
+.pca3d-x .pca3d-secondary { color: var(--colorNeutralForeground3); }
+.pca3d-x .pca3d-hint { margin: 4px 0 0; font-size: var(--fontSizeBase200); }
+.pca3d-x .pca3d-placeholder { margin: 0; padding: 24px 8px; color: var(--colorNeutralForeground3); }
+.pca3d-x h3 { margin: 0 0 6px; font-size: var(--fontSizeBase300); font-weight: var(--fontWeightSemibold, 600); }
+.pca3d-x h4 { margin: 8px 0 4px; font-size: var(--fontSizeBase200); font-weight: var(--fontWeightSemibold, 600); }
+
+/* Message bars */
+.pca3d-x .pca3d-bars { grid-area: bars; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.pca3d-x .pca3d-bars:empty { display: none; }
+.pca3d-x .pca3d-bar { width: 100%; box-sizing: border-box; }
+.pca3d-x .pca3d-progress-box { display: flex; flex-direction: column; gap: 4px; min-width: 240px; }
+.pca3d-x .pca3d-progress { width: 100%; min-width: 200px; }
+
+/* Toolbar */
+.pca3d-x .pca3d-tools { grid-area: tools; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; min-width: 0; }
+.pca3d-x .pca3d-tools:empty { display: none; }
+.pca3d-x .pca3d-axis-pick { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; max-width: 100%; }
+/* One axis, its label and dropdowns: wraps as a unit. */
+.pca3d-x .pca3d-axis-role { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; }
+.pca3d-x .pca3d-axis-pick fluent-dropdown { min-width: 150px; }
+.pca3d-x .pca3d-tool-pick { display: inline-flex; align-items: center; gap: 6px; }
+.pca3d-x .pca3d-tool-pick fluent-dropdown { min-width: 110px; }
+
+/* Plot */
+.pca3d-x .pca3d-plot-options { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-bottom: 4px; }
+.pca3d-x .pca3d-plot-options:not(:has(> :not([hidden]))) { display: none; }
+/* The plot and the map panels stretch to the taller of the two; the map takes the height left. */
+.pca3d-x .pca3d-plot-panel { grid-area: plot; align-self: stretch; }
+.pca3d-x .pca3d-plot-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 640px) 64px;
+    grid-template-rows: 64px auto;
+    grid-template-areas: "mx corner" "plot my";
+    justify-content: start;
+    min-width: 0;
+}
+.pca3d-x .pca3d-cell { position: relative; min-width: 0; }
+.pca3d-x .pca3d-cell-mx { grid-area: mx; height: 64px; }
+.pca3d-x .pca3d-cell-corner { grid-area: corner; }
+.pca3d-x .pca3d-cell-plot { grid-area: plot; aspect-ratio: 1; }
+.pca3d-x .pca3d-cell-my { grid-area: my; width: 64px; }
+.pca3d-x .pca3d-cell canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.pca3d-x .pca3d-cell-plot canvas:focus-visible { outline: 2px solid var(--colorStrokeFocus2, var(--colorBrandStroke1)); outline-offset: 1px; }
+.pca3d-x[data-dims="1"] .pca3d-plot-grid { grid-template-columns: minmax(0, 640px); grid-template-rows: auto; grid-template-areas: "plot"; }
+.pca3d-x[data-dims="1"] .pca3d-cell-mx,
+.pca3d-x[data-dims="1"] .pca3d-cell-my,
+.pca3d-x[data-dims="1"] .pca3d-cell-corner { display: none; }
+.pca3d-x[data-dims="1"] .pca3d-cell-plot { aspect-ratio: 3 / 2; }
+/* The Slab tool draws on the marginal histograms only. */
+.pca3d-x[data-dims="2"][data-tool="slab"] .pca3d-cell-mx,
+.pca3d-x[data-dims="2"][data-tool="slab"] .pca3d-cell-my { background: var(--colorBrandBackground2); border-radius: var(--borderRadiusSmall, 2px); }
+.pca3d-x .pca3d-legend {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 2px 16px;
+    margin-top: 6px; font-size: var(--fontSizeBase200); color: var(--colorNeutralForeground2);
+}
+.pca3d-x .pca3d-legend-contours { color: var(--colorNeutralForeground2); }
+
+/* Viewer */
+.pca3d-x .pca3d-viewer-panel { grid-area: viewer; align-self: stretch; display: flex; flex-direction: column; gap: 6px; }
+.pca3d-x .pca3d-viewer { position: relative; flex: 1 0 auto; width: 100%; aspect-ratio: 1; min-height: 320px; min-width: 0; }
+.pca3d-x .pca3d-readout { display: flex; flex-direction: column; gap: 4px; font-size: var(--fontSizeBase200); }
+.pca3d-x .pca3d-readout-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; min-height: 24px; }
+.pca3d-x .pca3d-readout-source { font-weight: var(--fontWeightSemibold, 600); }
+.pca3d-x .pca3d-readout-count { color: var(--colorNeutralForeground3); }
+.pca3d-x .pca3d-readout-values { display: flex; flex-wrap: wrap; gap: 2px 12px; font-variant-numeric: tabular-nums; }
+.pca3d-x .pca3d-z-label { color: var(--colorNeutralForeground2); }
+.pca3d-x .pca3d-z-hidden { color: var(--colorNeutralForeground3); }
+.pca3d-x .pca3d-z-hidden .pca3d-z-label { color: var(--colorNeutralForeground3); }
+
+/* Side panel */
+.pca3d-x .pca3d-side { grid-area: side; display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; align-items: start; }
+.pca3d-x .pca3d-side:empty { display: none; }
+.pca3d-x .pca3d-side > section, .pca3d-x .pca3d-side > div { min-width: 0; }
+.pca3d-x .pca3d-gate-list { display: flex; flex-direction: column; gap: 2px; }
+.pca3d-x .pca3d-gate-row {
+    display: grid;
+    grid-template-columns: 22px minmax(0, 1fr) auto auto;
+    grid-template-areas:
+        "num name invert menu"
+        ". meta meta meta"
+        ". counts counts counts";
+    align-items: center;
+    gap: 2px 6px;
+    padding: 4px;
+    border-radius: var(--borderRadiusMedium);
+}
+.pca3d-x .pca3d-gate-row:hover { background: var(--colorNeutralBackground1Hover, var(--colorNeutralBackground2)); }
+.pca3d-x .pca3d-gate-row > .pca3d-gate-number { grid-area: num; }
+.pca3d-x .pca3d-gate-row > fluent-text-input { grid-area: name; min-width: 0; width: 100%; }
+.pca3d-x .pca3d-gate-row > fluent-toggle-button { grid-area: invert; }
+.pca3d-x .pca3d-gate-row > .pca3d-gate-menu { grid-area: menu; }
+.pca3d-x .pca3d-gate-meta { grid-area: meta; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: var(--fontSizeBase200); }
+.pca3d-x .pca3d-gate-counts { grid-area: counts; font-size: var(--fontSizeBase200); font-variant-numeric: tabular-nums; color: var(--colorNeutralForeground2); }
+.pca3d-x .pca3d-gate-counts.pca3d-empty { color: var(--colorPaletteRedForeground1, var(--colorStatusDangerForeground1, #c50f1f)); }
+.pca3d-x .pca3d-gate-number {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    color: #ffffff;
+    font-size: var(--fontSizeBase200);
+    font-weight: var(--fontWeightSemibold, 600);
+    text-shadow: 0 0 2px rgba(0, 0, 0, 0.55);
+    flex: none;
+}
+.pca3d-x .pca3d-swatch { display: inline-block; width: 12px; height: 12px; border-radius: 50%; }
+
+.pca3d-x .pca3d-filter-rows { display: flex; flex-direction: column; gap: 8px; }
+.pca3d-x .pca3d-signal-scale { display: flex; flex-direction: column; gap: 4px; }
+.pca3d-x .pca3d-signal-scale .histogram-range-inputs { margin-bottom: 0; }
+.pca3d-x .pca3d-signal-scale fluent-text-input { width: 100%; min-width: 0; }
+.pca3d-x .pca3d-signal-scale .histogram-container { height: 84px; }
+.pca3d-x .pca3d-halves { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+
+.pca3d-x .pca3d-counts { font-variant-numeric: tabular-nums; }
+.pca3d-x .pca3d-count-value { text-align: right; font-weight: var(--fontWeightSemibold, 600); }
+/* Counts: the label column takes the rest and cuts long selection names; numbers right-aligned in their columns. */
+.pca3d-x .pca3d-count-table { width: 100%; border-collapse: collapse; table-layout: auto; }
+.pca3d-x .pca3d-count-table th, .pca3d-x .pca3d-count-table td { padding: 1px 0 1px 12px; text-align: right; white-space: nowrap; font-weight: normal; }
+.pca3d-x .pca3d-count-table th:first-child { padding-left: 0; text-align: left; width: 100%; max-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.pca3d-x .pca3d-count-table thead th { color: var(--colorNeutralForeground3); font-size: var(--fontSizeBase200); }
+.pca3d-x .pca3d-count-table td:last-child { color: var(--colorNeutralForeground2); }
+.pca3d-x .pca3d-count-selected th, .pca3d-x .pca3d-count-selected td:not(:last-child),
+.pca3d-x .pca3d-count-complement td:not(:last-child) { font-weight: var(--fontWeightSemibold, 600); }
+.pca3d-x .pca3d-count-gate th { padding-left: 12px; color: var(--colorNeutralForeground2); }
+.pca3d-x .pca3d-count-eligible { margin-top: 4px; font-size: var(--fontSizeBase200); }
+
+.pca3d-x .pca3d-export { display: flex; flex-direction: column; align-items: flex-start; }
+.pca3d-x .pca3d-export-wrap { display: inline-block; }
+
+.pca3d-x .pca3d-exports-list { display: flex; flex-direction: column; gap: 6px; font-size: var(--fontSizeBase200); }
+.pca3d-x .pca3d-export-row { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 4px; border-radius: var(--borderRadiusMedium); }
+.pca3d-x .pca3d-export-row:hover { background: var(--colorNeutralBackground1Hover, var(--colorNeutralBackground2)); }
+.pca3d-x .pca3d-export-head { display: flex; align-items: center; gap: 8px; }
+.pca3d-x .pca3d-export-name { font-weight: var(--fontWeightSemibold, 600); font-size: var(--fontSizeBase300); }
+
+/* Component strip */
+.pca3d-x .pca3d-strip { grid-area: strip; display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; }
+.pca3d-x .pca3d-card {
+    flex: 0 0 auto;
+    width: calc(3 * 72px + 2 * 4px + 2 * 8px + 2px);
+    box-sizing: border-box;
+    padding: 8px;
+    background: var(--colorNeutralBackground1);
+    border: 1px solid var(--colorNeutralStroke2);
+    border-radius: var(--borderRadiusMedium);
+    cursor: default;
+}
+.pca3d-x .pca3d-card:hover, .pca3d-x .pca3d-card:focus-visible { border-color: var(--colorNeutralStroke1); }
+.pca3d-x .pca3d-card:focus-visible { outline: 2px solid var(--colorStrokeFocus2, var(--colorBrandStroke1)); outline-offset: 1px; }
+/* Unresolved components: the slices fade; the label and the warning badge stay readable. */
+.pca3d-x .pca3d-card[data-resolved="false"]:not([data-source="mean"]) .pca3d-card-slices { opacity: 0.55; }
+.pca3d-x .pca3d-card-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 6px; }
+.pca3d-x .pca3d-card-label { font-weight: var(--fontWeightSemibold, 600); }
+.pca3d-x .pca3d-card-slices { display: flex; gap: 4px; }
+.pca3d-x .pca3d-slice {
+    width: 72px;
+    height: 72px;
+    display: block;
+    image-rendering: pixelated;
+    background: var(--colorNeutralBackground3, var(--colorNeutralBackground2));
+    border-radius: 2px;
+}
+.pca3d-x .pca3d-card-slices[data-state="error"] .pca3d-slice { opacity: 0.3; }
+
+/* Export dialog */
+.pca3d-x .pca3d-dialog-content { display: flex; flex-direction: column; gap: 12px; min-width: min(420px, 80vw); }
+.pca3d-x .pca3d-dialog-gates { display: flex; flex-direction: column; gap: 4px; }
+.pca3d-x .pca3d-dialog-gate { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; gap: 8px; align-items: center; font-variant-numeric: tabular-nums; }
+.pca3d-x .pca3d-dialog-gate-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pca3d-x .pca3d-dialog-outputs { display: flex; flex-direction: column; gap: 2px; }
+.pca3d-x .pca3d-dialog-content fluent-text-input { width: 100%; }
+.pca3d-x .pca3d-dialog-error { margin: 0; color: var(--colorPaletteRedForeground1, var(--colorStatusDangerForeground1, #c50f1f)); }
+
+/* Added for the review fixes */
+.pca3d-x .pca3d-sr-only {
+    position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; border: 0;
+    overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap;
+}
+.pca3d-x .pca3d-line-sample { display: inline-block; vertical-align: middle; color: var(--colorNeutralForeground1); }
+.pca3d-x .pca3d-counts .pca3d-export { margin-top: 10px; }
+.pca3d-x .pca3d-exports-items { display: flex; flex-direction: column; gap: 6px; }
+.pca3d-x .pca3d-dialog-note { margin: 0; }
+.pca3d-x .pca3d-dialog-warning { margin: 0; color: var(--colorStatusWarningForeground1, var(--colorPaletteDarkOrangeForeground1, #8a3707)); }
+
+/* Symmetry sites (round 3): the axis picker, card closure lines, pose modes, pin markers, site counts */
+.pca3d-x .pca3d-axis-picker { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
+/* One line per option ("Σ± all sites (signed) · recommended" must not wrap inside its dropdown). */
+.pca3d-x .pca3d-axis-picker fluent-dropdown { min-width: 0; white-space: nowrap; }
+.pca3d-x .pca3d-axis-picker fluent-option { white-space: nowrap; }
+.pca3d-x .pca3d-axis-picker fluent-dropdown:first-child { min-width: 150px; }
+.pca3d-x .pca3d-axis-picker fluent-dropdown + fluent-dropdown { min-width: 120px; }
+.pca3d-x .pca3d-closure {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    margin-top: 6px;
+    font-size: var(--fontSizeBase200, 12px);
+    line-height: var(--lineHeightBase200, 16px);
+    color: var(--colorNeutralForeground2);
+}
+.pca3d-x .pca3d-closure-line[title] { cursor: help; text-decoration: underline dotted var(--colorNeutralStroke1); text-underline-offset: 2px; }
+.pca3d-x .pca3d-closure-status { color: var(--colorNeutralForeground3); }
+.pca3d-x .pca3d-poses { display: flex; flex-direction: column; gap: 2px; margin: 0 0 6px; font-size: var(--fontSizeBase200); }
+.pca3d-x .pca3d-dialog-poses { margin: 0; font-size: var(--fontSizeBase300); }
+.pca3d-x .pca3d-pin-mate { display: inline-block; vertical-align: middle; color: var(--colorNeutralForeground1); }
+.pca3d-x .pca3d-counts-head { display: flex; align-items: baseline; gap: 8px; }
+.pca3d-x .pca3d-counting { font-size: var(--fontSizeBase200); font-weight: normal; }
+.pca3d-x .pca3d-gate-shared:empty { display: none; }
+.pca3d-x .pca3d-readout-values.pca3d-readout-lines { flex-direction: column; gap: 2px; }
+.pca3d-x .pca3d-dialog-written { display: flex; flex-direction: column; gap: 6px; }
+.pca3d-x .pca3d-dialog-written:empty { display: none; }
+
+/* The modal dialog lives in the top layer; its host must not take a grid cell. */
+.pca3d-x > .pca3d-export-dialog { position: absolute; }
+
+/* Container layouts last: their rules have the same specificity as the ones above, so they must come after them.
+   Two columns down to 640 px, so the map stays beside the plot it follows (Relay's log panel alone takes 690 px). */
+@container pca3d (max-width: 1400px) {
+    .pca3d-x {
+        grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+        grid-template-rows: none;
+        grid-template-areas:
+            "bars bars"
+            "tools tools"
+            "plot viewer"
+            "side side"
+            "strip strip";
+    }
+    .pca3d-x .pca3d-side { grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
+}
+
+@container pca3d (max-width: 900px) {
+    .pca3d-x .pca3d-viewer { min-height: 240px; }
+}
+
+/* Narrow: the axis pickers' dropdowns give up their minimum widths (each axis still wraps as a unit). */
+@container pca3d (max-width: 760px) {
+    .pca3d-x .pca3d-axis-pick fluent-dropdown,
+    .pca3d-x .pca3d-axis-picker fluent-dropdown:first-child,
+    .pca3d-x .pca3d-axis-picker fluent-dropdown + fluent-dropdown { min-width: 0; }
+}
+
+@container pca3d (max-width: 640px) {
+    .pca3d-x {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-areas: "bars" "tools" "plot" "viewer" "side" "strip";
+    }
+    /* Under the plot, small enough to stay in view with it while hovering. */
+    .pca3d-x .pca3d-viewer { width: min(100%, 50vh, 420px); min-height: 0; margin-inline: auto; }
+}

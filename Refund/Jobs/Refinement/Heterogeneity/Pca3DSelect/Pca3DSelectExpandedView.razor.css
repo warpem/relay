@@ -1,0 +1,9 @@
+.pca3d-select-view { width: 100%; min-width: 0; display: flex; flex-direction: column; gap: 1rem; }
+.pca3d-select-table { border-collapse: collapse; width: max-content; max-width: 100%; }
+.pca3d-select-table th, .pca3d-select-table td { padding: 0.25rem 0.75rem; text-align: left; border-bottom: 1px solid var(--colorNeutralStroke2); }
+.pca3d-select-table th { color: var(--colorNeutralForeground3); font-weight: normal; }
+.pca3d-select-table .number { text-align: right; font-variant-numeric: tabular-nums; }
+.pca3d-select-swatch { display: inline-block; width: 0.75rem; height: 0.75rem; border-radius: 2px; margin-right: 0.5rem; vertical-align: middle; }
+.pca3d-select-references { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.pca3d-select-reference { display: flex; flex-direction: column; gap: 0.25rem; padding: 0.5rem; max-width: 216px; }
+.pca3d-select-mode { color: var(--colorNeutralForeground2); max-width: 60rem; }

@@ -24,6 +24,7 @@ public static class PortColors
         // Particles & classification (blue-purple)
         [typeof(ParticleSet)] = "#4878D0",
         [typeof(TemplateSet)] = "#8860B8",
+        [typeof(Pca3DModel)] = "#6A68D8",
 
         // Masks (rose)
         [typeof(Mask)] = "#D05878",

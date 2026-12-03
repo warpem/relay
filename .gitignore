@@ -16,6 +16,8 @@ bld/
 [Bb]in/
 [Oo]bj/
 testdata/
+# Checked-in test fixtures; testdata/ above also matches TestData/ where Git ignores case.
+!Refund.Tests/TestData/
 
 projects.relay
 users.relay

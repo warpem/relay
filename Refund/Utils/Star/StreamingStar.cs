@@ -18,6 +18,8 @@ internal sealed class StreamingStar
         public List<string> Scalars = [];
         public long Start, End, RowCount;
         public bool StartsAtLineStart;
+        /// <summary>Byte offset of the block's data_ token.</summary>
+        public long HeaderStart;
     }
 
     public string Path { get; }
@@ -46,7 +48,7 @@ internal sealed class StreamingStar
         {
             if (!token.Value.IsData)
                 throw Error("Expected a data_ block", token.Value.Start);
-            var block = new Block { Name = token.Value.Value[5..], SourcePath = path };
+            var block = new Block { Name = token.Value.Value[5..], SourcePath = path, HeaderStart = token.Value.Start };
             Reserve(block.Name, 192);
             if (!names.Add(block.Name))
                 throw Error($"Duplicate data_{block.Name} block", token.Value.Start);
@@ -197,6 +199,173 @@ internal sealed class StreamingStar
         writer.Flush();
     }
 
+    /// <summary>Picks a row's destination: an index into the destinations, or -1 to skip the row.</summary>
+    internal delegate int StarRowRoute(long row, StarRowBuffer values);
+
+    /// <summary>
+    /// Streams a loop's rows to several destinations in one pass. <paramref name="route"/> sees each row's tokens,
+    /// may replace values for that row, and picks its destination; the row is written there as
+    /// <paramref name="outputColumns"/> (source column indices; -1 is the value set with
+    /// <see cref="StarRowBuffer.SetAppended"/>). The same tokenizer, UTF-8 validation, bare-semicolon quoting and 64 MiB
+    /// row guard as <see cref="RewriteRows"/>, and one reused row buffer: no allocation per row beyond growing it.
+    /// The destinations are written after whatever they already hold (a header, say) and flushed at the end.
+    /// </summary>
+    internal void SplitRows(Block block, IReadOnlyList<Stream> destinations, IReadOnlyList<int> outputColumns,
+        StarRowRoute route, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(destinations);
+        ArgumentNullException.ThrowIfNull(outputColumns);
+        SplitRows(block, destinations, destinations.Select(_ => outputColumns).ToArray(), route, cancellationToken);
+    }
+
+    /// <summary>
+    /// <see cref="SplitRows(Block, IReadOnlyList{Stream}, IReadOnlyList{int}, StarRowRoute, CancellationToken)"/> with
+    /// columns of each destination's own (<paramref name="outputColumns"/>[d] for destination d).
+    /// </summary>
+    internal void SplitRows(Block block, IReadOnlyList<Stream> destinations, IReadOnlyList<IReadOnlyList<int>> outputColumns,
+        StarRowRoute route, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(block);
+        ArgumentNullException.ThrowIfNull(destinations);
+        ArgumentNullException.ThrowIfNull(outputColumns);
+        ArgumentNullException.ThrowIfNull(route);
+        if (!block.IsLoop)
+            throw new ArgumentException($"data_{block.Name} is not a loop.", nameof(block));
+        if (outputColumns.Count != destinations.Count)
+            throw new ArgumentException("Every destination needs its output columns.", nameof(outputColumns));
+        int columns = block.Columns.Count;
+        int[][] outputs = outputColumns.Select(list => list.ToArray()).ToArray();
+        foreach (int column in outputs.SelectMany(list => list))
+            if (column < -1 || column >= columns)
+                throw new ArgumentOutOfRangeException(nameof(outputColumns), $"Column {column} is not in data_{block.Name}.");
+        var writers = destinations.Select(destination => new ByteWriter(destination)).ToArray();
+        var values = new StarRowBuffer(columns);
+        using var reader = new Tokens(Path, cancellationToken, block.Start, block.StartsAtLineStart);
+        for (long r = 0; r < block.RowCount; r++)
+        {
+            values.Clear();
+            for (int c = 0; c < columns; c++)
+            {
+                if (!reader.ReadUtf8() || reader.IsControl || reader.Start >= block.End)
+                    throw Error($"data_{block.Name}: input changed or row {r + 1} is incomplete", reader.Position);
+                ReadOnlySpan<byte> raw = reader.Raw;
+                StrictUtf8.GetCharCount(raw);
+                if (reader.IsBareSemicolon)
+                    raw = StrictUtf8.GetBytes(Quote(StrictUtf8.GetString(raw)));
+                if (!values.TryAdd(raw))
+                    throw Error($"data_{block.Name}: a single row exceeds the 64 MiB merge buffer budget", reader.Position);
+            }
+            int destination = route(r, values);
+            if (destination < 0)
+                continue;
+            if (destination >= writers.Length)
+                throw new InvalidOperationException($"Row {r + 1} was routed to destination {destination} of {writers.Length}.");
+            var writer = writers[destination];
+            foreach (int column in outputs[destination])
+                writer.Value(column >= 0 ? values.Raw(column) : values.Appended);
+            writer.EndRow();
+        }
+        foreach (var writer in writers)
+            writer.Flush();
+    }
+
+    /// <summary>
+    /// Writes each source row of a loop any number of times, to any destinations, in one pass: <paramref name="fanOut"/>
+    /// sees the row's tokens, may replace values (<see cref="StarRowBuffer.Replace"/>, <see cref="StarRowBuffer.SetAppended(int, ReadOnlySpan{byte})"/>)
+    /// and calls <see cref="StarRowSink.Emit"/> once per row to write, with the buffer's current tokens, to that
+    /// destination as its <paramref name="outputColumns"/> (source column indices; -1 - s is appended slot s);
+    /// <see cref="StarRowBuffer.RestoreAll"/> returns every column to the file's token between rows. The same
+    /// tokenizer, UTF-8 validation, bare-semicolon quoting, 64 MiB row guard and reused buffer as
+    /// <see cref="SplitRows(Block, IReadOnlyList{Stream}, IReadOnlyList{IReadOnlyList{int}}, StarRowRoute, CancellationToken)"/>.
+    /// </summary>
+    internal void FanOutRows(Block block, IReadOnlyList<Stream> destinations, IReadOnlyList<IReadOnlyList<int>> outputColumns,
+        StarRowFanOut fanOut, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(block);
+        ArgumentNullException.ThrowIfNull(destinations);
+        ArgumentNullException.ThrowIfNull(outputColumns);
+        ArgumentNullException.ThrowIfNull(fanOut);
+        if (!block.IsLoop)
+            throw new ArgumentException($"data_{block.Name} is not a loop.", nameof(block));
+        if (outputColumns.Count != destinations.Count)
+            throw new ArgumentException("Every destination needs its output columns.", nameof(outputColumns));
+        int columns = block.Columns.Count;
+        int[][] outputs = outputColumns.Select(list => list.ToArray()).ToArray();
+        foreach (int column in outputs.SelectMany(list => list))
+            if (column < -StarRowBuffer.AppendedSlots || column >= columns)
+                throw new ArgumentOutOfRangeException(nameof(outputColumns), $"Column {column} is not in data_{block.Name}.");
+        var values = new StarRowBuffer(columns);
+        var sink = new StarRowSink(destinations.Select(destination => new ByteWriter(destination)).ToArray(), outputs, values);
+        using var reader = new Tokens(Path, cancellationToken, block.Start, block.StartsAtLineStart);
+        for (long r = 0; r < block.RowCount; r++)
+        {
+            values.Clear();
+            for (int c = 0; c < columns; c++)
+            {
+                if (!reader.ReadUtf8() || reader.IsControl || reader.Start >= block.End)
+                    throw Error($"data_{block.Name}: input changed or row {r + 1} is incomplete", reader.Position);
+                ReadOnlySpan<byte> raw = reader.Raw;
+                StrictUtf8.GetCharCount(raw);
+                if (reader.IsBareSemicolon)
+                    raw = StrictUtf8.GetBytes(Quote(StrictUtf8.GetString(raw)));
+                if (!values.TryAdd(raw))
+                    throw Error($"data_{block.Name}: a single row exceeds the 64 MiB merge buffer budget", reader.Position);
+            }
+            sink.Row = r;
+            fanOut(r, values, sink);
+        }
+        sink.Flush();
+    }
+
+    /// <summary>
+    /// Copies a block (loop or scalar) byte for byte, from its data_ token up to the next block's (or the end of the
+    /// file), so comments and layout stay as they were. The copy ends with a line break.
+    /// </summary>
+    internal void CopyBlock(Block block, Stream destination, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(block);
+        ArgumentNullException.ThrowIfNull(destination);
+        int index = Blocks.IndexOf(block);
+        if (index < 0)
+            throw new ArgumentException($"data_{block.Name} is not a block of {Path}.", nameof(block));
+        long end = index + 1 < Blocks.Count ? Blocks[index + 1].HeaderStart : _length;
+        using var stream = new FileStream(Path, FileMode.Open, FileAccess.Read, FileShare.Read, 1, FileOptions.SequentialScan);
+        stream.Position = block.HeaderStart;
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(1 << 16);
+        try
+        {
+            byte last = (byte)'\n';
+            for (long remaining = end - block.HeaderStart; remaining > 0;)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                int read = stream.Read(buffer, 0, (int)Math.Min(buffer.Length, remaining));
+                if (read == 0)
+                    throw Error($"data_{block.Name}: input changed while it was copied", stream.Position);
+                destination.Write(buffer, 0, read);
+                last = buffer[read - 1];
+                remaining -= read;
+            }
+            if (last is not ((byte)'\n' or (byte)'\r'))
+                destination.WriteByte((byte)'\n');
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+    }
+
+    /// <summary>Writes a loop's header: "\ndata_name\n\nloop_\n_column #1\n…", as <see cref="WriteHeader"/> does.</summary>
+    internal static void WriteLoopHeader(Stream destination, string name, IReadOnlyList<string> columns)
+    {
+        ArgumentNullException.ThrowIfNull(destination);
+        ArgumentNullException.ThrowIfNull(columns);
+        var text = new StringBuilder();
+        text.Append("\ndata_").Append(name).Append("\n\nloop_\n");
+        for (int i = 0; i < columns.Count; i++)
+            text.Append('_').Append(columns[i]).Append(" #").Append((i + 1).ToString(System.Globalization.CultureInfo.InvariantCulture)).Append('\n');
+        destination.Write(StrictUtf8.GetBytes(text.ToString()));
+    }
+
     public static ReadOnlySpan<byte> Utf8Value(ReadOnlySpan<byte> raw)
     {
         if (raw.Length >= 2 && raw[0] is (byte)'\'' or (byte)'"') return raw[1..^1];
@@ -208,7 +377,10 @@ internal sealed class StreamingStar
         return raw;
     }
 
-    private sealed class ByteWriter(Stream destination)
+    /// <summary>Writes one source row any number of times (<see cref="FanOutRows"/>).</summary>
+    internal delegate void StarRowFanOut(long row, StarRowBuffer values, StarRowSink sink);
+
+    internal sealed class ByteWriter(Stream destination)
     {
         private readonly byte[] _buffer = new byte[65536];
         private int _length;
@@ -537,5 +709,183 @@ internal sealed class StreamingStar
         }
 
         public void Dispose() => _stream.Dispose();
+    }
+}
+
+/// <summary>
+/// One STAR row's tokens as they are in the file (quotes kept), held in one reused buffer while
+/// <see cref="StreamingStar.SplitRows(StreamingStar.Block, IReadOnlyList{Stream}, IReadOnlyList{IReadOnlyList{int}}, StreamingStar.StarRowRoute, CancellationToken)"/>
+/// routes the row or <see cref="StreamingStar.FanOutRows"/> writes it. Spans are valid until the next row (a
+/// replaced or appended value until <see cref="RestoreAll"/>).
+/// </summary>
+internal sealed class StarRowBuffer
+{
+    /// <summary>Appended columns a row can carry: output column -1 - s is slot s.</summary>
+    public const int AppendedSlots = 4;
+
+    private const int MaxRowBytes = 64 * 1024 * 1024;
+    private byte[] _bytes = new byte[4096];
+    private readonly int[] _starts, _lengths, _fileStarts, _fileLengths;
+    private readonly int[] _appendedStarts = new int[AppendedSlots], _appendedLengths = new int[AppendedSlots];
+    private int _length, _count, _fileLength;
+
+    internal StarRowBuffer(int columnCount)
+    {
+        ColumnCount = columnCount;
+        _starts = new int[columnCount];
+        _lengths = new int[columnCount];
+        _fileStarts = new int[columnCount];
+        _fileLengths = new int[columnCount];
+        Array.Fill(_appendedStarts, -1);
+    }
+
+    public int ColumnCount { get; }
+
+    /// <summary>The token as in the file, quotes kept (or as replaced for this row).</summary>
+    public ReadOnlySpan<byte> Raw(int column)
+    {
+        if ((uint)column >= (uint)_count)
+            throw new ArgumentOutOfRangeException(nameof(column));
+        return _bytes.AsSpan(_starts[column], _lengths[column]);
+    }
+
+    /// <summary>The token's value, without its quotes.</summary>
+    public ReadOnlySpan<byte> Value(int column) => StreamingStar.Utf8Value(Raw(column));
+
+    /// <summary>The file's token of a column, whatever replaced it in this row.</summary>
+    public ReadOnlySpan<byte> FileRaw(int column)
+    {
+        if ((uint)column >= (uint)_count)
+            throw new ArgumentOutOfRangeException(nameof(column));
+        return _bytes.AsSpan(_fileStarts[column], _fileLengths[column]);
+    }
+
+    /// <summary>Replaces a column's token in this row only; <paramref name="raw"/> must be a valid STAR token.</summary>
+    public void Replace(int column, ReadOnlySpan<byte> raw)
+    {
+        if ((uint)column >= (uint)_count)
+            throw new ArgumentOutOfRangeException(nameof(column));
+        if (raw.IsEmpty)
+            throw new ArgumentException("A STAR value cannot be empty.", nameof(raw));
+        _starts[column] = Append(raw);
+        _lengths[column] = raw.Length;
+    }
+
+    /// <summary>Returns a column to the file's token.</summary>
+    public void Restore(int column)
+    {
+        if ((uint)column >= (uint)_count)
+            throw new ArgumentOutOfRangeException(nameof(column));
+        _starts[column] = _fileStarts[column];
+        _lengths[column] = _fileLengths[column];
+    }
+
+    /// <summary>Returns every column to the file's token and clears the appended values, reusing their space.</summary>
+    public void RestoreAll()
+    {
+        Array.Copy(_fileStarts, _starts, _count);
+        Array.Copy(_fileLengths, _lengths, _count);
+        Array.Fill(_appendedStarts, -1);
+        _length = _fileLength;
+    }
+
+    /// <summary>Sets this row's value of the appended column (output column -1).</summary>
+    public void SetAppended(ReadOnlySpan<byte> raw) => SetAppended(0, raw);
+
+    /// <summary>Sets this row's value of appended column <paramref name="slot"/> (output column -1 - slot).</summary>
+    public void SetAppended(int slot, ReadOnlySpan<byte> raw)
+    {
+        if ((uint)slot >= AppendedSlots)
+            throw new ArgumentOutOfRangeException(nameof(slot));
+        if (raw.IsEmpty)
+            throw new ArgumentException("A STAR value cannot be empty.", nameof(raw));
+        _appendedStarts[slot] = Append(raw);
+        _appendedLengths[slot] = raw.Length;
+    }
+
+    internal ReadOnlySpan<byte> Appended => AppendedAt(0);
+
+    internal ReadOnlySpan<byte> AppendedAt(int slot) => _appendedStarts[slot] >= 0
+        ? _bytes.AsSpan(_appendedStarts[slot], _appendedLengths[slot])
+        : throw new InvalidOperationException("The row has no value for the appended column.");
+
+    /// <summary>The token an output column writes: a source column, or appended slot s for -1 - s.</summary>
+    internal ReadOnlySpan<byte> Output(int column) => column >= 0 ? Raw(column) : AppendedAt(-1 - column);
+
+    internal void Clear()
+    {
+        _length = _count = _fileLength = 0;
+        Array.Fill(_appendedStarts, -1);
+    }
+
+    /// <summary>Adds the next column's token; false when the row would exceed 64 MiB.</summary>
+    internal bool TryAdd(ReadOnlySpan<byte> raw)
+    {
+        if (raw.Length > MaxRowBytes - _length)
+            return false;
+        int start = Append(raw);
+        _starts[_count] = _fileStarts[_count] = start;
+        _lengths[_count] = _fileLengths[_count] = raw.Length;
+        _count++;
+        _fileLength = _length;
+        return true;
+    }
+
+    private int Append(ReadOnlySpan<byte> raw)
+    {
+        if (raw.Length > MaxRowBytes - _length)
+            throw new InvalidDataException("A single STAR row exceeds the 64 MiB buffer budget.");
+        int start = _length, required = _length + raw.Length;
+        if (required > _bytes.Length)
+        {
+            // raw may point into the old buffer, which stays valid until it is copied from.
+            var grown = new byte[Math.Min(MaxRowBytes, Math.Max(required, _bytes.Length * 2))];
+            _bytes.AsSpan(0, _length).CopyTo(grown);
+            raw.CopyTo(grown.AsSpan(start));
+            _bytes = grown;
+        }
+        else
+        {
+            raw.CopyTo(_bytes.AsSpan(start));
+        }
+        _length = required;
+        return start;
+    }
+}
+
+/// <summary>Where <see cref="StreamingStar.FanOutRows"/> writes a row: <see cref="Emit"/> once per output row.</summary>
+internal sealed class StarRowSink
+{
+    private readonly StreamingStar.ByteWriter[] _writers;
+    private readonly int[][] _outputs;
+    private readonly StarRowBuffer _values;
+
+    internal StarRowSink(StreamingStar.ByteWriter[] writers, int[][] outputs, StarRowBuffer values)
+    {
+        _writers = writers;
+        _outputs = outputs;
+        _values = values;
+    }
+
+    /// <summary>The source row being written (0-based).</summary>
+    internal long Row { get; set; }
+
+    public int DestinationCount => _writers.Length;
+
+    /// <summary>Writes the buffer's current tokens as one row of <paramref name="destination"/>.</summary>
+    public void Emit(int destination)
+    {
+        if ((uint)destination >= (uint)_writers.Length)
+            throw new InvalidOperationException($"Row {Row + 1} was sent to destination {destination} of {_writers.Length}.");
+        var writer = _writers[destination];
+        foreach (int column in _outputs[destination])
+            writer.Value(_values.Output(column));
+        writer.EndRow();
+    }
+
+    internal void Flush()
+    {
+        foreach (var writer in _writers)
+            writer.Flush();
     }
 }

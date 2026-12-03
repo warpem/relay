@@ -1,0 +1,46 @@
+@inherits Refund.Components.Jobs.ExpandedView.LoadingExpandedViewBase
+@implements IAsyncDisposable
+
+@if (IsInitializing)
+{
+    <Refund.Components.Jobs.ExpandedView.ExpandedViewLoading />
+}
+else if (_job == null)
+{
+    <span>No job available to display.</span>
+}
+else
+{
+    <div class="pca3d-view">
+        @if (_data == null && !_reading)
+        {
+            <FluentMessageBar Intent="MessageBarIntent.Info" AllowDismiss="false">@NoResultsText(_job.Status)</FluentMessageBar>
+        }
+        @if (_error != null)
+        {
+            <FluentMessageBar Intent="MessageBarIntent.Error" AllowDismiss="false">
+                The explorer could not be shown: @_error
+            </FluentMessageBar>
+        }
+        @if (_data != null)
+        {
+            var warnings = _job.BeamWarnings ?? [];
+            @foreach (string warning in _showAllWarnings ? warnings : warnings.Take(MaxWarnings))
+            {
+                <FluentMessageBar Intent="MessageBarIntent.Warning" AllowDismiss="false">@warning</FluentMessageBar>
+            }
+            @if (!_showAllWarnings && warnings.Length > MaxWarnings)
+            {
+                <FluentButton Appearance="ButtonAppearance.Subtle" OnClick="@(() => _showAllWarnings = true)">
+                    +@(warnings.Length - MaxWarnings) more
+                </FluentButton>
+            }
+            @if (RunLine(_job) is { Length: > 0 } run)
+            {
+                <div class="pca3d-run">@run</div>
+            }
+        }
+        @* Always rendered once the job is known, so JavaScript can clear what it showed. *@
+        <div class="pca3d-explorer" @ref="_host" hidden="@(_data == null)"></div>
+    </div>
+}

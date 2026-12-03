@@ -246,11 +246,15 @@ public class DeduplicateParticles : Job, IClusterJob
     public override Action TrackProgressLogs()
     {
         var stderrUpdate = base.TrackProgressLogs();
-        if (!File.Exists(PathStdOut))
+        // Like ImportParticles: an unchanged std.out needs no job update, and the run's final collection reads it
+        // in full, because shared-filesystem metadata can lag behind its end.
+        if (!LogTracker.TryReadChanged(PathStdOut, out string text, out var stamp))
             return stderrUpdate;
-        // Like ImportParticles: the log is small, and a cached length on a shared filesystem must not hide its end.
-        var lines = JobTools.CleanProgressBarLines(File.ReadAllText(PathStdOut).Split('\n'));
-        JobTools.WriteLogFile(string.Join('\n', lines), LogFilePath(0));
+        var lines = JobTools.CleanProgressBarLines(text.Split('\n'));
+        bool written = LogTracker.WriteIfChanged(string.Join('\n', lines), LogFilePath(0));
+        LogTracker.Accept(PathStdOut, stamp);
+        if (!written && LogsAvailableIteration == 0)
+            return stderrUpdate;
         return () => { stderrUpdate?.Invoke(); LogsAvailableIteration = 0; };
     }
 

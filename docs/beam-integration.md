@@ -114,3 +114,146 @@ recentering, alignment candidates, symmetry-frame alignment and pose
 marginalization temperature are hidden and omitted while this switch is enabled.
 Saved search settings are preserved when alignment is re-enabled. Particle
 diameter remains available for automatic masking.
+
+
+## Progress logs
+
+While a Beam job runs, Relay copies its stdout into one log per iteration and
+its stderr into the error log on every maintenance tick, but only when a file's
+length or write time changed. A tick that finds nothing new updates nothing, so
+an idle job does not take the global lock, save its space or notify viewers each
+second. Only the log of the iteration that grew is rewritten. Shared filesystems
+can report a file's last write late, so the collection after a run (and manual
+finalization) reads every log in full regardless.
+
+
+
+## 3D principal components
+
+`BeamPca3D` runs `beam pca3d` on one refined particle set, the consensus map of
+the same refinement and its mask, all required; tilt stacks also need their
+tilt-series metadata. Relay passes `--metadata-dir`, `--max-tilts` and the
+particle diameter for tilt stacks only. `--dry-run`, `--quiet` and
+`--components` cannot be set through additional arguments. The editor shows the
+cost of the chosen symmetry and components as a read-only line: G sites × K
+components = D latent coordinates per particle, a per-view cost growing as
+(1 + D)², Beam's warning threshold (more than 4 sites or 32 coordinates) and
+how many particles the explorer can open. Beam's own warnings appear above the
+explorer once the run has finished, with a line of particle counts, the layout
+and the phase timings.
+
+### Results and their layout
+
+There are no iterations: Beam writes every result into `<job>/beam/` when the
+run ends, `summary.json` last. Beam refuses to start when any output it would
+write already exists, or beside a density or component maps it would not write.
+Every attempt therefore starts from an empty job folder: Relay resets the folder
+before staging every attempt (BeamPca3D is not resumable), `--output` is always
+`beam/`, and the cluster script's command line first removes
+`beam/pca3d_*` and `beam/summary.json`, for schedulers that requeue the script
+without Relay preparing it again. Once `summary.json` and the maps, mask, FSC
+table, particle STAR and embedding exist, Relay reads the summary tolerantly
+(missing keys are unknown; keys it does not use are ignored) and keeps the grid,
+the point group and its operators, the latent layout, the run's own K, the
+per-channel half-set FSC resolutions with Beam's resolved and band-limited
+flags, each generator's closure statistics (rank, Gram, spectrum, cross-closure
+overlap, masked energy, cross-site correlation), the warnings and the timings.
+The density counts only when the summary says the run wrote it. The run's own K
+and point group are used from then on, even if the job's fields are edited
+afterwards. Results collected before Relay read their layout are read again from
+`summary.json` once, before the explorer shows them or an export uses them.
+
+The current Beam writes the generator-closure format: under a point group of G
+operators h_g each particle has one row of D = G·K latents, site-major (column
+g·K + k is generator k at site g), and its structure at latent z is
+`S(z) = m + Σ_g h_g·(Σ_k z[g·K + k]·V_k)` with a symmetric mean m and K generator
+maps V_k. Relabelling site w as site 1 reads column `table[g][w]·K + k` in place
+of `g·K + k`, where `table[a][b]` is the index of h_a·h_b. Results of an older
+Beam have a row per symmetry copy instead (an embedding `copy` array); there a
+particle is its first copy, and nothing else changes from before. The output is
+a `Pca3DModel`: the output folder, K, the point group, the format and layout,
+the particles as pca3d wrote them (described like the input), the input
+particles and their tilt-series metadata, for selecting particles by latent. If
+the scheduler reports success before Relay can see the results (a shared
+filesystem can show new files late), the job fails instead of finishing without
+them, and finalizing it later collects them.
+
+The expanded view hands the finished run's file-API URLs, the layout and the
+closure statistics to the browser in one call. The browser fetches the maps,
+summary, embedding and density itself, so exploring does not involve
+the server.
+
+### Axes, sum axes and canonical selections
+
+With G > 1 the explorer's axes are the D latent columns (`s{g}PC{k}`) and one sum
+axis per generator, `u_k = (Σ_g χ_k(g)·z[g·K + k]) / √G`. χ_k is the generator's
+sign character: the signs of its closure Gram when its closure rank is 1 and
+those signs are a character of the group (χ(h_a·h_b) = χ(h_a)·χ(h_b)), else
++1 everywhere. A rank-1 generator whose signs form a character changes the
+structure only through this sum, whether its sites move together (χ trivial,
+the plain site sum `ΣPC{k}`) or oppositely (a signed sum `Σ±PC{k}`); a per-site
+scatter of it shows noise, not cooperativity. (Beam's rank is approximate: a
+rank-1 generator whose signs are not a character keeps the plain sum, which is
+not then the only coordinate it moves along.) Selections and the export use the float rule `u = float32(Σ_g
+χ(g)·float32 latent, in float64, g ascending / √G)`. Under relabelling w a sum
+axis reads χ_k(w)·u_k, so plain sums are the same for every relabelling and
+signed sums change sign.
+
+Every eligible particle counts once per site relabelling, and its class under
+relabelling w is the first selection containing its point under w. A selection on plain
+sums only is invariant (the whole particle); a selection on any site axis or on a
+signed sum is a site selection. Selections are canonical: their first site axis reads
+site 1, which loses nothing (a pair (s_a, s_b) shows the points of (s_1, s_c)
+with c = table[b][inverse[a]]) and puts the matched state at site 1 when rows
+are re-posed. The explorer canonicalises restored drafts (negating a signed sum
+axis' geometry where its character is −1 at the renumbered site), and the
+server refuses non-canonical selections.
+
+### Exports
+
+Exporting the selections is the explorer's only call back to the server. The
+explorer sends the frozen selections and filters with the counts it showed, the
+results' stamp, the pose mode, the layout's sites and the sum axes' sign
+characters; `DataManager.ExportPca3DSelection` checks them against the export
+limits (32 selections, 128 vertices per lasso, 1,024 in all) and against the job's
+own layout (sites, characters, canonical selections and counts consistent for the
+pose mode), creates a `Pca3DSelect` job (shown in the graph, but not offered in
+the add-job menu) connected to the Model output in the pca3d job's view and
+folder, and queues it locally. The job stores the selection, the pose mode, the
+sites and characters, the shown counts, the stamp and the length and write time
+of the particle STAR and the embedding, and refuses to run once any of them
+changed. It streams `pca3d_particles.star` and `pca3d_embedding.npz` together
+in one pass in constant memory, applying the same membership rules as the
+browser (`Pca3DGates.cs` and `Pca3DSymmetry.cs`, `pca3d-gates.js` and
+`pca3d-layout.js`), and writes rows token for token, without the `bmPca3d*`
+columns, with more than one selection setting `rlnClassNumber` to the selection number
+(appended to Selected when the input has none).
+
+- Re-posed copies (the default with symmetry): one Selected row per matching
+  site relabelling w, an invariant selection's row at the first relabelling it owns.
+  A row of w > 0 is re-posed so that site becomes site 1, `A' = A·h_wᵀ` with
+  RELION's Euler conventions in double precision; a complete prior triple is
+  re-posed the same way, partial priors are left out of Selected, origins and
+  every other column are kept. Each image can appear up to G times: refine the
+  rows without symmetry, and do not deduplicate them. Tilt-series rows of w > 0
+  are new particles named `<name>/symN` (from `rlnTomoParticleName`, or
+  `rlnTomoName/rlnTomoParticleId`); per-particle data keyed by the old names
+  (RELION 5 per-particle motion, Warp/M trajectories) does not follow them and
+  must be re-refined, which the dialog and the log say. A selection's reference map
+  is the structure at the mean latent of its rows, the matched state.
+- Keep original poses: one Selected row per matching particle at its original
+  pose, classed by its lowest selection; a selection's reference map is the group average
+  of its particles' mean structure, what a symmetric refinement of them
+  converges to.
+
+Complement holds the eligible particles without a row, with the input's
+columns. Invalid particles, particles outside the signal scale or half filters and
+later copies of older results are in neither output. Reference maps rotate each
+site's share exactly for signed-permutation operators (as Beam does) and
+trilinearly otherwise, never holding G·K rotated maps. `selection.json` records
+the mode, layout, both sets of counts (rows and particles), re-posed rows and
+the warnings; when Relay's counts differ from the explorer's, the job fails and
+keeps no outputs. The outputs live in the export's folder and refer only to the
+input's image stacks, so clearing the pca3d job leaves them usable. The expanded
+view lists a result's exports to the explorer, which outlines those made on the
+current results.

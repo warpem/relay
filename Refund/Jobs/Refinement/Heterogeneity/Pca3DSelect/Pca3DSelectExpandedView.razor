@@ -1,0 +1,106 @@
+@inherits Refund.Components.Jobs.ExpandedView.LoadingExpandedViewBase
+@using Refund.Components.IsosurfaceViewer
+@using Refund.DataModel
+@using Refund.Utils
+@implements IDisposable
+
+@if (IsInitializing)
+{
+    <Refund.Components.Jobs.ExpandedView.ExpandedViewLoading />
+}
+else if (_job == null)
+{
+    <span>No job available to display.</span>
+}
+else if (_job.Status == JobStatus.Failed)
+{
+    <FluentMessageBar Intent="MessageBarIntent.Error" AllowDismiss="false">
+        @if (_report is { CountsMatch: false })
+        {
+            @:Relay counted different particles than the explorer showed, so nothing was exported. The log says which count differs.
+        }
+        else
+        {
+            @:The export failed; its log says why.
+        }
+    </FluentMessageBar>
+}
+else if (IsUnderway(_job.Status))
+{
+    <FluentSpinner Size="SpinnerSize.Huge" Style="height: 70px; width: 70px;" />
+}
+else if (_job.Status != JobStatus.Finished)
+{
+    <FluentMessageBar Intent="MessageBarIntent.Info" AllowDismiss="false">@StatusText(_job.Status)</FluentMessageBar>
+}
+else if (_report == null)
+{
+    <FluentMessageBar Intent="MessageBarIntent.Warning" AllowDismiss="false">
+        The export finished, but its report (selection.json) could not be read. Its log says what it wrote.
+    </FluentMessageBar>
+}
+else
+{
+    <div class="pca3d-select-view">
+        @if (_report.Sites > 1)
+        {
+            <div class="pca3d-select-mode">@ModeText(_report)</div>
+        }
+        <table class="pca3d-select-table" aria-label="Selections">
+            <thead>
+                @if (_report.Sites > 1)
+                {
+                    <tr><th>Selection</th><th>Name</th><th>Shape</th><th class="number">Explorer rows</th><th class="number">Exported rows</th><th class="number">Particles</th></tr>
+                }
+                else
+                {
+                    <tr><th>Selection</th><th>Name</th><th>Shape</th><th class="number">Explorer</th><th class="number">Exported</th></tr>
+                }
+            </thead>
+            <tbody>
+                @foreach (var gate in _report.Gates)
+                {
+                    var source = _job.Selection?.Gates.ElementAtOrDefault(gate.Number - 1);
+                    <tr>
+                        <td><span class="pca3d-select-swatch" style="background: @SafeColor(gate.Color)"></span>@gate.Number</td>
+                        <td>@gate.Name</td>
+                        <td>@Describe(source, _report)@(gate.Invariant ? " · whole particle" : "")</td>
+                        <td class="number">@Count(_job.ShownCounts?.PerGate.ElementAtOrDefault(gate.Number - 1))</td>
+                        @* Reports before format 2 count a gate's rows as its particles. *@
+                        <td class="number">@Count(_report.Format >= 2 ? gate.Rows : gate.Particles)</td>
+                        @if (_report.Sites > 1)
+                        {
+                            <td class="number">@Count(gate.Particles)</td>
+                        }
+                    </tr>
+                }
+            </tbody>
+        </table>
+
+        <table class="pca3d-select-table" aria-label="Counts">
+            <thead>
+                <tr><th>Output</th><th class="number">Explorer</th><th class="number">Exported</th></tr>
+            </thead>
+            <tbody>
+                <tr><td>Selected@(_report.Sites > 1 ? " rows" : "")</td><td class="number">@Count(_report.ShownCounts?.Union)</td><td class="number">@Count(_report.SelectedRows)</td></tr>
+                @if (_report.Sites > 1)
+                {
+                    <tr><td>Selected particles</td><td class="number">@Count(_report.ShownCounts?.UnionParticles)</td><td class="number">@Count(_report.Counts?.UnionParticles)</td></tr>
+                }
+                <tr><td>Complement</td><td class="number">@Count(_report.ShownCounts?.Complement)</td><td class="number">@Count(_report.ComplementRows)</td></tr>
+                <tr><td>Eligible</td><td class="number">@Count(_report.ShownCounts?.Eligible)</td><td class="number">@Count(_report.Counts?.Eligible)</td></tr>
+                <tr><td>Particles</td><td class="number">@Count(_report.ShownCounts?.Rows)</td><td class="number">@Count(_report.Counts?.Rows)</td></tr>
+            </tbody>
+        </table>
+
+        <div class="pca3d-select-references">
+            @foreach (var gate in _report.Gates.Take(MaxViewers))
+            {
+                <div class="pca3d-select-reference">
+                    <span>@gate.Number · @gate.Name</span>
+                    <IsosurfaceViewer MinWidth="200" MinHeight="200" MiniMode="true" VolumePath="@_job.ReferencePath(gate.Number)" />
+                </div>
+            }
+        </div>
+    </div>
+}

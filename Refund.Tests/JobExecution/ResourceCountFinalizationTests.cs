@@ -91,8 +91,10 @@ public class ResourceCountFinalizationTests : IDisposable
         Directory.CreateDirectory(job.DirectoryPath);
         await File.WriteAllTextAsync(job.PathStdErr, "first error\n");
         job.CollectStandardErrorLog()!();
-        // Simulate an unchanged cached length even though the content now differs.
+        // Simulate an unchanged cached length and write time even though the content now differs.
+        var written = File.GetLastWriteTimeUtc(job.PathStdErr);
         await File.WriteAllTextAsync(job.PathStdErr, "final error\n");
+        File.SetLastWriteTimeUtc(job.PathStdErr, written);
         Assert.Null(job.CollectStandardErrorLog());
         var operations = Operations(job);
 

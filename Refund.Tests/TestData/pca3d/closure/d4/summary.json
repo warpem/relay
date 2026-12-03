@@ -1,0 +1,521 @@
+{
+ "plan": {
+  "modality": "single images",
+  "input": [
+   "particles.star"
+  ],
+  "reference": "reference.mrc",
+  "mask": "mask.mrc",
+  "particles": 64,
+  "particles_in_input": 64,
+  "half_sets": [
+   32,
+   32
+  ],
+  "half_source": "supplied",
+  "working_box": 16,
+  "pixel_size": 6.0,
+  "field_of_view": 96.0,
+  "initial_band": 3.2,
+  "target_band": 8.0,
+  "target_resolution": 12.0,
+  "components": 2,
+  "symmetry": "D4",
+  "symmetry_sites": 8,
+  "latent_dimension": 16,
+  "stages": 12,
+  "stage_epochs": 5,
+  "combined_epochs": 5,
+  "density": true,
+  "output": "pca3d",
+  "outputs": [
+   "summary.json",
+   "pca3d_mask.mrc",
+   "pca3d_fsc.tsv",
+   "pca3d_particles.star",
+   "pca3d_embedding.npz",
+   "pca3d_mean.mrc",
+   "pca3d_component001.mrc",
+   "pca3d_component002.mrc",
+   "pca3d_density.npz"
+  ]
+ },
+ "config": {
+  "input": "particles.star",
+  "reference": "reference.mrc",
+  "mask": "mask.mrc",
+  "output": "pca3d",
+  "project_root": ".",
+  "metadata_dir": null,
+  "max_tilts": null,
+  "cache_dir": null,
+  "components": 2,
+  "resolution": 12.0,
+  "initial_resolution": 30.0,
+  "symmetry": "D4",
+  "particle_diameter": 80.0,
+  "maximum_particles": null,
+  "device": "cpu",
+  "workers": 8,
+  "batch_size": 256,
+  "seed": 0,
+  "stages": 12,
+  "stage_epochs": 5,
+  "combined_epochs": 5,
+  "density": true,
+  "dry_run": false,
+  "quiet": false,
+  "progress": true
+ },
+ "final_band": 8.0,
+ "final_band_resolution": 12.0,
+ "symmetry": {
+  "group": "D4",
+  "sites": 8,
+  "operators": [
+   [
+    [
+     1.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     1.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0,
+     1.0
+    ]
+   ],
+   [
+    [
+     0.0,
+     1.0,
+     0.0
+    ],
+    [
+     -1.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0,
+     1.0
+    ]
+   ],
+   [
+    [
+     1.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     -1.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0,
+     -1.0
+    ]
+   ],
+   [
+    [
+     -1.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     -1.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0,
+     1.0
+    ]
+   ],
+   [
+    [
+     0.0,
+     -1.0,
+     0.0
+    ],
+    [
+     -1.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0,
+     -1.0
+    ]
+   ],
+   [
+    [
+     0.0,
+     1.0,
+     0.0
+    ],
+    [
+     1.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0,
+     -1.0
+    ]
+   ],
+   [
+    [
+     0.0,
+     -1.0,
+     0.0
+    ],
+    [
+     1.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0,
+     1.0
+    ]
+   ],
+   [
+    [
+     -1.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     1.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0,
+     -1.0
+    ]
+   ]
+  ]
+ },
+ "latent_layout": {
+  "order": "site-major",
+  "sites": 8,
+  "generators": 2,
+  "dimension": 16,
+  "columns": [
+   {
+    "index": 0,
+    "site": 1,
+    "generator": 1,
+    "star": "bmPca3dSite01Latent001"
+   },
+   {
+    "index": 1,
+    "site": 1,
+    "generator": 2,
+    "star": "bmPca3dSite01Latent002"
+   },
+   {
+    "index": 2,
+    "site": 2,
+    "generator": 1,
+    "star": "bmPca3dSite02Latent001"
+   },
+   {
+    "index": 3,
+    "site": 2,
+    "generator": 2,
+    "star": "bmPca3dSite02Latent002"
+   },
+   {
+    "index": 4,
+    "site": 3,
+    "generator": 1,
+    "star": "bmPca3dSite03Latent001"
+   },
+   {
+    "index": 5,
+    "site": 3,
+    "generator": 2,
+    "star": "bmPca3dSite03Latent002"
+   },
+   {
+    "index": 6,
+    "site": 4,
+    "generator": 1,
+    "star": "bmPca3dSite04Latent001"
+   },
+   {
+    "index": 7,
+    "site": 4,
+    "generator": 2,
+    "star": "bmPca3dSite04Latent002"
+   },
+   {
+    "index": 8,
+    "site": 5,
+    "generator": 1,
+    "star": "bmPca3dSite05Latent001"
+   },
+   {
+    "index": 9,
+    "site": 5,
+    "generator": 2,
+    "star": "bmPca3dSite05Latent002"
+   },
+   {
+    "index": 10,
+    "site": 6,
+    "generator": 1,
+    "star": "bmPca3dSite06Latent001"
+   },
+   {
+    "index": 11,
+    "site": 6,
+    "generator": 2,
+    "star": "bmPca3dSite06Latent002"
+   },
+   {
+    "index": 12,
+    "site": 7,
+    "generator": 1,
+    "star": "bmPca3dSite07Latent001"
+   },
+   {
+    "index": 13,
+    "site": 7,
+    "generator": 2,
+    "star": "bmPca3dSite07Latent002"
+   },
+   {
+    "index": 14,
+    "site": 8,
+    "generator": 1,
+    "star": "bmPca3dSite08Latent001"
+   },
+   {
+    "index": 15,
+    "site": 8,
+    "generator": 2,
+    "star": "bmPca3dSite08Latent002"
+   }
+  ]
+ },
+ "half_set_fsc": [
+  {
+   "channel": "mean",
+   "control_shell": 8,
+   "resolution": 12.0,
+   "band_limited": true,
+   "resolved": true
+  },
+  {
+   "channel": "component001",
+   "control_shell": 8,
+   "resolution": 12.0,
+   "band_limited": true,
+   "resolved": true
+  },
+  {
+   "channel": "component002",
+   "control_shell": 6,
+   "resolution": 16.0,
+   "band_limited": false,
+   "resolved": true
+  }
+ ],
+ "components": [
+  {
+   "channel": "component001",
+   "masked_energy": 0.001918660102678467,
+   "closure_gram": [
+    0.9999999999999997,
+    -0.0217643887331691,
+    -0.017240987258405685,
+    -0.02289020792960385,
+    -0.02289052342441403,
+    -0.02279370107277645,
+    -0.02176438873316911,
+    -0.022890906398574475
+   ],
+   "closure_spectrum": [
+    1.0,
+    0.9999999999999998,
+    0.997715155399089,
+    0.9911099078637989,
+    0.9890121075636473,
+    0.9890121075636467,
+    0.9869186366908594,
+    0.8242402900792625
+   ],
+   "closure_rank": 8,
+   "cross_closure_overlap": 0.14542312808465765,
+   "cross_site_correlation": 0.37447690366942227
+  },
+  {
+   "channel": "component002",
+   "masked_energy": 9.16405193383933e-05,
+   "closure_gram": [
+    1.0,
+    1.0,
+    -1.0,
+    1.0,
+    -1.0,
+    -1.0,
+    1.0,
+    -1.0
+   ],
+   "closure_spectrum": [
+    1.0,
+    2.4564872234085036e-16,
+    1.130520138498326e-33,
+    8.818479065587254e-67,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "closure_rank": 1,
+   "cross_closure_overlap": 0.14542312808465768,
+   "cross_site_correlation": 0.5109192384479241
+  }
+ ],
+ "held_out_evidence_per_particle": 4778.5,
+ "split_sample_noise_scale": {
+  "overall": 1.54,
+  "components": 1.55,
+  "amplitude": 1.5,
+  "particles": 64,
+  "block": 8.0
+ },
+ "split_sample_noise_scale_finer": {
+  "overall": 1.46,
+  "components": 1.46,
+  "amplitude": 1.5,
+  "particles": 64,
+  "block": 4.0
+ },
+ "density_noise_inflation": {
+  "block": 8.0,
+  "noise_levels": [
+   -1.68,
+   -1.29
+  ],
+  "factors": [
+   1.55,
+   1.55
+  ],
+  "particles": [
+   32,
+   32
+  ]
+ },
+ "valid_embedding_fraction": 0.953125,
+ "valid_embeddings": 61,
+ "embedded_particles": 64,
+ "final_gauge": {
+  "rounds": 9,
+  "remaining": 2.7e-07,
+  "latent_variance": [
+   1.0,
+   1.0
+  ]
+ },
+ "density": {
+  "components": 2,
+  "mixture_components": 16,
+  "site_relabellings": 8,
+  "points": 488,
+  "particles": 61,
+  "held_out_log_likelihood": {
+   "1": -8.9,
+   "2": -8.8,
+   "3": -8.7
+  },
+  "held_out_standard_error": {
+   "1": 0.01,
+   "2": 0.01,
+   "3": 0.01
+  },
+  "held_out_reference": {
+   "noise_inflation_power": 1.0,
+   "components": 2
+  },
+  "noise_inflation_power": 1.0,
+  "inflation_held_out_log_likelihood": {
+   "0": -8.2,
+   "0.5": -8.1,
+   "1": -8.0
+  }
+ },
+ "density_skipped": null,
+ "star_latents": "population",
+ "star_latents_reason": null,
+ "local_prior_active": [
+  true,
+  true,
+  true
+ ],
+ "stages": [
+  {
+   "stage": 1,
+   "band": 3.2,
+   "band_resolution": 30.0,
+   "next_band": 8.0,
+   "control_shells": [
+    8,
+    8,
+    6
+   ],
+   "resolutions": [
+    12.0,
+    12.0,
+    16.0
+   ],
+   "band_limited": [
+    true,
+    true,
+    false
+   ],
+   "stop_reason": "band reached the target"
+  }
+ ],
+ "epochs": [],
+ "fit_seconds": 733.0,
+ "total_seconds": 952.6,
+ "timings": {
+  "band": 131.2,
+  "noise2noise": 541.0,
+  "combined": 50.8,
+  "validation": 10.9,
+  "writing": 0.21,
+  "density": 218.4,
+  "total": 952.6
+ },
+ "warnings": [
+  "Noise2Noise trains on the CPU: expect seconds per step, i.e. hours for the full schedule (progress follows)",
+  "8 symmetry operators x 2 generator(s) give a 16-dimensional latent per particle; the per-view cost grows as (1 + 16)^2 = 289 and the density fit as 16-dimensional"
+ ],
+ "provenance": {
+  "beam_version": "0.0.1",
+  "python_version": "3.12",
+  "pytorch_version": "2.13.0",
+  "backend": "cpu",
+  "device": "cpu",
+  "note": "synthetic: Relay's make_closure_fixtures.py"
+ }
+}

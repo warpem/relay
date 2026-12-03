@@ -194,8 +194,11 @@ public class ImportParticlesTests : IDisposable
         job.TrackProgressLogs()!.Invoke();
         Assert.Equal("Reading metadata\n", File.ReadAllText(job.LogFilePath(0)));
 
-        // Same length: content collection must not depend on an observed size change.
+        // Same length: a rewrite is seen by its write time, not only by a size change. Set it explicitly,
+        // since filesystems with coarse timestamps could give both writes the same one.
+        var previous = File.GetLastWriteTimeUtc(job.PathStdOut);
         Write(job.PathStdOut, "Imported results\n");
+        File.SetLastWriteTimeUtc(job.PathStdOut, previous.AddSeconds(1));
         Write(job.PathStdErr, "warning\n");
         job.TrackProgressLogs()!.Invoke();
         Assert.Equal("Imported results\n", File.ReadAllText(job.LogFilePath(0)));
