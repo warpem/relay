@@ -1,6 +1,7 @@
 using System.Globalization;
 using Refund.DataModel;
 using Refund.DataModel.ReadOnly;
+using Refund.JobExecution;
 using Refund.JobResources;
 using Refund.UIFields;
 using Warp.Tools;
@@ -197,7 +198,7 @@ public class Class3DContinue : Class3D
         var top = relativePath.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)[0];
         return top == PoolDirName
             || top == "worker_logs"
-            || top == "worker_submit.sh";
+            || RelayExecutionOperations.IsWorkerScript(top);
     }
 
     public override void Stage()

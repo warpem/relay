@@ -3,6 +3,7 @@ using Refund.JobResources;
 using Refund.Jobs;
 using Refund.Jobs.Fs.Extraction.ExtractParticles2D;
 using Warp;
+using Refund.Tests.JobExecution;
 
 namespace Refund.Tests.Jobs;
 
@@ -200,7 +201,9 @@ public class ExtractParticles2DTests
         job.PerDevice = 2;
         Assert.Equal(16, job.CoreCount);
 
-        var worker = ((IPooledJob)job).GetWorkerResourceValues("/tmp/worker-logs");
+        job.UseWorkerPool = true;
+        job.PoolQueueId = 1;
+        var worker = SinglePool.Definition(job).GetResourceValues("/tmp/worker-logs");
         Assert.Equal("8", worker["n_cores"]);
     }
 

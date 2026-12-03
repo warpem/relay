@@ -62,8 +62,11 @@ public class SubmissionUsernameTests
             string script;
             if (worker)
             {
-                var job = new MotionAndCTF2D { Id = 1, Space = space, SubmittedByUsername = "alice$1" };
-                script = queue.BuildWorkerScript("worker", ((IPooledJob)job).GetWorkerResourceValues(root),
+                var job = new MotionAndCTF2D
+                {
+                    Id = 1, Space = space, SubmittedByUsername = "alice$1", UseWorkerPool = true, PoolQueueId = 1
+                };
+                script = queue.BuildWorkerScript("worker", SinglePool.Definition(job).GetResourceValues(root),
                     [], Path.Combine(root, "worker.sh"));
             }
             else

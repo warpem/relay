@@ -2,6 +2,7 @@ using System.Text.RegularExpressions;
 using Refund.DataModel;
 using Refund.JobQueues;
 using Refine3DJob = Refund.Jobs.Refinement.Refinement3D.Refine3D.Refine3D;
+using Refund.Tests.JobExecution;
 
 namespace Refund.Tests.Jobs;
 
@@ -95,18 +96,21 @@ public class Refine3DPoolTests
     [Fact]
     public void PoolQueueId_ActiveOnlyWhenUseWorkerPool()
     {
-        Assert.Equal(-1, ((IPooledJob)new Refine3DJob { UseWorkerPool = false, PoolQueueId = 5 }).PoolQueueId);
-        Assert.Equal(5, ((IPooledJob)new Refine3DJob { UseWorkerPool = true, PoolQueueId = 5 }).PoolQueueId);
+        Assert.Empty(((IPooledJob)new Refine3DJob { UseWorkerPool = false, PoolQueueId = 5 }).WorkerGroups);
+        Assert.Equal(5, SinglePool.Definition(new Refine3DJob { UseWorkerPool = true, PoolQueueId = 5 }).QueueId);
     }
 
     [Fact]
-    public void PoolSize_EqualsNWorkers() =>
-        Assert.Equal(6, ((IPooledJob)new Refine3DJob { NWorkers = 6 }).PoolSize);
+    public void PoolSize_EqualsNWorkers()
+    {
+        Assert.Equal(6, new Refine3DJob { NWorkers = 6 }.PoolSize);
+        Assert.Equal(6, SinglePool.Definition(new Refine3DJob { NWorkers = 6, UseWorkerPool = true, PoolQueueId = 5 }).Size);
+    }
 
     [Fact]
     public void WorkerResourceValues_AccountForBothHalves_Cpu()
     {
-        var w = ((IPooledJob)NewPooledJob()).GetWorkerResourceValues("/tmp/worker-logs");
+        var w = SinglePool.Definition(NewPooledJob()).GetResourceValues("/tmp/worker-logs");
         Assert.Equal("0", w["n_gpus"]);
         Assert.Equal("16", w["n_cores"]);      // 2 halves * CoresPerWorker(8)
         Assert.Equal("24", w["memory_gb"]);    // 2 halves * MemoryPerWorker(12)
@@ -116,7 +120,7 @@ public class Refine3DPoolTests
     [Fact]
     public void WorkerResourceValues_RequestOneGpu_WhenGpuWorkers()
     {
-        var w = ((IPooledJob)NewGpuPooledJob()).GetWorkerResourceValues("/tmp/worker-logs");
+        var w = SinglePool.Definition(NewGpuPooledJob()).GetResourceValues("/tmp/worker-logs");
         Assert.Equal("1", w["n_gpus"]);        // one GPU shared by both halves
         Assert.Equal("16", w["n_cores"]);
     }
@@ -124,8 +128,8 @@ public class Refine3DPoolTests
     [Fact]
     public void WorkerRequiredModules_MatchWorkerHardware()
     {
-        Assert.Equal(new[] { "cpu", "relion-pool" }, ((IPooledJob)NewPooledJob()).WorkerRequiredModules);
-        Assert.Equal(new[] { "gpu", "relion-pool" }, ((IPooledJob)NewGpuPooledJob()).WorkerRequiredModules);
+        Assert.Equal(new[] { "cpu", "relion-pool" }, SinglePool.Definition(NewPooledJob()).RequiredModules);
+        Assert.Equal(new[] { "gpu", "relion-pool" }, SinglePool.Definition(NewGpuPooledJob()).RequiredModules);
     }
 
     [Fact]

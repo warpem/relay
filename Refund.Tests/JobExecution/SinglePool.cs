@@ -1,3 +1,4 @@
+using Refund.DataModel;
 using Refund.JobExecution;
 
 namespace Refund.Tests.JobExecution;
@@ -8,11 +9,14 @@ internal static class SinglePool
     public static WorkerGroupRequest[] Request(int queueId, int desiredCount, int submissionLimit) =>
     [
         new WorkerGroupRequest(
-            WorkerGroupRequest.SinglePoolName,
+            WorkerGroupDefinition.SinglePoolName,
             queueId,
             desiredCount,
             MinimumSize: 1,
             submissionLimit,
             submissionLimit / Math.Max(1, desiredCount))
     ];
+
+    // The one worker group a job with a single worker pool describes.
+    public static WorkerGroupDefinition Definition(Job job) => Assert.Single(((IPooledJob)job).WorkerGroups);
 }

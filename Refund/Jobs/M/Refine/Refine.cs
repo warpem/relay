@@ -312,7 +312,7 @@ public class Refine : WarpToolsJobGpu, IClusterJob
         result["port"] = "0"; // Use port 0 to disable the built-in web server
 
         // Pin MCore's filesystem work queue to <job>/tasks so the Manager and the externally
-        // provisioned pool workers share one queue: WarpToolsJobGpu.GetWorkerCommand points the
+        // provisioned pool workers share one queue: WarpToolsJobGpu.ComposeWorkerCommand points the
         // workers' --queue-dir at <DirectoryPath>/tasks, but MCore otherwise defaults task_dir
         // to <population>/refinement_temp/tasks, which those workers would never poll.
         result["task_dir"] = Path.Combine(DirectoryPath, "tasks");

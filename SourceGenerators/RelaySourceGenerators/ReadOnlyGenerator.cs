@@ -76,8 +76,9 @@ public class ReadOnlyWrapperGenerator : ISourceGenerator
             // Replicate onto the ReadOnly wrapper any interface this class directly implements that is
             // a pure read contract (>= 1 property, all get-only, no methods/events). The wrapper's
             // generated get-only accessors satisfy such interfaces automatically, so read contracts
-            // like IItemProgress "just work" on the read-only side with no hand-maintenance. Marker /
-            // behavioral interfaces (IClusterJob, ILocalJob, IPooledJob) are skipped by the heuristic.
+            // like IItemProgress "just work" on the read-only side with no hand-maintenance. Marker and
+            // behavioral interfaces (IClusterJob, ILocalJob) and interfaces with setters (IPooledJob's
+            // worker counters) are skipped by the heuristic.
             var readOnlyInterfaces = new List<string>();
             if (classSymbol != null)
             {

@@ -164,16 +164,20 @@ public sealed class StorageWalkerTests : IDisposable
         Write("job/run_class001.mrc", 4000);
         Write("job/pool/worker1/out.txt", 500);
         Write("job/worker_submit.sh", 50);
+        Write("job/worker_submit.heavy.sh", 50);
+        Write("job/worker_logs/heavy/12.out", 20);
+        Write("job/worker_submit.notes.txt", 5);
         Write("job/inputs/particles.star", 300);
 
         var s = Measure(Path.Combine(_root, "job"), native, IntermediateRules.Class3D);
 
         Assert.Equal(Enumerable.Range(0, 7), s.Iterations.Select(i => i.Iteration));
         Assert.Equal(2, s.Iterations[0].Usage.Entries);
-        // pool/, pool/worker1/, out.txt and worker_submit.sh
-        Assert.Equal(4, s.Regenerable.Entries);
+        // pool/, pool/worker1/, out.txt, worker_submit.sh, worker_submit.heavy.sh, worker_logs/, worker_logs/heavy/
+        // and 12.out; worker_submit.notes.txt is no worker script.
+        Assert.Equal(8, s.Regenerable.Entries);
         var keep = new HashSet<int> { 5, 6 };
-        Assert.Equal(5 * 2 + 4, s.Cleanable(keep).Entries);
+        Assert.Equal(5 * 2 + 8, s.Cleanable(keep).Entries);
     }
 
     [Theory]

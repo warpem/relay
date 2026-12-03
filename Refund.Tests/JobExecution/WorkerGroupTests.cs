@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Refund.DataModel;
 using Refund.JobExecution;
 
 namespace Refund.Tests.JobExecution;
@@ -244,7 +245,7 @@ public class WorkerGroupTests
         coordinator.PlanEffects();
         coordinator.StartCompleted(attempt.Id, new BackendReceipt("manager"), isRunning: true);
         ReportStarted(coordinator, attempt, (_, _) => "worker");
-        coordinator.ObserveWorkers(attempt.Id, WorkerGroupRequest.SinglePoolName,
+        coordinator.ObserveWorkers(attempt.Id, WorkerGroupDefinition.SinglePoolName,
             [new WorkerObservation("worker", BackendObservationKind.Failed)]);
 
         coordinator.PlanEffects();
@@ -425,7 +426,7 @@ public class WorkerGroupTests
             var loaded = await store.LoadAsync(CancellationToken.None);
 
             var local = Assert.Single(loaded.Attempts[0].WorkerGroups);
-            Assert.Equal(WorkerGroupRequest.SinglePoolName, local.Name);
+            Assert.Equal(WorkerGroupDefinition.SinglePoolName, local.Name);
             Assert.Equal(2, local.QueueId);
             Assert.Equal("{\"Id\":2,\"SubmitJobTemplate\":\"sbatch\"}", local.BackendConfiguration);
             Assert.Equal(1, local.MinimumSize);
@@ -434,7 +435,7 @@ public class WorkerGroupTests
                 local.PeakDesiredCount, local.RenewedSubmissions));
             Assert.Equal([WorkerPhase.Running, WorkerPhase.Stopping], local.Workers.Select(worker => worker.Phase));
             var scheduled = Assert.Single(loaded.Attempts[1].WorkerGroups);
-            Assert.Equal((WorkerGroupRequest.SinglePoolName, 1, 3), (scheduled.Name, scheduled.MinimumSize,
+            Assert.Equal((WorkerGroupDefinition.SinglePoolName, 1, 3), (scheduled.Name, scheduled.MinimumSize,
                 scheduled.SubmissionsPerWorker)); // Without a recorded peak, the current target of two stands in.
             Assert.Empty(loaded.Attempts[2].WorkerGroups);
 
@@ -447,10 +448,10 @@ public class WorkerGroupTests
             Assert.Equal(ExecutionPhase.Finalizing, interrupted.Phase);
             var effects = coordinator.PlanEffects();
             var cancel = Assert.Single(effects.OfType<CancelWorkers>());
-            Assert.Equal((interrupted.Id, WorkerGroupRequest.SinglePoolName), (cancel.AttemptId, cancel.Group));
+            Assert.Equal((interrupted.Id, WorkerGroupDefinition.SinglePoolName), (cancel.AttemptId, cancel.Group));
             Assert.Equal("5001", Assert.Single(cancel.Receipts).Id);
             Assert.DoesNotContain(effects, effect => effect is FinalizeExecution);
-            coordinator.ObserveWorkers(interrupted.Id, WorkerGroupRequest.SinglePoolName,
+            coordinator.ObserveWorkers(interrupted.Id, WorkerGroupDefinition.SinglePoolName,
             [
                 new WorkerObservation("5001", BackendObservationKind.Canceled),
                 new WorkerObservation("5002", BackendObservationKind.Canceled)
@@ -461,7 +462,7 @@ public class WorkerGroupTests
             // The scheduler-managed attempt keeps running, and its pool grows by the translated share.
             var running = coordinator.Attempts.Single(attempt => attempt.Id == loaded.Attempts[1].Id);
             Assert.Equal(ExecutionPhase.Running, running.Phase);
-            coordinator.ResizeWorkerGroup(running.Id, WorkerGroupRequest.SinglePoolName, 3);
+            coordinator.ResizeWorkerGroup(running.Id, WorkerGroupDefinition.SinglePoolName, 3);
             Assert.Equal(9, running.WorkerGroups[0].SubmissionLimit);
 
             await store.SaveAsync(coordinator.CreateSnapshot(), CancellationToken.None);

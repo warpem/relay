@@ -1,8 +1,10 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Refund.DataModel;
+using Refund.JobExecution;
 using Refund.JobQueues;
 using Refund.Utils;
+using Refund.Tests.JobExecution;
 using Refund.Jobs.Fs.MotionCtf.MotionAndCTF2D;
 using EtomoJob = Refund.Jobs.Ts.Alignment.AlignEtomo.AlignEtomo;
 using RefineJob = Refund.Jobs.M.Refine.Refine;
@@ -22,6 +24,14 @@ public class PooledJobConfigurationTests
     {
         EnsurePopulated();
         return new MotionAndCTF2D { Space = new Space { RootDirectory = "/tmp/relay-test" }, Id = 1 };
+    }
+
+    private static MotionAndCTF2D MakePooledJobWithSpace()
+    {
+        var job = MakeJobWithSpace();
+        job.UseWorkerPool = true;
+        job.PoolQueueId = 1;
+        return job;
     }
 
     [Fact]
@@ -166,22 +176,24 @@ public class PooledJobConfigurationTests
     public void WarpJobGpu_PoolQueueId_DefaultsToMinusOne()
     {
         var job = new MotionAndCTF2D();
-        Assert.Equal(-1, ((IPooledJob)job).PoolQueueId);
+        Assert.Equal(-1, job.PoolQueueId);
+        Assert.Empty(((IPooledJob)new MotionAndCTF2D { UseWorkerPool = true }).WorkerGroups);
     }
 
     [Fact]
-    public void WarpJobGpu_PoolSubmissionCap_IsTwicePoolSize()
+    public void WarpJobGpu_WorkerGroup_AllowsAHundredSubmissionsPerWorker()
     {
-        var job = new MotionAndCTF2D();
-        var pooled = (IPooledJob)job;
-        Assert.Equal(pooled.PoolSize * 100, pooled.PoolSubmissionCap);
+        var job = new MotionAndCTF2D { UseWorkerPool = true, PoolQueueId = 1, NGpus = 3 };
+        var group = SinglePool.Definition(job);
+        Assert.Equal((WorkerGroupDefinition.SinglePoolName, 1, job.PoolSize, 1, 100),
+            (group.Name, group.QueueId, group.Size, group.MinimumSize, group.SubmissionsPerWorker));
     }
 
     [Fact]
     public void WarpJobGpu_PoolSize_IsPositive()
     {
         var job = new MotionAndCTF2D();
-        Assert.True(((IPooledJob)job).PoolSize > 0);
+        Assert.True(job.PoolSize > 0);
     }
 
     [Fact]
@@ -205,7 +217,8 @@ public class PooledJobConfigurationTests
         Assert.True(job2.UseWorkerPool);
         Assert.Equal(3, job2.PoolQueueId);
         Assert.Equal(16, job2.NGpus);
-        Assert.Equal(16, ((IPooledJob)job2).PoolSize);   // derived from NGpus
+        Assert.Equal(16, job2.PoolSize);   // derived from NGpus
+        Assert.Equal((3, 16), (SinglePool.Definition(job2).QueueId, SinglePool.Definition(job2).Size));
     }
 
     [Fact]
@@ -216,26 +229,26 @@ public class PooledJobConfigurationTests
     }
 
     [Fact]
-    public void WarpJobGpu_GetWorkerCommand_FormatsCommandWithDeviceIndex()
+    public void WarpJobGpu_WorkerCommand_RunsWarpWorker2OnTheWorkersGpu()
     {
-        // GetWorkerCommand cd's to RunDirectory (Space.RootDirectory), so a Space is required.
-        var job = MakeJobWithSpace();
-        var cmd = ((IPooledJob)job).GetWorkerCommand(2);
+        // The worker command cd's to RunDirectory (Space.RootDirectory), so a Space is required.
+        var job = MakePooledJobWithSpace();
+        var cmd = SinglePool.Definition(job).ComposeCommand();
         Assert.Contains("WarpWorker2", cmd);
         Assert.Contains("--queue-dir ", cmd);   // WarpWorker2's flag (NOT the Manager's --task_dir)
-        Assert.Contains("--device 2", cmd);
+        Assert.Contains("--device 0", cmd);     // the one GPU the scheduler grants the worker
         Assert.Contains("--log-dir ", cmd);
         Assert.Contains("--persistent", cmd);   // keep polling instead of exiting when the queue drains
         Assert.Contains("cd ", cmd);            // runs from the job's working directory, like the Manager
     }
 
     [Fact]
-    public void WarpJobGpu_GetWorkerCommand_LaunchesPerDeviceProcesses()
+    public void WarpJobGpu_WorkerCommand_LaunchesPerDeviceProcesses()
     {
-        var job = MakeJobWithSpace();
+        var job = MakePooledJobWithSpace();
         job.PerDevice = 3;                       // 3 worker processes per GPU
 
-        var cmd = ((IPooledJob)job).GetWorkerCommand(0);
+        var cmd = SinglePool.Definition(job).ComposeCommand();
 
         // One WarpWorker2 invocation per worker process, each backgrounded, then a wait for each.
         Assert.Equal(3, System.Text.RegularExpressions.Regex.Matches(cmd, "WarpWorker2 ").Count);
@@ -274,9 +287,12 @@ public class PooledJobConfigurationTests
                 """);
             File.SetUnixFileMode(stub, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
             EnsurePopulated();
-            var job = new MotionAndCTF2D { Space = new Space { RootDirectory = root }, Id = 1, PerDevice = 2 };
+            var job = new MotionAndCTF2D
+            {
+                Space = new Space { RootDirectory = root }, Id = 1, PerDevice = 2, UseWorkerPool = true, PoolQueueId = 1
+            };
 
-            var info = new System.Diagnostics.ProcessStartInfo("/bin/bash") { ArgumentList = { "-c", ((IPooledJob)job).GetWorkerCommand(0) } };
+            var info = new System.Diagnostics.ProcessStartInfo("/bin/bash") { ArgumentList = { "-c", SinglePool.Definition(job).ComposeCommand() } };
             info.Environment["PATH"] = Path.GetDirectoryName(stub) + ":" + Environment.GetEnvironmentVariable("PATH");
             info.Environment["FAILING_WORKER"] = failingWorker;
             using var process = System.Diagnostics.Process.Start(info)!;
@@ -289,12 +305,12 @@ public class PooledJobConfigurationTests
     }
 
     [Fact]
-    public void WarpJobGpu_GetWorkerResourceValues_ScalesCoresAndMemoryWithPerDevice()
+    public void WarpJobGpu_WorkerResourceValues_ScaleCoresAndMemoryWithPerDevice()
     {
-        var job = MakeJobWithSpace();
+        var job = MakePooledJobWithSpace();
         job.PerDevice = 4;
 
-        var worker = ((IPooledJob)job).GetWorkerResourceValues("/tmp/worker-logs");
+        var worker = SinglePool.Definition(job).GetResourceValues("/tmp/worker-logs");
 
         Assert.Equal((4 * 2).ToString(), worker["n_cores"]);                  // ~2 cores per process
         Assert.Equal((4 * job.MemoryPerWorker).ToString(), worker["memory_gb"]);
@@ -302,20 +318,20 @@ public class PooledJobConfigurationTests
     }
 
     [Fact]
-    public void WarpJobGpu_GetWorkerResourceValues_CoversManagerKeysWithWorkerOverrides()
+    public void WarpJobGpu_WorkerResourceValues_CoverManagerKeysWithWorkerOverrides()
     {
-        var job = MakeJobWithSpace();
+        var job = MakePooledJobWithSpace();
 
         // Anti-drift: the worker must carry every variable the Manager's template expects, so it
         // can't silently miss one (which would leave an empty #SBATCH directive).
         var managerKeys = job.GetResourceValues().Keys;
-        var worker = ((IPooledJob)job).GetWorkerResourceValues("/tmp/worker-logs");
+        var worker = SinglePool.Definition(job).GetResourceValues("/tmp/worker-logs");
 
         foreach (var key in managerKeys)
             Assert.Contains(key, worker.Keys);
 
-        // ...plus job_id, with the worker-specific overrides applied.
-        Assert.Contains("worker", worker["job_id"]);
+        // ...with the worker-specific overrides applied (execution names the worker's scheduler job:
+        // WorkerGroupPreparationTests).
         Assert.Equal("1", worker["n_gpus"]);
         Assert.Equal("1", worker["n_processes"]);
         Assert.Contains("%j", worker["std_out"]);
@@ -347,12 +363,12 @@ public class PooledJobConfigurationTests
         var job = MakeJobWithSpace();
         job.PoolQueueId = 1;
         Assert.False(job.IsPooled);
-        Assert.Equal(-1, ((IPooledJob)job).PoolQueueId);            // gated off while toggle is off
+        Assert.Empty(((IPooledJob)job).WorkerGroups);              // gated off while toggle is off
         Assert.False(job.ComposeCommandArguments().ContainsKey("external_provisioner"));
 
         job.UseWorkerPool = true;
         Assert.True(job.IsPooled);
-        Assert.Equal(1, ((IPooledJob)job).PoolQueueId);
+        Assert.Equal(1, SinglePool.Definition(job).QueueId);
     }
 
     [Fact]
@@ -364,7 +380,7 @@ public class PooledJobConfigurationTests
         job.UseWorkerPool = true;
         job.PoolQueueId = 1;   // pooled → this job's RequiredModules carries "cpu"
 
-        var workerModules = ((IPooledJob)job).WorkerRequiredModules;
+        var workerModules = SinglePool.Definition(job).RequiredModules;
 
         Assert.Contains("gpu", workerModules);
         Assert.DoesNotContain("cpu", workerModules);
@@ -394,7 +410,7 @@ public class PooledJobConfigurationTests
     {
         var job = new EtomoJob { UseWorkerPool = true, PoolQueueId = 1 };
 
-        var workerModules = ((IPooledJob)job).WorkerRequiredModules;
+        var workerModules = SinglePool.Definition(job).RequiredModules;
 
         Assert.Contains("imod", workerModules);   // the worker is what actually runs etomo
         Assert.Contains("gpu", workerModules);

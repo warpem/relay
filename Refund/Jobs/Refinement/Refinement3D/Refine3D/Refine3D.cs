@@ -884,23 +884,20 @@ public class Refine3D : RelionJob, IClusterJob, IPooledJob, IPoolStatus
 
     #region Worker pool (IPooledJob)
 
-    // DirectoryPath and the PoolWorkers* counters satisfy IPooledJob implicitly (public members).
+    // The PoolWorkers* counters satisfy IPooledJob implicitly (public members).
 
     /// <summary>Target number of worker jobs in the pool (each runs a half-1 and a half-2 process).</summary>
     public int PoolSize => NWorkers;
 
-    // Explicit: the stored [UiQueue] value persists across toggles, but the pool machinery (which
-    // reads PoolQueueId > 0) must only see a queue when the pool is actually on.
-    int IPooledJob.PoolQueueId => UseWorkerPool ? PoolQueueId : -1;
-
-    int IPooledJob.PoolSubmissionCap => PoolSize * 100;
+    // The stored [UiQueue] value persists across toggles, so the pool exists only while UseWorkerPool is on.
+    IReadOnlyList<WorkerGroupDefinition> IPooledJob.WorkerGroups => WorkerGroupDefinition.SinglePool(
+        UseWorkerPool, PoolQueueId, PoolSize, WorkerRequiredModules, ComposeWorkerCommand, GetWorkerResourceValues);
 
     // Each worker runs two processes (half 1 + half 2), so its node cores/memory are for two E-step
     // processes. GPU workers get one GPU shared by both halves; CPU workers get none.
-    Dictionary<string, string> IPooledJob.GetWorkerResourceValues(string workerLogDir)
+    private Dictionary<string, string> GetWorkerResourceValues(string workerLogDir)
     {
         var values = GetResourceValues();
-        values["job_id"]      = $"{Id}-worker";
         values["n_processes"] = "1";
         values["n_cores"]     = (2 * CoresPerWorker).ToString(CultureInfo.InvariantCulture);
         values["memory_gb"]   = (2 * MemoryPerWorker).ToString(CultureInfo.InvariantCulture);
@@ -911,12 +908,11 @@ public class Refine3D : RelionJob, IClusterJob, IPooledJob, IPoolStatus
     }
 
     // GPU workers run on the GPU partition; CPU workers on the CPU partition. Both load relion-pool.
-    string[] IPooledJob.WorkerRequiredModules => IsGpuPool ? ["gpu", "relion-pool"] : ["cpu", "relion-pool"];
+    private string[] WorkerRequiredModules => IsGpuPool ? ["gpu", "relion-pool"] : ["cpu", "relion-pool"];
 
     // A RELION pool worker runs the same run as the manager (arg parity is required), plus the worker
     // role flags. Refinement uses split half-maps, so each worker runs both halves.
-    string IPooledJob.GetWorkerCommand(int deviceIndex) =>
-        ComposeWorkerCommand(ComposeCommandArguments());
+    private string ComposeWorkerCommand() => ComposeWorkerCommand(ComposeCommandArguments());
 
     /// <summary>
     /// Wraps a fully-composed argument set into a refinement pool worker command: cd into the run

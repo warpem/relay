@@ -289,24 +289,9 @@ public sealed class QueueRepository
                 throw new InvalidOperationException(
                     $"{job.QualifiedName} controls its own execution and runs only on the local queue, not on {queue.QualifiedName}.");
 
-            var workerGroups = new List<WorkerGroupRequest>();
-            if (job is IPooledJob pooled && pooled.PoolQueueId > 0)
-            {
-                var workerQueue = FindQueue(pooled.PoolQueueId) as ClusterQueue
-                    ?? throw new InvalidOperationException(
-                        $"Worker queue {pooled.PoolQueueId} does not exist.");
-                if (workerQueue.IsManaged)
-                    throw new InvalidOperationException(
-                        "Worker pools require an external scheduler queue.");
-
-                workerGroups.Add(new WorkerGroupRequest(
-                    WorkerGroupRequest.SinglePoolName,
-                    workerQueue.Id,
-                    pooled.PoolSize,
-                    MinimumSize: 1,
-                    pooled.PoolSubmissionCap,
-                    pooled.PoolSubmissionCap / Math.Max(1, pooled.PoolSize)));
-            }
+            var workerGroups = job is IPooledJob pooled
+                ? pooled.WorkerGroups.Select(WorkerGroupRequestFor).ToList()
+                : [];
 
             // Recovery uses this frozen definition. Persist it before the execution intent
             // so a restart cannot combine a new resource request with old job parameters.
@@ -323,6 +308,27 @@ public sealed class QueueRepository
         {
             _configurationGate.Release();
         }
+    }
+
+    // The first group's errors read as those of a job's only worker pool; later ones name their group.
+    private WorkerGroupRequest WorkerGroupRequestFor(WorkerGroupDefinition group, int index)
+    {
+        var workerQueue = FindQueue(group.QueueId) as ClusterQueue
+            ?? throw new InvalidOperationException(index == 0
+                ? $"Worker queue {group.QueueId} does not exist."
+                : $"Worker queue {group.QueueId} of worker group {group.Name} does not exist.");
+        if (workerQueue.IsManaged)
+            throw new InvalidOperationException(index == 0
+                ? "Worker pools require an external scheduler queue."
+                : $"Worker group {group.Name} requires an external scheduler queue.");
+
+        return new WorkerGroupRequest(
+            group.Name,
+            workerQueue.Id,
+            group.Size,
+            group.MinimumSize,
+            group.Size * group.SubmissionsPerWorker,
+            group.SubmissionsPerWorker);
     }
 
     public Task CancelJobAsync(
@@ -347,7 +353,7 @@ public sealed class QueueRepository
         CancellationToken cancellationToken = default) =>
         _runtime.ResizeWorkerGroupAsync(
             AddressOf(job),
-            WorkerGroupRequest.SinglePoolName,
+            WorkerGroupDefinition.SinglePoolName,
             desiredCount,
             cancellationToken);
 

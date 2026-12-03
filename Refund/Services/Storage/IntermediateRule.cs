@@ -1,6 +1,7 @@
 using System.Globalization;
 using Refund.DataModel;
 using Refund.DataModel.ReadOnly;
+using Refund.JobExecution;
 using Refund.Jobs.Refinement.Classes2D.BeamClass2D;
 using Refund.Jobs.Refinement.Classes2D.Class2D;
 using Refund.Jobs.Refinement.Classes3D.Class3DSelect;
@@ -136,7 +137,7 @@ public static class IntermediateRules
         public override int FileTag(int folderTag, int depth, ReadOnlySpan<char> name)
         {
             if (depth != 0) return None;
-            if (pool && name.SequenceEqual("worker_submit.sh")) return Regenerable;
+            if (pool && RelayExecutionOperations.IsWorkerScript(name)) return Regenerable;
             return RelionIteration(name);
         }
 

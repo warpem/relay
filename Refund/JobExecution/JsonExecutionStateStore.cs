@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Refund.DataModel;
 
 namespace Refund.JobExecution;
 
@@ -56,7 +57,7 @@ public sealed class JsonExecutionStateStore : IExecutionStateStore
                 int desired = group["DesiredCount"]?.GetValue<int>() ?? 0;
                 int peak = Math.Max(group["PeakDesiredCount"]?.GetValue<int>() ?? 0, desired);
                 int limit = group["SubmissionLimit"]?.GetValue<int>() ?? 0;
-                group["Name"] = WorkerGroupRequest.SinglePoolName;
+                group["Name"] = WorkerGroupDefinition.SinglePoolName;
                 group["BackendConfiguration"] = configuration;
                 group["MinimumSize"] = 1;
                 group["SubmissionsPerWorker"] = limit / Math.Max(1, peak);

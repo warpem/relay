@@ -122,21 +122,16 @@ public abstract class WarpToolsJobGpu : WarpToolsJob, IPooledJob, IPoolStatus
     /// </summary>
     public int PoolSize => NGpus;
 
-    // IPooledJob
-    // PoolSize satisfies the interface implicitly via the public member above; the remaining members
-    // are derived/computed. PoolQueueId is explicit so the stored [UiQueue] value (which persists
-    // across toggles) only activates pooling when UseWorkerPool is on — the pool machinery gates on
-    // IPooledJob.PoolQueueId > 0.
-    int IPooledJob.PoolQueueId                => UseWorkerPool ? PoolQueueId : -1;
-    int IPooledJob.PoolSubmissionCap          => PoolSize * 100;
+    // The stored [UiQueue] value persists across toggles, so the pool exists only while UseWorkerPool is on.
+    IReadOnlyList<WorkerGroupDefinition> IPooledJob.WorkerGroups => WorkerGroupDefinition.SinglePool(
+        UseWorkerPool, PoolQueueId, PoolSize, WorkerRequiredModules, ComposeWorkerCommand, GetWorkerResourceValues);
 
     // Build the worker's template variables from the Manager's own GetResourceValues so the two
     // can never drift: the worker inherits every variable the template expects (and any future
-    // additions), then overrides only the worker-specific profile.
-    Dictionary<string, string> IPooledJob.GetWorkerResourceValues(string workerLogDir)
+    // additions), then overrides only the worker-specific profile. Execution adds the worker's job name.
+    private Dictionary<string, string> GetWorkerResourceValues(string workerLogDir)
     {
         var values = GetResourceValues();
-        values["job_id"]        = $"{Id}-worker";
         values["n_processes"]   = "1";                              // one SLURM task; PerDevice procs run within it
         values["n_cores"]       = (PerDevice * CoresPerWorker).ToString(); // PerDevice worker processes
         values["memory_gb"]     = (PerDevice * MemoryPerWorker).ToString();
@@ -152,14 +147,14 @@ public abstract class WarpToolsJobGpu : WarpToolsJob, IPooledJob, IPoolStatus
     // the pooled Manager runs on. Start from this job's RequiredModules (which carries the leaf
     // job's tool modules) and swap the Manager's "cpu" toggle for the worker's "gpu". Using
     // base.RequiredModules here would silently drop those tool modules and break the worker.
-    string[] IPooledJob.WorkerRequiredModules =>
+    private string[] WorkerRequiredModules =>
         RequiredModules.Where(m => m != "cpu").Concat(["gpu"]).Distinct().ToArray();
 
     // Mirror the Manager's regular script: cd to RunDirectory first so the worker executes from
     // the same working directory (where the job's relative paths, e.g. processing.settings, resolve).
     // WarpWorker2 CLI: --queue-dir is the shared task queue the Manager populates (<output>/tasks),
-    // --device is the GPU id, --log-dir is for per-item <task_id>.log files. The Manager creates
-    // and expects those at <output>/logs (DistributedOptions), so point --log-dir there — NOT at
+    // --device is the GPU id (0: the worker's one GPU), --log-dir is for per-item <task_id>.log files.
+    // The Manager creates and expects those at <output>/logs (DistributedOptions), so point --log-dir there — NOT at
     // WarpWorker2's <queue-dir>/logs default — so worker and Manager agree. (<output> == DirectoryPath.)
     //
     // One pool worker is a single-GPU cluster job, but the user's "workers per GPU" (PerDevice)
@@ -181,14 +176,15 @@ public abstract class WarpToolsJobGpu : WarpToolsJob, IPooledJob, IPoolStatus
     // one queue-dir across many hosts where PIDs can repeat, so we pass an explicit, globally unique
     // id: <hostname>-<script pid>-<device>-<index>. ($$ and $(hostname) are expanded by the compute
     // node's shell at run time; the template engine only substitutes {{...}} tokens.)
-    string IPooledJob.GetWorkerCommand(int deviceIndex)
+    private string ComposeWorkerCommand()
     {
+        const int device = 0;
         string queueDir = Path.Combine(DirectoryPath, "tasks");
         string logDir   = Path.Combine(DirectoryPath, "logs");
 
         var workers = Enumerable.Range(0, PerDevice).Select(i =>
-            $"WarpWorker2 --queue-dir {QuoteShellPath(queueDir)} --device {deviceIndex} --log-dir {QuoteShellPath(logDir)} " +
-            $"--persistent --worker-id \"$(hostname)-$$-{deviceIndex}-{i}{JobTools.RelaunchSuffix}\"").ToList();
+            $"WarpWorker2 --queue-dir {QuoteShellPath(queueDir)} --device {device} --log-dir {QuoteShellPath(logDir)} " +
+            $"--persistent --worker-id \"$(hostname)-$$-{device}-{i}{JobTools.RelaunchSuffix}\"").ToList();
         return string.Join("\n", JobTools.ComposeBackgroundAndWait(workers, WorkerRelaunches, FinalWorkerExitCodes)
             .Prepend($"cd {QuoteShellPath(RunDirectory)}"));
     }

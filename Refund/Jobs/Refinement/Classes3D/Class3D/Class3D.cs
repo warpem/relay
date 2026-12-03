@@ -1068,24 +1068,21 @@ public class Class3D : RelionJob, IClusterJob, IPooledJob, IPoolStatus
 
     #region Worker pool (IPooledJob)
 
-    // DirectoryPath and the PoolWorkers* counters satisfy IPooledJob implicitly (public members).
+    // The PoolWorkers* counters satisfy IPooledJob implicitly (public members).
 
     /// <summary>Target number of CPU worker jobs in the pool.</summary>
     public int PoolSize => NWorkers;
 
-    // Explicit: the stored [UiQueue] value persists across toggles, but the pool machinery (which
-    // reads PoolQueueId > 0) must only see a queue when the pool is actually on.
-    int IPooledJob.PoolQueueId => UseWorkerPool ? PoolQueueId : -1;
-
-    int IPooledJob.PoolSubmissionCap => PoolSize * 100;
+    // The stored [UiQueue] value persists across toggles, so the pool exists only while UseWorkerPool is on.
+    IReadOnlyList<WorkerGroupDefinition> IPooledJob.WorkerGroups => WorkerGroupDefinition.SinglePool(
+        UseWorkerPool, PoolQueueId, PoolSize, WorkerRequiredModules, ComposeWorkerCommand, GetWorkerResourceValues);
 
     // The manager is always CPU-only; workers are CPU or GPU depending on UseGpuWorkers. A GPU worker
     // cluster job is granted one GPU and runs ProcessesPerGpu worker processes on it, so its node
     // cores/memory scale with that count; a CPU worker is a single process.
-    Dictionary<string, string> IPooledJob.GetWorkerResourceValues(string workerLogDir)
+    private Dictionary<string, string> GetWorkerResourceValues(string workerLogDir)
     {
         var values = GetResourceValues();
-        values["job_id"]      = $"{Id}-worker";
         values["n_processes"] = "1";
         if (IsGpuPool)
         {
@@ -1105,13 +1102,12 @@ public class Class3D : RelionJob, IClusterJob, IPooledJob, IPoolStatus
     }
 
     // GPU workers run on the GPU partition; CPU workers on the CPU partition. Both load relion-pool.
-    string[] IPooledJob.WorkerRequiredModules => IsGpuPool ? ["gpu", "relion-pool"] : ["cpu", "relion-pool"];
+    private string[] WorkerRequiredModules => IsGpuPool ? ["gpu", "relion-pool"] : ["cpu", "relion-pool"];
 
     // A RELION pool worker runs the same run as the manager, so it needs the manager's full science
     // arguments (RELION requires manager/worker arg parity), plus the worker role flags. 3D
     // classification workers all use --half 0.
-    string IPooledJob.GetWorkerCommand(int deviceIndex) =>
-        ComposeWorkerCommand(ComposeCommandArguments());
+    private string ComposeWorkerCommand() => ComposeWorkerCommand(ComposeCommandArguments());
 
     /// <summary>
     /// Wraps a fully-composed argument set into a pool worker command. CPU: one relion_refine_pool

@@ -1909,7 +1909,7 @@ public interface IItemProgress
 /// ReadOnly source generator mirrors it onto the generated read-only wrappers automatically (the same
 /// mechanism as <see cref="IItemProgress"/>). This lets the queue job card show pool state for ANY
 /// pooled job type (WarpTools GPU or RELION CPU) by gating on the capability rather than on a concrete
-/// class. The mutable <see cref="IPooledJob"/> is behavioral (has methods) so it is NOT mirrored;
+/// class. The mutable <see cref="IPooledJob"/> has setters, so it is NOT mirrored;
 /// this interface is the read-only-friendly subset the card needs.
 /// </summary>
 public interface IPoolStatus
@@ -1926,50 +1926,67 @@ public interface IPoolStatus
 }
 
 /// <summary>
-/// Implemented by WarpTools GPU jobs that maintain a fleet of short-lived cluster
-/// worker jobs alongside the single Manager cluster job.
+/// Implemented by jobs that run cluster worker jobs alongside their own process. Execution reads only
+/// <see cref="WorkerGroups"/> and writes the counters back.
 /// </summary>
 public interface IPooledJob
 {
-    /// <summary>The job's working directory containing worker logs and the worker script.</summary>
-    string DirectoryPath { get; }
+    /// <summary>The job's worker groups, in order; empty when the job runs without workers.</summary>
+    IReadOnlyList<WorkerGroupDefinition> WorkerGroups { get; }
 
     /// <summary>
-    /// ID of the ClusterQueue to use for worker pool submissions.
-    /// Valid cluster queue IDs are >= 1; any value &lt; 1 (default -1) means no pool / local mode.
-    /// </summary>
-    int PoolQueueId { get; }
-
-    /// <summary>Target number of simultaneously running worker jobs.</summary>
-    int PoolSize { get; }
-
-    /// <summary>
-    /// Maximum total worker submissions across the job's lifetime.
-    /// Circuit-breaker against sick-worker replacement spirals.
-    /// </summary>
-    int PoolSubmissionCap { get; }
-
-    /// <summary>
-    /// Submission-script template variables for one pool worker, with worker-specific resource,
-    /// name, and output-path values.
-    /// </summary>
-    Dictionary<string, string> GetWorkerResourceValues(string workerLogDir);
-
-    /// <summary>Required cluster modules for worker jobs (e.g. ["warp", "gpu"]).</summary>
-    string[] WorkerRequiredModules { get; }
-
-    /// <summary>
-    /// Full command string for a worker bound to the given GPU device index.
-    /// Example: "cd /run && WarpWorker2 --queue-dir /data/1/tasks --device 2 --log-dir /data/1/logs"
-    /// </summary>
-    string GetWorkerCommand(int deviceIndex);
-
-    /// <summary>
-    /// Live worker-group counters projected from the active execution attempt.
+    /// Live worker counters projected from the active execution attempt, summed over its groups.
     /// </summary>
     int PoolWorkersAlive { get; set; }
     int PoolWorkersRunning { get; set; }
     int PoolWorkersSubmitted { get; set; }
+}
+
+/// <summary>
+/// One group of identical cluster workers: Size workers on the external scheduler queue QueueId, each submitting
+/// the same script. MinimumSize and SubmissionsPerWorker mean what they mean on
+/// <see cref="JobExecution.WorkerGroupRequest"/>. ComposeCommand runs when the script is written, after the job's
+/// inputs are staged; GetResourceValues gives the template variables for a worker whose scheduler logs go to the
+/// given directory.
+/// </summary>
+public sealed record WorkerGroupDefinition(
+    string Name,
+    int QueueId,
+    int Size,
+    int MinimumSize,
+    int SubmissionsPerWorker,
+    string[] RequiredModules,
+    Func<string> ComposeCommand,
+    Func<string, Dictionary<string, string>> GetResourceValues)
+{
+    /// <summary>The name of the only group of a job with one worker pool.</summary>
+    public const string SinglePoolName = "Workers";
+
+    /// <summary>
+    /// The groups of a job with one worker pool: none while the pool is off or has no queue, otherwise one group
+    /// named Workers that keeps at least one worker and allows 100 submissions per worker.
+    /// </summary>
+    public static WorkerGroupDefinition[] SinglePool(
+        bool enabled,
+        int queueId,
+        int size,
+        string[] requiredModules,
+        Func<string> composeCommand,
+        Func<string, Dictionary<string, string>> getResourceValues) =>
+        enabled && queueId > 0
+            ?
+            [
+                new WorkerGroupDefinition(
+                    SinglePoolName,
+                    queueId,
+                    size,
+                    MinimumSize: 1,
+                    SubmissionsPerWorker: 100,
+                    requiredModules,
+                    composeCommand,
+                    getResourceValues)
+            ]
+            : [];
 }
 
 public enum JobStatus

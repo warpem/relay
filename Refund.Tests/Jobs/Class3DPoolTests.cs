@@ -3,6 +3,7 @@ using Refund.DataModel;
 using Refund.JobQueues;
 using Class3DJob = Refund.Jobs.Refinement.Classes3D.Class3D.Class3D;
 using Class3DContinueJob = Refund.Jobs.Refinement.Classes3D.Class3D.Class3DContinue;
+using Refund.Tests.JobExecution;
 
 namespace Refund.Tests.Jobs;
 
@@ -129,20 +130,21 @@ public class Class3DPoolTests
     [Fact]
     public void PoolQueueId_ActiveOnlyWhenUseWorkerPool()
     {
-        Assert.Equal(-1, ((IPooledJob)new Class3DJob { UseWorkerPool = false, PoolQueueId = 5 }).PoolQueueId);
-        Assert.Equal(5, ((IPooledJob)new Class3DJob { UseWorkerPool = true, PoolQueueId = 5 }).PoolQueueId);
+        Assert.Empty(((IPooledJob)new Class3DJob { UseWorkerPool = false, PoolQueueId = 5 }).WorkerGroups);
+        Assert.Equal(5, SinglePool.Definition(new Class3DJob { UseWorkerPool = true, PoolQueueId = 5 }).QueueId);
     }
 
     [Fact]
     public void PoolSize_EqualsNWorkers()
     {
-        Assert.Equal(6, ((IPooledJob)new Class3DJob { NWorkers = 6 }).PoolSize);
+        Assert.Equal(6, new Class3DJob { NWorkers = 6 }.PoolSize);
+        Assert.Equal(6, SinglePool.Definition(new Class3DJob { NWorkers = 6, UseWorkerPool = true, PoolQueueId = 5 }).Size);
     }
 
     [Fact]
     public void GetWorkerResourceValues_AreCpuOnly()
     {
-        var w = ((IPooledJob)NewPooledJob()).GetWorkerResourceValues("/tmp/worker-logs");
+        var w = SinglePool.Definition(NewPooledJob()).GetResourceValues("/tmp/worker-logs");
         Assert.Equal("0", w["n_gpus"]);
         Assert.Equal("8", w["n_cores"]);
         Assert.Equal("12", w["memory_gb"]);
@@ -153,7 +155,7 @@ public class Class3DPoolTests
     [Fact]
     public void WorkerRequiredModules_IsCpuPlusRelionPool()
     {
-        Assert.Equal(new[] { "cpu", "relion-pool" }, ((IPooledJob)new Class3DJob()).WorkerRequiredModules);
+        Assert.Equal(new[] { "cpu", "relion-pool" }, SinglePool.Definition(NewPooledJob()).RequiredModules);
     }
 
     [Fact]
@@ -179,7 +181,7 @@ public class Class3DPoolTests
     public void GpuWorkerResourceValues_RequestOneGpuAndScaledCpu()
     {
         var job = NewGpuPooledJob();   // CoresPerWorker=8, MemoryPerWorker=12, ProcessesPerGpu=2
-        var w = ((IPooledJob)job).GetWorkerResourceValues("/tmp/worker-logs");
+        var w = SinglePool.Definition(job).GetResourceValues("/tmp/worker-logs");
 
         Assert.Equal("1", w["n_gpus"]);
         Assert.Equal("16", w["n_cores"]);     // ProcessesPerGpu * CoresPerWorker
@@ -191,7 +193,7 @@ public class Class3DPoolTests
     public void GpuWorkerRequiredModules_IsGpuPlusRelionPool()
     {
         Assert.Equal(new[] { "gpu", "relion-pool" },
-            ((IPooledJob)NewGpuPooledJob()).WorkerRequiredModules);
+            SinglePool.Definition(NewGpuPooledJob()).RequiredModules);
     }
 
     [Fact]
@@ -281,10 +283,14 @@ public class Class3DPoolTests
         Assert.True(job.IsPoolArtifact(Path.Combine("pool", "pending", "task1.json")));
         Assert.True(job.IsPoolArtifact(Path.Combine("worker_logs", "123.out")));
         Assert.True(job.IsPoolArtifact("worker_submit.sh"));
+        Assert.True(job.IsPoolArtifact("worker_submit.heavy.sh"));
+        Assert.True(job.IsPoolArtifact(Path.Combine("worker_logs", "heavy", "12.out")));
 
         Assert.False(job.IsPoolArtifact("run_it025_data.star"));
         Assert.False(job.IsPoolArtifact("run_it025_optimiser.star"));
         Assert.False(job.IsPoolArtifact(Path.Combine("visualizations", "class1.png")));
+        Assert.False(job.IsPoolArtifact("worker_submit.notes.txt"));
+        Assert.False(job.IsPoolArtifact("worker_submit..sh"));
     }
 
     [Fact]

@@ -7,6 +7,7 @@ using Refund.Jobs.Refinement.Refinement3D.Refine3D;
 using Refund.Utils;
 using Refund.Utils.Star;
 using Xunit.Abstractions;
+using Refund.Tests.JobExecution;
 
 namespace Refund.Tests.Jobs;
 
@@ -140,14 +141,14 @@ public sealed class ParticleMergeTests : IDisposable
     [Fact]
     public void AllMultiInputConsumersAndWorkersUseMergedPaths()
     {
-        Job[] jobs = [new Class2D(), new Class3D(), new Class3DSupervised(), new Class3D { UseWorkerPool = true },
-            new Refine3D(), new Refine3D { UseWorkerPool = true }, new InitialReference()];
+        Job[] jobs = [new Class2D(), new Class3D(), new Class3DSupervised(), new Class3D { UseWorkerPool = true, PoolQueueId = 1 },
+            new Refine3D(), new Refine3D { UseWorkerPool = true, PoolQueueId = 1 }, new InitialReference()];
         foreach (var job in jobs)
         {
             Connect(job, Spa("a.star"), Spa("b.star"));
             Assert.Equal("100/inputs/Particles/particles.star", job.ComposeCommandArguments()["i"]);
-            if (job is IPooledJob pooled && job is IPoolStatus { IsPooled: true })
-                Assert.Contains("100/inputs/Particles/particles.star", pooled.GetWorkerCommand(0));
+            if (job is IPoolStatus { IsPooled: true })
+                Assert.Contains("100/inputs/Particles/particles.star", SinglePool.Definition(job).ComposeCommand());
         }
     }
 

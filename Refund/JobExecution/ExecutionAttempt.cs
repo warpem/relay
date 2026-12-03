@@ -135,19 +135,15 @@ public sealed record BackendReceipt(string Id);
 // Preempted: the scheduler took the allocation back, so a worker's end says nothing about its health.
 public sealed record BackendObservation(BackendObservationKind Kind, string Detail = null, bool Preempted = false);
 
-// MinimumSize is the lowest target a resize accepts. SubmissionsPerWorker is what each worker above the attempt's peak
-// target adds to SubmissionLimit.
+// MinimumSize is the lowest target a resize accepts. SubmissionsPerWorker (at least 1) is what each worker above the
+// attempt's peak target adds to SubmissionLimit.
 public sealed record WorkerGroupRequest(
     string Name,
     int QueueId,
     int DesiredCount,
     int MinimumSize,
     int SubmissionLimit,
-    int SubmissionsPerWorker)
-{
-    // The group of a job with a single worker pool.
-    public const string SinglePoolName = "Workers";
-}
+    int SubmissionsPerWorker);
 
 public sealed record WorkerLaunchSnapshot(
     Guid OperationId,
@@ -234,10 +230,10 @@ public sealed class WorkerGroupState
             throw new InvalidOperationException("Worker count cannot be negative.");
         if (request.MinimumSize < 0)
             throw new InvalidOperationException("A worker group's minimum size cannot be negative.");
+        if (request.SubmissionsPerWorker < 1)
+            throw new InvalidOperationException("A worker group needs at least one submission per worker.");
         if (request.SubmissionLimit < request.DesiredCount)
             throw new InvalidOperationException("Worker submission limit cannot be below the desired count.");
-        if (request.SubmissionsPerWorker < 0)
-            throw new InvalidOperationException("Submissions per worker cannot be negative.");
 
         Name = request.Name;
         QueueId = request.QueueId;

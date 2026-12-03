@@ -50,8 +50,8 @@ public sealed class RelayExecutionOperations : IExecutionOperations
             }
 
             cancellationToken.ThrowIfCancellationRequested();
-            if (attempt.WorkerGroups.Length > 0)
-                PrepareWorkerGroup(attempt, job);
+            foreach (var group in attempt.WorkerGroups)
+                PrepareWorkerGroup(attempt, group, job);
         }
         catch (Exception exception)
         {
@@ -184,10 +184,11 @@ public sealed class RelayExecutionOperations : IExecutionOperations
     {
         var job = FindJob(attempt);
         var queue = Queue(group.BackendConfiguration);
+        string script = WorkerFiles.For(job, attempt, group.Name).Script;
         string receipt;
         try
         {
-            receipt = await queue.SubmitScript(WorkerScriptPath(job), username: job.SubmittedByUsername);
+            receipt = await queue.SubmitScript(script, username: job.SubmittedByUsername);
         }
         catch (ClusterCommandNotStartedException)
         {
@@ -403,24 +404,23 @@ public sealed class RelayExecutionOperations : IExecutionOperations
         }
     }
 
-    private static void PrepareWorkerGroup(ExecutionAttemptSnapshot attempt, Job job)
+    private static void PrepareWorkerGroup(ExecutionAttemptSnapshot attempt, WorkerGroupSnapshot group, Job job)
     {
-        if (job is not IPooledJob pooledJob)
-            throw new InvalidOperationException($"Job {job.Id} does not define worker commands.");
-        if (attempt.WorkerGroups is not [var group])
-            throw new InvalidOperationException("Attempts with several worker groups are not supported yet.");
+        var definition = (job as IPooledJob)?.WorkerGroups.FirstOrDefault(candidate => candidate.Name == group.Name)
+            ?? throw new InvalidOperationException($"Job {job.Id} does not define the worker group {group.Name}.");
 
         var queue = Queue(group.BackendConfiguration);
         queue.ValidateSubmissionConfiguration();
-        string logs = Path.Combine(job.DirectoryPath, "worker_logs");
-        Directory.CreateDirectory(logs);
-        var resourceValues = pooledJob.GetWorkerResourceValues(logs);
+        var files = WorkerFiles.For(job, attempt, group.Name);
+        Directory.CreateDirectory(files.Logs);
+        var resourceValues = definition.GetResourceValues(files.Logs);
+        resourceValues["job_id"] = files.SchedulerJobName;
         resourceValues["attempt_id"] = attempt.Id.ToString("D");
         queue.BuildWorkerScript(
-            pooledJob.GetWorkerCommand(0),
+            definition.ComposeCommand(),
             resourceValues,
-            pooledJob.WorkerRequiredModules,
-            WorkerScriptPath(job));
+            definition.RequiredModules,
+            files.Script);
     }
 
     private Job FindJob(ExecutionAttemptSnapshot attempt) =>
@@ -443,8 +443,49 @@ public sealed class RelayExecutionOperations : IExecutionOperations
     private static string SubmissionScriptPath(Job job) =>
         Path.Combine(job.DirectoryPath, "submit.sh");
 
-    private static string WorkerScriptPath(Job job) =>
-        Path.Combine(job.DirectoryPath, "worker_submit.sh");
+    // Where a worker group's script and scheduler logs live, and the name its scheduler jobs carry. The first group
+    // keeps the names of a job with one worker pool; every further group's names include its name in lower case
+    // (names are unique ignoring case and limited to letters, digits, '-' and '_').
+    private sealed record WorkerFiles(string Script, string Logs, string SchedulerJobName)
+    {
+        public static WorkerFiles For(Job job, ExecutionAttemptSnapshot attempt, string group)
+        {
+            int index = Array.FindIndex(attempt.WorkerGroups, candidate => candidate.Name == group);
+            if (index < 0)
+                throw new InvalidOperationException($"Attempt {attempt.Id} has no worker group {group}.");
+
+            string logs = Path.Combine(job.DirectoryPath, "worker_logs");
+            if (index == 0)
+                return new WorkerFiles(Path.Combine(job.DirectoryPath, "worker_submit.sh"), logs, $"{job.Id}-worker");
+
+            string name = group.ToLowerInvariant();
+            return new WorkerFiles(
+                Path.Combine(job.DirectoryPath, $"worker_submit.{name}.sh"),
+                Path.Combine(logs, name),
+                $"{job.Id}-{name}-worker");
+        }
+    }
+
+    /// <summary>
+    /// True for the file name of a worker group's script in a job's directory: worker_submit.sh, or
+    /// worker_submit.&lt;group&gt;.sh for any group after the first.
+    /// </summary>
+    public static bool IsWorkerScript(ReadOnlySpan<char> fileName)
+    {
+        const string prefix = "worker_submit", suffix = ".sh";
+        if (!fileName.StartsWith(prefix) || !fileName.EndsWith(suffix) || fileName.Length < prefix.Length + suffix.Length)
+            return false;
+
+        var middle = fileName[prefix.Length..^suffix.Length];
+        if (middle.IsEmpty)
+            return true;
+        if (middle[0] != '.' || middle.Length == 1)
+            return false;
+        foreach (char c in middle[1..])
+            if (!(char.IsAsciiLetterOrDigit(c) || c is '-' or '_'))
+                return false;
+        return true;
+    }
 
     private sealed record LocalExecution(Task Task, CancellationTokenSource Cancellation);
 }
