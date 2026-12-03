@@ -1,5 +1,6 @@
 using Refund.DataModel;
 using Refund.DataModel.ReadOnly;
+using Refund.Jobs.LiveSession;
 using Serilog;
 
 namespace Refund.Services.Core.DataManager;
@@ -123,6 +124,7 @@ public partial class DataManager
     public async Task DeleteJob(ReadOnlyUser user, ReadOnlyJob job)
     {
         Job deletedJob = null;
+        RemovalTracking tracking = null;
         IDisposable removal = null;
         var deleting = ExecuteSpaceChange(job.Space, async () =>
         {
@@ -160,11 +162,13 @@ public partial class DataManager
                         "Delete the factory instance instead.");
 
                 // Nothing loads the session again while its folder is being deleted, which would recreate the folder.
-                if (originalJob is Refund.Jobs.Fs.Warp.WarpJob warpJob)
-                    removal = WarpSessions.BeginRemoval(warpJob.Identity);
+                tracking = new RemovalTracking(this, originalJob);
+                removal = BeginSessionRemoval(originalJob, tracking.Progress);
 
                 // Delete the job from the data model
                 _dataRepository.DeleteJob(originalUser, originalJob);
+                // Views still holding the job read it as gone: a live session's view leases nothing for it.
+                originalJob.Status = JobStatus.Deleted;
             }
             catch (Exception e)
             {
@@ -173,16 +177,26 @@ public partial class DataManager
             }
         });
 
+        bool deleted = false;
         try
         {
             await deleting;
             // Physical deletion can take time, so we don't want to block
             // This runs in a separate task to avoid blocking the UI while files are deleted
-            await Task.Run(deletedJob.DeleteWorkingDirectory);
+            await Task.Run(() => deletedJob.DeleteWorkingDirectory(tracking.Progress));
+            deleted = true;
+            // Views close on JobDeleted while the session still cannot load and the job still shows its progress.
+            await tracking.StopPublishingAsync();
+            await JobDeleted.InvokeHierarchy(job, GroupName.JobHierarchy(job.Space.Project.Id, job.Space.Id, job.Id));
         }
-        finally { removal?.Dispose(); }
-
-        await JobDeleted.InvokeHierarchy(job, GroupName.JobHierarchy(job.Space.Project.Id, job.Space.Id, job.Id));
+        finally
+        {
+            if (tracking != null) await tracking.DisposeAsync();
+            removal?.Dispose();
+            // A failed delete publishes nothing else, so this takes its progress off the job's card and view.
+            if (tracking != null && !deleted)
+                await JobUpdated.InvokeHierarchy(job, GroupName.JobHierarchy(job.Space.Project.Id, job.Space.Id, job.Id));
+        }
     }
 
     /// <summary>
@@ -407,11 +421,13 @@ public partial class DataManager
     {
         try
         {
+            // Its progress is gone before the job reads as Building or Failed.
+            await using (var tracking = new RemovalTracking(this, originalJob))
             // The session leaves memory only now that the job is Clearing, so a view opening meanwhile cannot load it
             // again; it may again once the job reads as Building. Saving a large one takes a while: no lock is held.
-            using (originalJob is Refund.Jobs.Fs.Warp.WarpJob warpJob ? await Task.Run(() => WarpSessions.BeginRemoval(warpJob.Identity)) : null)
+            using (await Task.Run(() => BeginSessionRemoval(originalJob, tracking.Progress)))
                 // Directory deletion is synchronous and can be slow, so keep it off the request context.
-                await Task.Run(originalJob.Clear);
+                await Task.Run(() => originalJob.Clear(tracking.Progress));
 
             // After successful clearing, transition the job back to the Building state
             await UpdateJob(user, job, resolvedJob =>
@@ -433,6 +449,85 @@ public partial class DataManager
 
             // UI and API callers must not report a partially cleared job as a success.
             throw;
+        }
+    }
+
+    /// <summary>
+    /// Takes a live session's job out of memory before its folder is cleared or deleted (see
+    /// <see cref="LiveSessionJob.BeginSessionRemoval"/>); null for other jobs.
+    /// </summary>
+    private IDisposable BeginSessionRemoval(Job job, RemovalProgress progress)
+    {
+        if (job is not LiveSessionJob sessionJob) return null;
+        progress.Begin(RemovalProgress.SavingSessionState);
+        return sessionJob.BeginSessionRemoval(this);
+    }
+
+    /// <summary>How often a clear or delete publishes its progress at most.</summary>
+    internal static readonly TimeSpan RemovalProgressInterval = TimeSpan.FromMilliseconds(500);
+
+    /// <summary>
+    /// Gives a job a <see cref="Job.RemovalProgress"/> until disposed, publishing it as <see cref="JobRemovalProgress"/>
+    /// while it changes, at most every <see cref="RemovalProgressInterval"/>. Publishing cannot affect the removal: its
+    /// failures are logged, and the progress is taken off the job in any case.
+    /// </summary>
+    private sealed class RemovalTracking : IAsyncDisposable
+    {
+        private readonly DataManager _manager;
+        private readonly Job _job;
+        private readonly CancellationTokenSource _stop = new();
+        private readonly Task _publishing;
+
+        public RemovalProgress Progress { get; } = new();
+
+        public RemovalTracking(DataManager manager, Job job)
+        {
+            _manager = manager;
+            _job = job;
+            job.RemovalProgress = Progress;
+            _publishing = PublishAsync();
+        }
+
+        private async Task PublishAsync()
+        {
+            using var timer = new PeriodicTimer(RemovalProgressInterval);
+            var published = Progress.Current;
+            try
+            {
+                while (await timer.WaitForNextTickAsync(_stop.Token))
+                {
+                    var current = Progress.Current;
+                    if (current == published) continue;
+                    published = current;
+                    try
+                    {
+                        await _manager.JobRemovalProgress.InvokeHierarchy(_job.AsReadOnly(),
+                            GroupName.JobHierarchy(_job.Space.Project.Id, _job.Space.Id, _job.Id));
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.ForContext<DataManager>().Error(ex, "Publishing the removal progress of job {JobId} failed", _job.Id);
+                    }
+                }
+            }
+            catch (OperationCanceledException) { }
+        }
+
+        /// <summary>Publishes no more progress; the job keeps showing what it has until disposal.</summary>
+        public async Task StopPublishingAsync()
+        {
+            if (!_stop.IsCancellationRequested) _stop.Cancel();
+            await _publishing;
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            try { await StopPublishingAsync(); }
+            finally
+            {
+                _stop.Dispose();
+                _job.RemovalProgress = null;
+            }
         }
     }
 

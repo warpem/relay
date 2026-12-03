@@ -23,7 +23,12 @@ public record JobDetailDto(
     IReadOnlyList<JobParamDto> Parameters,
     IReadOnlyList<JobPortDto> Inputs,
     IReadOnlyList<JobPortDto> Outputs,
-    JobPoolDto? Pool = null);
+    JobPoolDto? Pool = null,
+    JobRemovalDto? Removal = null);
+
+/// <summary>A clear or delete of the job's files in progress: its phase, and the files deleted of those counted (Total is
+/// null while the phase has no count).</summary>
+public record JobRemovalDto(string? Phase, long Done, long? Total);
 
 /// <summary>Current attempt's worker target and observations, separate from future-run parameters. The counts are
 /// sums over the attempt's worker groups; Groups lists each one.</summary>

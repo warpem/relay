@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Components;
 using Refund.DataModel.ReadOnly;
 using Refund.Services;
+using Refund.Services.Core.DataManager;
 
 namespace Refund.Components.Jobs.ExpandedView;
 
@@ -18,6 +19,11 @@ public partial class ExpandedJobView : IDisposable
     [Inject]
     public ExpandedJobViewService Service { get; set; }
 
+    [Inject]
+    public DataManager DataManager { get; set; }
+
+    private GroupEventSubscription _removalProgress;
+
     /// <summary>
     /// Initializes the component and subscribes to job change events.
     /// </summary>
@@ -28,6 +34,8 @@ public partial class ExpandedJobView : IDisposable
         Service.OnJobChanged += HandleJobChanged;
         Service.OnIterationChanged += HandleIterationChanged;
         Service.OnJobUpdated += HandleJobUpdated;
+        // Removals are rare and short, so one subscription covers whichever job is shown.
+        _removalProgress = DataManager.JobRemovalProgress.Add(GroupName.Job(null, null, null), HandleRemovalProgress);
     }
 
     /// <summary>
@@ -46,6 +54,13 @@ public partial class ExpandedJobView : IDisposable
     /// Re-renders so the job view's error boundary sees status changes (e.g. outputs finished being written).
     /// </summary>
     private Task HandleJobUpdated() => RefreshAsync();
+
+    /// <summary>
+    /// Redraws the progress of the shown job's removal, without the log refresh a job update brings.
+    /// </summary>
+    private Task HandleRemovalProgress(GroupEventArgs<ReadOnlyJob> args) =>
+        Service.CurrentJob is { } job && GroupName.SpecificJob(job) == GroupName.SpecificJob(args.Object)
+            ? RefreshAsync() : Task.CompletedTask;
 
     /// <summary>
     /// The service awaits its handlers one after another and stops at the first throw, so this never throws.
@@ -69,5 +84,6 @@ public partial class ExpandedJobView : IDisposable
         Service.OnJobChanged -= HandleJobChanged;
         Service.OnIterationChanged -= HandleIterationChanged;
         Service.OnJobUpdated -= HandleJobUpdated;
+        _removalProgress?.Unsubscribe();
     }
 }

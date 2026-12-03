@@ -62,7 +62,7 @@ public class JobStorageTests
         Assert.Null(blueprint.Space);
         Assert.Equal("", blueprint.DirectoryName);
         Assert.Throws<InvalidOperationException>(() => blueprint.DirectoryPath);
-        Assert.Throws<InvalidOperationException>(() => blueprint.Clear());
+        Assert.Throws<InvalidOperationException>(() => blueprint.Clear(new RemovalProgress()));
     }
 
     [Fact]
@@ -97,7 +97,7 @@ public class JobStorageTests
             File.WriteAllText(Path.Combine(jobDirectory, "delete.txt"), "delete");
 
             var job = new Note { Space = new Space { RootDirectory = root }, Id = 7 };
-            job.Clear();
+            job.Clear(new RemovalProgress());
 
             Assert.True(File.Exists(rootMarker));
             Assert.True(Directory.Exists(jobDirectory));

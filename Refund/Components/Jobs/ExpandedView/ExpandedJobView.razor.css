@@ -30,3 +30,10 @@
     border-radius: 4px;
     overflow-x: auto;
 }
+.removal-container {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: 100%;
+    min-height: 120px;
+}

@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using Refund.DataModel;
 using Refund.DataModel.ReadOnly;
+using Refund.Jobs.LiveSession;
 using Serilog;
 
 namespace Refund.Services.Core.DataManager;
@@ -170,8 +171,8 @@ public partial class DataManager
                     originalSpace.Jobs,
                     $"Space {originalSpace.Alias}");
 
-                foreach (var warpJob in originalSpace.Jobs.OfType<Refund.Jobs.Fs.Warp.WarpJob>())
-                    WarpSessions.Remove(warpJob.Identity);
+                foreach (var sessionJob in originalSpace.Jobs.OfType<LiveSessionJob>())
+                    sessionJob.BeginSessionRemoval(this).Dispose();
                 _dataRepository.DeleteSpace(originalUser, originalSpace);
             }
             catch (Exception e)

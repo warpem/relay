@@ -78,7 +78,7 @@ internal sealed class ModelVersions(string folder,SessionStateFile stateFile,Fun
         {
             string model=file.EndsWith(".progress.json",StringComparison.Ordinal)?file[..^".progress.json".Length]:file;
             if(!model.EndsWith(".pt",StringComparison.Ordinal)||PathsEqual(model,CurrentFile)||PathsEqual(model,pending))continue;
-            try{File.Delete(file);}catch(Exception ex) when(ex is IOException or UnauthorizedAccessException){logger.Debug(ex,"Warp session {Session}: unused model {Model} could not be removed",session,file);}
+            try{File.Delete(file);}catch(Exception ex) when(ex is IOException or UnauthorizedAccessException){logger.Debug(ex,"Live session {Session}: unused model {Model} could not be removed",session,file);}
         }
     }
     private static bool PathsEqual(string a,string b)=>a.Length>0&&b.Length>0&&string.Equals(Path.GetFullPath(a),Path.GetFullPath(b),StringComparison.Ordinal);

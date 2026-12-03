@@ -97,4 +97,9 @@ public abstract class LiveSessionJob : WarpToolsJobGpu, ILocalJob
     internal abstract void KeepSettings(ILiveSession session);
     /// <summary>Runs <paramref name="session"/> with the job's settings until it stops.</summary>
     internal abstract Task RunSessionAsync(ILiveSession session, CancellationToken token);
+    /// <summary>
+    /// Takes the job's session out of memory before its folder is cleared or deleted, saving its state file, and keeps it
+    /// from loading again until the returned handle is disposed, once the folder is done with.
+    /// </summary>
+    internal abstract IDisposable BeginSessionRemoval(DataManager dataManager);
 }

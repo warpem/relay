@@ -61,7 +61,7 @@ public partial class DataManager
         ArgumentNullException.ThrowIfNull(job);
         var actor = ResolveUser(user.Id);
         var sessionJob = ResolveJob(job.Space.Project.Id, job.Space.Id, job.Id) as LiveSessionJob
-            ?? throw new InvalidOperationException("This job is not a Warp session.");
+            ?? throw new InvalidOperationException("This job is not a live session.");
         EnsureCanModifyLiveSession(actor, sessionJob);
         if (sessionJob.Status is JobStatus.Deleted or JobStatus.Clearing)
             throw new InvalidOperationException("The session is being removed.");
@@ -78,7 +78,7 @@ public partial class DataManager
         var project = job.Space.Project;
         if (actor == null || actor.Role == UserRole.Viewer || (actor.Role != UserRole.Admin &&
             project.Owner?.Id != actor.Id && !project.Members.Any(member => member.Id == actor.Id)))
-            throw new UnauthorizedAccessException("You do not have permission to modify this preprocessing session.");
+            throw new UnauthorizedAccessException("You do not have permission to modify this session.");
     }
 
     private void EnsureLiveSessionStopped(LiveSessionJob sessionJob)
@@ -148,7 +148,7 @@ public partial class DataManager
     {
         if (lease == null) return;
         try { await lease.Session.FlushAsync(); }
-        catch (Exception ex) { Log.ForContext<DataManager>().Error(ex, "Saving the Warp session of job {JobId} failed", lease.Session.Identity.JobId); }
+        catch (Exception ex) { Log.ForContext<DataManager>().Error(ex, "Saving the live session of job {JobId} failed", lease.Session.Identity.JobId); }
     }
 
     /// <summary>Second half of a start, under the same lock as <see cref="AcceptLiveSessionStart"/>.</summary>

@@ -327,6 +327,88 @@ public sealed class WarpLifecycleTests
         Assert.Empty(f.Manager.WarpSessions.GetOrCreate(f.Job.Identity, f.Job.Settings).Movies);
     }
 
+    // Clearing or deleting a session first saves its state file, which can take minutes for a large one, then deletes its
+    // folder: the job shows each phase while it lasts, and the deletion counts its files.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RemovingASessionShowsSavingCountingThenDeleting(bool delete)
+    {
+        await using var f = await Fixture.Create();
+        await f.Manager.ApplyWarpSettings(f.User, f.Job, new() { InputPath = f.Root });
+        var session = f.Manager.WarpSessions.GetOrCreate(f.Job.Identity, f.Job.Settings);
+        AddExportableMovie(f, session, 0);
+        string results = Path.Combine(f.Job.DirectoryPath, "results");
+        Directory.CreateDirectory(results);
+        for (int i = 0; i < 300; i++) File.WriteAllText(Path.Combine(results, $"{i}.txt"), "x");
+        // Handlers read the job as it is when they run, so a step can show up more than once or not at all.
+        var steps = new List<RemovalStep>();
+        var subscription = f.Manager.JobRemovalProgress.Add(GroupName.SpecificJob(f.Job), args =>
+        {
+            if (args.Object.Removal is { } step) lock (steps) steps.Add(step);
+            return Task.CompletedTask;
+        });
+        var gate = Field<SemaphoreSlim>(Field<SessionStateFile>(session, "_stateFile"), "_gate"); gate.Wait();
+        Task removing;
+        RemovalProgress progress;
+        try
+        {
+            removing = Task.Run(() => delete ? f.Manager.DeleteJob(f.User, f.Job) : f.Manager.ClearJob(f.User, f.Job));
+            WaitUntil(() => { lock (steps) return steps.Count > 0; }, "the saving phase was published");
+            lock (steps) Assert.Equal(new RemovalStep(RemovalProgress.SavingSessionState, 0, null), steps[0]);
+            progress = f.Job.Mutable.RemovalProgress;
+            Assert.NotNull(progress);
+            // The session cannot load again while it is removed.
+            Assert.Throws<InvalidOperationException>(() => f.Manager.WarpSessions.Acquire(f.Job.Identity, f.Job.Settings));
+        }
+        finally { gate.Release(); }
+        await removing;
+        subscription.Unsubscribe();
+
+        var last = progress.Current;
+        Assert.Equal(RemovalProgress.DeletingFiles, last.Phase);
+        Assert.True(last.Total >= 300, $"counted {last.Total}");
+        Assert.Equal(last.Total, last.Done);
+        Assert.Null(f.Job.Removal);
+        string[] order = [RemovalProgress.SavingSessionState, RemovalProgress.CountingFiles, RemovalProgress.DeletingFiles];
+        lock (steps)
+        {
+            var phases = steps.Select(step => Array.IndexOf(order, step.Phase)).ToList();
+            Assert.DoesNotContain(-1, phases);
+            Assert.Equal(phases.Order(), phases);
+        }
+        if (delete) Assert.False(Directory.Exists(f.Job.DirectoryPath));
+        else
+        {
+            Assert.Equal(JobStatus.Building, f.Job.Status);
+            Assert.False(Directory.Exists(results));
+        }
+    }
+
+    [Fact]
+    public async Task ADeletedSessionIsGoneBeforeItsDeletionIsPublished()
+    {
+        await using var f = await Fixture.Create();
+        await f.Manager.ApplyWarpSettings(f.User, f.Job, new() { InputPath = f.Root });
+        AddExportableMovie(f, f.Manager.WarpSessions.GetOrCreate(f.Job.Identity, f.Job.Settings), 0);
+        var published = new TaskCompletionSource<JobStatus>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var subscription = f.Manager.JobDeleted.Add(GroupName.SpecificJob(f.Job), args =>
+        {
+            published.TrySetResult(args.Object.Status);
+            return Task.CompletedTask;
+        });
+
+        await f.Manager.DeleteJob(f.User, f.Job);
+        var status = await published.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        subscription.Unsubscribe();
+
+        // Views handling the deletion see the job as deleted, so a live session's view leases nothing for it.
+        Assert.Equal(JobStatus.Deleted, status);
+        Assert.Null(f.Job.Removal);
+        Assert.DoesNotContain(f.Manager.WarpSessions.LoadedSessions, loaded => loaded.Key == f.Job.Identity.Key);
+        Assert.False(Directory.Exists(f.Job.DirectoryPath));
+    }
+
     [Fact]
     public async Task ANewJobNeverAdoptsADeletedSessionsFolder()
     {

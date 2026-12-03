@@ -1,5 +1,6 @@
 using Refund.DataModel;
 using Refund.DataModel.ReadOnly;
+using Refund.Jobs.LiveSession;
 using Serilog;
 
 namespace Refund.Services.Core.DataManager;
@@ -213,8 +214,8 @@ public partial class DataManager
 
                 foreach (var job in subJobs)
                 {
-                    if (job is Refund.Jobs.Fs.Warp.WarpJob warpJob)
-                        WarpSessions.Remove(warpJob.Identity);
+                    if (job is LiveSessionJob sessionJob)
+                        sessionJob.BeginSessionRemoval(this).Dispose();
                     _dataRepository.DeleteJob(originalUser, job);
                 }
 

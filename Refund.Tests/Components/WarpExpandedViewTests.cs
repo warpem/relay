@@ -267,6 +267,21 @@ public sealed class WarpExpandedViewTests
             Assert.DoesNotContain(ChangedHandlers(h.Manager.WarpSessions.GetOrCreate(loaded.Identity)), d => d.Target == view);
     }
 
+    // The view initializes a dispatcher turn after it starts rendering; closed before then, it leases nothing, so the
+    // session can be unloaded once idle.
+    [Fact]
+    public async Task AViewClosedBeforeItInitializesLeasesNothing()
+    {
+        await using var h = await Harness.CreateAsync();
+        await h.OpenAndCloseBeforeInitializationAsync();
+
+        Assert.Equal(0, h.Manager.WarpSessions.LoadedSessions.Where(s => s.Key == h.Job.Identity.Key).Sum(s => s.Leases));
+        Assert.Null(Property<WarpSession>(h.View, "Session"));
+        var service = h.Services.GetRequiredService<ExpandedJobViewService>();
+        var handlers = typeof(ExpandedJobViewService).GetField(nameof(ExpandedJobViewService.OnJobUpdated), BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(service) as Delegate;
+        Assert.DoesNotContain(handlers?.GetInvocationList() ?? [], d => d.Target == h.View);
+    }
+
     [Fact]
     public async Task JobUpdateChangesTheViewOnItsDispatcherOnly()
     {
@@ -655,6 +670,16 @@ public sealed class WarpExpandedViewTests
             _root = await _renderer.RenderComponentAsync<WarpExpandedView>();
             await _root.Value.QuiescenceTask;
         });
+
+        /// <summary>Starts rendering the view and closes it in the same dispatcher turn, before its initialization runs.</summary>
+        public Task OpenAndCloseBeforeInitializationAsync() => _renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            _root = _renderer.BeginRenderingComponent<WarpExpandedView>();
+            await View.DisposeAsync();
+            await _root.Value.QuiescenceTask;
+        });
+
+        public IServiceProvider Services => _services;
 
         public Task<string> RenderAsync<TComponent>(Dictionary<string, object?> parameters) where TComponent : IComponent =>
             _renderer.Dispatcher.InvokeAsync(async () =>

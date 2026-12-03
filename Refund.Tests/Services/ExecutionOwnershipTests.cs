@@ -41,11 +41,7 @@ public sealed class ExecutionOwnershipTests
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var child = new BlockingClearJob(entered, release) { Id = 99, Status = JobStatus.Finished };
         fixture.MutableTarget.Space.AddJob(child, null);
-        var readOnlyChild = new TestReadOnlyJob(child);
-        // Supply a wrapper for this test-only subclass without registering a production job type.
-        var wrappers = (System.Runtime.CompilerServices.ConditionalWeakTable<Job, ReadOnlyJob>)typeof(Job)
-            .GetField("ReadOnlyCache", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
-        wrappers.Add(child, readOnlyChild);
+        var readOnlyChild = Wrap(child);
         await fixture.Manager.CreateEdge(fixture.Space,
             fixture.Parent.PortsOut[ImportMap.PortOutMap], readOnlyChild.PortsIn[CreateMask.PortInMap]);
         await fixture.Manager.UpdateJob(fixture.User, fixture.Parent, job => job.Status = JobStatus.Finished);
@@ -210,6 +206,124 @@ public sealed class ExecutionOwnershipTests
         Assert.Equal(new[] { EventType.ClearingStarted, EventType.Failed },
             job.Events.Select(evt => evt.Type));
         Assert.Contains("Directory not empty", await File.ReadAllTextAsync(job.ErrorFilePath));
+        Assert.Null(job.RemovalProgress);
+    }
+
+    [Fact]
+    public async Task AClearOverrideReportsDeletingItsFilesThroughTheBaseClear()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var job = new ProgressCapturingClearJob { Id = 99, Status = JobStatus.Finished };
+        fixture.MutableTarget.Space.AddJob(job, null);
+        Directory.CreateDirectory(Path.Combine(job.DirectoryPath, "nested"));
+        for (int i = 0; i < 40; i++)
+            await File.WriteAllTextAsync(Path.Combine(job.DirectoryPath, i % 2 == 0 ? "nested" : "", $"{i}.mrc"), "x");
+
+        await fixture.Manager.ClearJob(fixture.User, Wrap(job)).WaitAsync(Timeout);
+
+        Assert.Equal(new RemovalStep(RemovalProgress.DeletingFiles, 40, 40), job.Seen!.Current);
+        Assert.Null(job.RemovalProgress);
+        Assert.Equal(JobStatus.Building, job.Status);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(job.DirectoryPath));
+    }
+
+    [Fact]
+    public async Task ClearProgressIsPublishedAtMostOncePerIntervalApartFromJobUpdates()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var job = new SteadyClearJob(TimeSpan.FromMilliseconds(1600)) { Id = 99, Status = JobStatus.Finished };
+        fixture.MutableTarget.Space.AddJob(job, null);
+        var readOnly = Wrap(job);
+        // Handlers read the job as it is when they run, which may be after the removal's end.
+        var steps = new List<RemovalStep>();
+        var updates = new List<(RemovalStep Removal, JobStatus Status)>();
+        var settled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var subscriptions = new[]
+        {
+            fixture.Manager.JobRemovalProgress.Add(GroupName.SpecificJob(readOnly), args =>
+            {
+                if (args.Object.Removal is { } step) lock (steps) steps.Add(step);
+                return Task.CompletedTask;
+            }),
+            fixture.Manager.JobUpdated.Add(GroupName.SpecificJob(readOnly), args =>
+            {
+                lock (updates) updates.Add((args.Object.Removal, args.Object.Status));
+                if (args.Object.Status == JobStatus.Building) settled.TrySetResult();
+                return Task.CompletedTask;
+            })
+        };
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        try
+        {
+            await fixture.Manager.ClearJob(fixture.User, readOnly).WaitAsync(Timeout);
+            var elapsed = watch.Elapsed;
+            await settled.Task.WaitAsync(Timeout);
+            await Task.Delay(100);
+
+            lock (steps)
+            {
+                // The job advances every millisecond; only the interval's ticks publish it.
+                Assert.InRange(steps.Count, 1, (int)(elapsed / DataManager.RemovalProgressInterval) + 1);
+                Assert.All(steps, step => Assert.Equal(RemovalProgress.DeletingFiles, step.Phase));
+                Assert.Equal(steps.Select(step => step.Done).Order(), steps.Select(step => step.Done));
+            }
+            // Job updates mark only the clear's start and end.
+            lock (updates)
+            {
+                Assert.Equal(2, updates.Count);
+                Assert.Equal((null, JobStatus.Building), updates[^1]);
+            }
+        }
+        finally { foreach (var subscription in subscriptions) subscription.Unsubscribe(); }
+    }
+
+    [Fact]
+    public async Task AFailingProgressPublicationLeavesTheClearAlone()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var job = new SteadyClearJob(TimeSpan.FromMilliseconds(1200)) { Id = 99, Status = JobStatus.Finished };
+        fixture.MutableTarget.Space.AddJob(job, null);
+
+        // No wrapper is registered for this test-only type, so publishing its progress throws.
+        await fixture.Manager.ClearJob(fixture.User, new TestReadOnlyJob(job)).WaitAsync(Timeout);
+
+        Assert.Throws<KeyNotFoundException>(() => job.AsReadOnly());
+        Assert.Equal(JobStatus.Building, job.Status);
+        Assert.Null(job.RemovalProgress);
+        Assert.Equal(EventType.ClearingFinished, job.Events.Last().Type);
+    }
+
+    [Fact]
+    public async Task AFailedDeleteTakesItsProgressOffTheJob()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        await using var fixture = await Fixture.CreateAsync();
+        var job = new Note { Id = 99, Status = JobStatus.Finished };
+        fixture.MutableTarget.Space.AddJob(job, null);
+        var readOnly = job.AsReadOnly();
+        string locked = Path.Combine(job.DirectoryPath, "locked");
+        Directory.CreateDirectory(locked);
+        await File.WriteAllTextAsync(Path.Combine(locked, "result.mrc"), "x");
+        var updated = new TaskCompletionSource<RemovalStep?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var subscription = fixture.Manager.JobUpdated.Add(GroupName.SpecificJob(readOnly), args =>
+        {
+            updated.TrySetResult(args.Object.Removal);
+            return Task.CompletedTask;
+        });
+        // Its files cannot be unlinked.
+        File.SetUnixFileMode(locked, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        try
+        {
+            await Assert.ThrowsAnyAsync<Exception>(() => fixture.Manager.DeleteJob(fixture.User, readOnly));
+
+            Assert.Null(job.RemovalProgress);
+            Assert.Null(await updated.Task.WaitAsync(Timeout));
+        }
+        finally
+        {
+            File.SetUnixFileMode(locked, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            subscription.Unsubscribe();
+        }
     }
 
     [Fact]
@@ -445,7 +559,7 @@ public sealed class ExecutionOwnershipTests
 
     private sealed class BlockingClearJob(TaskCompletionSource entered, ManualResetEventSlim release) : CreateMask
     {
-        public override void Clear()
+        public override void Clear(RemovalProgress progress)
         {
             entered.TrySetResult();
             if (!release.Wait(TimeSpan.FromSeconds(10)))
@@ -455,10 +569,45 @@ public sealed class ExecutionOwnershipTests
 
     private sealed class FailingClearJob(IOException failure) : Note
     {
-        public override void Clear() => throw failure;
+        public override void Clear(RemovalProgress progress) => throw failure;
+    }
+
+    private sealed class ProgressCapturingClearJob : CreateMask
+    {
+        public RemovalProgress? Seen { get; private set; }
+
+        public override void Clear(RemovalProgress progress)
+        {
+            Seen = progress;
+            base.Clear(progress);
+        }
+    }
+
+    private sealed class SteadyClearJob(TimeSpan duration) : Note
+    {
+        public override void Clear(RemovalProgress progress)
+        {
+            progress.Begin(RemovalProgress.DeletingFiles, 1_000_000);
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            while (watch.Elapsed < duration)
+            {
+                progress.Advance();
+                Thread.Sleep(1);
+            }
+        }
     }
 
     private sealed class TestReadOnlyJob(Job job) : ReadOnlyJob(job);
+
+    /// <summary>Supplies a wrapper for a test-only subclass without registering a production job type.</summary>
+    private static ReadOnlyJob Wrap(Job job)
+    {
+        var readOnly = new TestReadOnlyJob(job);
+        var wrappers = (System.Runtime.CompilerServices.ConditionalWeakTable<Job, ReadOnlyJob>)typeof(Job)
+            .GetField("ReadOnlyCache", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
+        wrappers.Add(job, readOnly);
+        return readOnly;
+    }
 
     private static T Field<T>(object target, string name) =>
         (T)(target.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)

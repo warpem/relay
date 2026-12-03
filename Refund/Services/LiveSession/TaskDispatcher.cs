@@ -61,7 +61,7 @@ internal sealed class TaskDispatcher<TTask>
     {
         int kept=0;
         foreach(string id in ids)try{_queue.TryWithdraw(id);}catch(Exception ex) when(ex is IOException or UnauthorizedAccessException){kept++;}
-        if(kept>0)_logger.Warning("Warp session {Session}: {Count} waiting tasks could not be taken back at the stop",_session,kept);
+        if(kept>0)_logger.Warning("Live session {Session}: {Count} waiting tasks could not be taken back at the stop",_session,kept);
     }
     /// <summary>
     /// A task a worker finished (<see cref="Succeeded"/>) or gave up on. <see cref="Record"/> is the worker's record of a
@@ -128,7 +128,7 @@ internal sealed class TaskDispatcher<TTask>
         // next start needs it.
         _stopHeartbeat?.Cancel();
         if(_heartbeat==null||_heartbeat.Join(HeartbeatStopTimeout))_stopHeartbeat?.Dispose();
-        else _logger.Warning("Warp session {Session}: the manager heartbeat is still in a task queue call; processing stops without it",_session);
+        else _logger.Warning("Live session {Session}: the manager heartbeat is still in a task queue call; processing stops without it",_session);
         _scheduler?.Dispose();_scheduler=null;_heartbeat=null;_stopHeartbeat=null;
     }
 }
@@ -146,13 +146,13 @@ internal sealed class QueueFailures(string session,Serilog.ILogger logger)
     {
         var now=DateTime.UtcNow;_since??=now;
         if(now-_since>Tolerance)return true;
-        if(_warned==null||now-_warned>TimeSpan.FromSeconds(30)){logger.Warning(ex,"Warp session {Session}: task queue access failed, trying again: {Message}",session,ex.Message);_warned=now;}
+        if(_warned==null||now-_warned>TimeSpan.FromSeconds(30)){logger.Warning(ex,"Live session {Session}: task queue access failed, trying again: {Message}",session,ex.Message);_warned=now;}
         return false;
     }
     /// <summary>The queue was reached, which ends a run of failures; <paramref name="report"/> logs how long it lasted.</summary>
     public void Reached(bool report)
     {
-        if(report&&_since is {} since)logger.Information("Warp session {Session}: the task queue is readable again after {Seconds:N0} s",session,(DateTime.UtcNow-since).TotalSeconds);
+        if(report&&_since is {} since)logger.Information("Live session {Session}: the task queue is readable again after {Seconds:N0} s",session,(DateTime.UtcNow-since).TotalSeconds);
         _since=_warned=null;
     }
 }

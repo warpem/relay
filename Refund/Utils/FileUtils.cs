@@ -1,3 +1,6 @@
+using System.IO.Enumeration;
+using System.Runtime.ExceptionServices;
+
 namespace Refund.Utils;
 
 public static class FileUtils
@@ -9,6 +12,79 @@ public static class FileUtils
     /// </summary>
     internal static void DeleteDirectoryWithRetry(string path) =>
         DeleteDirectoryWithRetry(path, Directory.Delete, Thread.Sleep);
+
+    /// <summary>
+    /// Deletes a directory as <see cref="DeleteDirectoryWithRetry(string)"/> does, reporting its progress: it counts the
+    /// files (and links) first and passes the count to <paramref name="counted"/> before deleting anything (null when
+    /// <paramref name="path"/> is itself a link, which is only unlinked, or the tree cannot be read), then calls
+    /// <paramref name="deleted"/> for each one deleted.
+    /// </summary>
+    internal static void DeleteDirectoryWithRetry(string path, Action<long?> counted, Action deleted)
+    {
+        if (new DirectoryInfo(path).LinkTarget != null)
+        {
+            counted(null);
+            DeleteDirectoryWithRetry(path);
+            return;
+        }
+        counted(CountFiles(path));
+        DeleteDirectoryWithRetry(path, (directory, _) => DeleteTree(directory, deleted), Thread.Sleep);
+    }
+
+    // A directory DeleteTree descends into; links to directories are deleted like files.
+    private static bool IsRealDirectory(ref FileSystemEntry entry) =>
+        entry.IsDirectory && (entry.Attributes & FileAttributes.ReparsePoint) == 0;
+
+    /// <summary>The entries <see cref="DeleteTree"/> deletes one by one under <paramref name="path"/>; null if it cannot be read.</summary>
+    private static long? CountFiles(string path)
+    {
+        try
+        {
+            return new FileSystemEnumerable<bool>(path, static (ref FileSystemEntry _) => true,
+                new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, AttributesToSkip = 0 })
+            {
+                ShouldIncludePredicate = static (ref FileSystemEntry entry) => !IsRealDirectory(ref entry),
+                ShouldRecursePredicate = static (ref FileSystemEntry entry) => IsRealDirectory(ref entry)
+            }.LongCount();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Deletes a directory tree as Directory.Delete(path, recursive: true) does on Unix: links are deleted, never
+    /// followed; every entry is tried, and the first failure is thrown once the rest have been.
+    /// </summary>
+    private static void DeleteTree(string path, Action deleted)
+    {
+        Exception first = null;
+        try
+        {
+            var entries = new FileSystemEnumerable<(string Path, bool Directory, bool Descend)>(path,
+                static (ref FileSystemEntry entry) => (entry.ToFullPath(), entry.IsDirectory, IsRealDirectory(ref entry)),
+                new EnumerationOptions { AttributesToSkip = 0, IgnoreInaccessible = false });
+            foreach (var entry in entries)
+            {
+                try
+                {
+                    if (entry.Descend) DeleteTree(entry.Path, deleted);
+                    else
+                    {
+                        // A file, or a link to a directory, which Directory.Delete unlinks.
+                        if (entry.Directory) Directory.Delete(entry.Path);
+                        else File.Delete(entry.Path);
+                        deleted();
+                    }
+                }
+                catch (Exception ex) { first ??= ex; }
+            }
+        }
+        catch (Exception ex) { first ??= ex; }
+        if (first != null) ExceptionDispatchInfo.Throw(first);
+        Directory.Delete(path);
+    }
 
     internal static void DeleteDirectoryWithRetry(
         string path, Action<string, bool> deleteDirectory, Action<TimeSpan> delay)

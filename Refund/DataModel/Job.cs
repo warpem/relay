@@ -784,16 +784,23 @@ public abstract class Job : RelayBase, IFolderContent
     public virtual bool IsIterative => false;
 
     /// <summary>
+    /// How far a clear or delete of the job's files has got while DataManager runs one; null otherwise, also for a job
+    /// loaded while Clearing. Not saved.
+    /// </summary>
+    public RemovalProgress RemovalProgress { get; internal set; }
+
+    /// <summary>
     /// Clears the job's state and working directory.
     /// This resets the job to its initial state, allowing it to be run again.
     /// All properties marked with [Clearable] are reset to their default values.
     /// </summary>
-    public virtual void Clear()
+    /// <param name="progress">Where the deletion reports the files it has deleted.</param>
+    public virtual void Clear(RemovalProgress progress)
     {
         string directoryPath = GetCanonicalDirectoryPath();
         if (Directory.Exists(directoryPath))
         {
-            DeleteWorkingDirectory();
+            DeleteWorkingDirectory(progress);
             Directory.CreateDirectory(directoryPath);
         }
 
@@ -801,12 +808,15 @@ public abstract class Job : RelayBase, IFolderContent
     }
 
     /// <summary>
-    /// Deletes this job's canonical working directory, if it exists.
+    /// Deletes this job's canonical working directory, if it exists, reporting to <paramref name="progress"/> the
+    /// counting of its files and then each one deleted.
     /// </summary>
-    internal void DeleteWorkingDirectory()
+    internal void DeleteWorkingDirectory(RemovalProgress progress)
     {
         string directoryPath = GetCanonicalDirectoryPath();
-        FileUtils.DeleteDirectoryWithRetry(directoryPath);
+        progress.Begin(RemovalProgress.CountingFiles);
+        FileUtils.DeleteDirectoryWithRetry(directoryPath,
+            total => progress.Begin(RemovalProgress.DeletingFiles, total), progress.Advance);
     }
 
     /// <summary>

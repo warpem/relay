@@ -79,7 +79,8 @@ public static class RelayMcpProjections
 
         return new JobDetailDto(
             j.Id, j.AliasOrId, j.TypeName, j.TypeGuid, j.Status.ToString(),
-            parameters, inputs, outputs, ToPoolDto(j));
+            parameters, inputs, outputs, ToPoolDto(j),
+            j.Removal is { } removal ? new JobRemovalDto(removal.Phase, removal.Done, removal.Total) : null);
     }
 
     public static JobPoolDto? ToPoolDto(ReadOnlyJob job) =>

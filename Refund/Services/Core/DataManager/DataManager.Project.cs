@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using Refund.DataModel;
 using Refund.DataModel.ReadOnly;
+using Refund.Jobs.LiveSession;
 using Serilog;
 
 namespace Refund.Services.Core.DataManager;
@@ -147,8 +148,8 @@ public partial class DataManager
                     originalProject.Spaces.SelectMany(space => space.Jobs),
                     $"Project {originalProject.Alias}");
 
-                foreach (var warpJob in originalProject.Spaces.SelectMany(space => space.Jobs).OfType<Refund.Jobs.Fs.Warp.WarpJob>())
-                    WarpSessions.Remove(warpJob.Identity);
+                foreach (var sessionJob in originalProject.Spaces.SelectMany(space => space.Jobs).OfType<LiveSessionJob>())
+                    sessionJob.BeginSessionRemoval(this).Dispose();
                 _dataRepository.DeleteProject(originalProject);
             }
             catch (Exception e)

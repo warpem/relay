@@ -113,6 +113,9 @@ public abstract class ReadOnlyJob : IIdentifiable, IAudited, IAnnotated, IViewIt
     public int PoolWorkersPending => _job.PoolWorkersPending;
 
     public IReadOnlyList<WorkerGroupStatus> PoolGroups => _job.PoolGroups;
+
+    /// <summary>How far a clear or delete of the job's files has got while one runs; null otherwise.</summary>
+    public RemovalStep Removal => _job.RemovalProgress?.Current;
     
     /// <summary>
     /// Gets the name of the directory where this job's data is stored.

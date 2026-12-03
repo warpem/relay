@@ -257,6 +257,8 @@ public partial class JobCard : ComponentBase, IDisposable
                                                               async (_) => await InvokeAsync(StateHasChanged)));
                 _subscriptions.Add(DataManager.JobDeleted.Add(GroupName.Job(_job.Space.Project.Id, _job.Space.Id, _job.Id),
                                                               async (_) => Dispose()));
+                _subscriptions.Add(DataManager.JobRemovalProgress.Add(GroupName.Job(_job.Space.Project.Id, _job.Space.Id, _job.Id),
+                                                                      async (_) => await InvokeAsync(StateHasChanged)));
             }
         }
     }

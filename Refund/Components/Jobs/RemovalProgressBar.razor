@@ -1,0 +1,24 @@
+@using System.Globalization
+@using Refund.DataModel
+
+@* A clear's or delete's progress on its job: the phase, and a bar that fills with the files deleted of those counted. *@
+<div class="removal-progress" role="status">
+    <FluentProgressBar Value="@Percent" Max="100" Width="100%" />
+    <div class="removal-progress-text">
+        @if (Step.Phase != null)
+        {
+            <span>@Step.Phase</span>
+        }
+        @if (Step.Total is { } total)
+        {
+            <span class="removal-progress-count">@Math.Min(Step.Done, total).ToString("N0", CultureInfo.InvariantCulture) of @total.ToString("N0", CultureInfo.InvariantCulture) files</span>
+        }
+    </div>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public RemovalStep Step { get; set; }
+
+    // Null leaves the bar indeterminate.
+    private int? Percent => Step.Fraction is { } fraction ? (int)Math.Floor(fraction * 100) : null;
+}

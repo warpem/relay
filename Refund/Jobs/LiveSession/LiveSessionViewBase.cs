@@ -72,6 +72,8 @@ public abstract class LiveSessionViewBase<TJob, TSession> : LoadingExpandedViewB
 
     protected override Task InitializeViewAsync()
     {
+        // The base renders before it initializes: a view closed in between leases and subscribes to nothing.
+        if (Disposed) return Task.CompletedTask;
         Job = ExpandedViewService.CurrentJob as TJob;
         if (Job == null) return Task.CompletedTask;
         JobChanged();

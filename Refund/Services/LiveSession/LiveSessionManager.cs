@@ -196,7 +196,7 @@ public sealed class LiveSessionManager<TSession,TSettings,TSummary> : IDisposabl
         try
         {
             session.Dispose();
-            if (session.SavesFailing) _logger.Error("Unloaded idle "+TSession.Name+" {Session}, but its last checkpoint could not be saved: changes since {SavedAt} are lost",key,session.SavedAt);
+            if (session.SavesFailing) _logger.Error("Unloaded idle "+TSession.Name+" {Session}, but its state file could not be saved: changes since {SavedAt} are lost",key,session.SavedAt);
             else _logger.Information("Unloaded idle "+TSession.Name+" {Session} after {Minutes:N0} min unused",key,idle.TotalMinutes);
         }
         catch (Exception ex) { _logger.Error(ex,"Unloading "+TSession.Name+" {Session} failed",key); }

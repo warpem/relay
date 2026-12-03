@@ -21,7 +21,14 @@
             </RelayErrorBoundary>
 
             <div class="visualization-container">
-                @if (job.ExpandedViewType != null)
+                @* The job's files are being deleted: its view would show them disappearing. *@
+                @if (job.Removal is { } removal)
+                {
+                    <div class="removal-container">
+                        <RemovalProgressBar Step="@removal"/>
+                    </div>
+                }
+                else if (job.ExpandedViewType != null)
                 {
                     @* Keyed by job, iteration and status: a failure stays with the job that caused it, and
                        picking another iteration or new results landing gives the view another try. *@

@@ -146,6 +146,15 @@ public partial class DataManager
     /// Valid groups are "P*_S*_J*", "P{projectId}_S*_J*", "P{projectId}_S{spaceId}_J*", "P{projectId}_S{spaceId}_J{jobId}"
     /// </summary>
     public GroupEvent<ReadOnlyJob> JobDeleted { get; } = new();
+
+    /// <summary>
+    /// Raised while a job's files are cleared or deleted, when its <see cref="ReadOnlyJob.Removal"/> changed, at most every
+    /// <see cref="RemovalProgressInterval"/>. Everything else sees a removal end through the ordinary events: a clear's
+    /// <see cref="JobUpdated"/> to Building or Failed, a delete's <see cref="JobDeleted"/> (or <see cref="JobUpdated"/> if it
+    /// fails). <br/>
+    /// Valid groups are "P*_S*_J*", "P{projectId}_S*_J*", "P{projectId}_S{spaceId}_J*", "P{projectId}_S{spaceId}_J{jobId}"
+    /// </summary>
+    public GroupEvent<ReadOnlyJob> JobRemovalProgress { get; } = new();
         
     /// <summary>
     /// Raised when a job is queued, i.e. transitions to JobStatus.Waiting <br/>

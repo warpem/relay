@@ -29,12 +29,12 @@ public class WarpJob : LiveSessionJob
 
     /// <summary>
     /// Clearing removes the session's results but keeps its filter thresholds, which are configuration like
-    /// <see cref="Settings"/>. The session was disposed (and its checkpoint saved) before this runs.
+    /// <see cref="Settings"/>. The session was disposed (and its state file saved) before this runs.
     /// </summary>
-    public override void Clear()
+    public override void Clear(RemovalProgress progress)
     {
         var filters = WarpSession.ReadSavedFilters(DirectoryPath);
-        base.Clear();
+        base.Clear(progress);
         if (filters != null) WarpSession.KeepFilters(DirectoryPath, filters);
     }
 
@@ -55,4 +55,5 @@ public class WarpJob : LiveSessionJob
     internal override void ApplySettings(ILiveSession session) => ((WarpSession)session).Apply(Settings with { OutputPath = DirectoryPath }, save: false);
     internal override void KeepSettings(ILiveSession session) => Settings = ((WarpSession)session).Settings;
     internal override Task RunSessionAsync(ILiveSession session, CancellationToken token) => ((WarpSession)session).RunAsync(Settings, token);
+    internal override IDisposable BeginSessionRemoval(DataManager dataManager) => dataManager.WarpSessions.BeginRemoval(Identity);
 }
