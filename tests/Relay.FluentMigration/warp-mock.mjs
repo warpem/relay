@@ -59,8 +59,8 @@ try {
     await page.locator('.micrograph-viewer-container canvas').first().waitFor();
     await page.waitForTimeout(500);
     await page.screenshot({ path: join(artifacts, 'monitor.png'), fullPage: true });
-    // The particle score histogram is part of Picking.
-    await tab('Picking');
+    // The particle score histogram is part of Inspect picking.
+    await tab('Inspect picking');
     await page.locator('.micrograph-viewer-container canvas').first().waitFor();
     await page.waitForTimeout(300);
     assert.match(await page.locator('.histogram-key').innerText(), /[1-9]/);

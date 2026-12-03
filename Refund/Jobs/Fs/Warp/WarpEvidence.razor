@@ -53,7 +53,7 @@
     [Parameter] public bool Follow { get; set; }
     [Parameter] public EventCallback<bool> FollowChanged { get; set; }
     private bool _enhanced, _showParticles = true;
-    // The extracted particles are static: they show what the applied bounds kept, not bounds being tried in Picking.
+    // The extracted particles are static: they show what the applied bounds kept, not bounds being tried in Inspect picking.
     private double DisplayPixelSize => Math.Max(.001, ShowEnhanced ? Movie.EnhancedPixelSize : Movie.PixelSize);
     // Enhancement always deconvolves; it denoises only when the denoiser is enabled in Setup.
     // Without denoising there is only the average.

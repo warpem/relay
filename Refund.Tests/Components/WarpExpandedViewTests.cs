@@ -61,7 +61,7 @@ public sealed class WarpExpandedViewTests
         await h.CallAsync(h.View, "StateHasChanged");
 
         var start = StartButton(await h.HtmlAsync());
-        Assert.Equal("Apply or revert the particle score bounds in Picking first", start.Title);
+        Assert.Equal("Apply or revert the particle score bounds in Inspect picking first", start.Title);
         Assert.True(start.Disabled);
     }
 

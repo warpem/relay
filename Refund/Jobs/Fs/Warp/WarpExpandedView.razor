@@ -61,7 +61,7 @@ var summary = Session.Summary; int awaiting = Session.AwaitingDenoiser;
         }
     </RelayPopover>
     <nav class="workspace-nav" aria-label="Warp workspace">
-        @foreach (var view in Views) { <button class="@(_view == view ? "selected" : "")" @onclick="@(() => ChangeView(view))" aria-current="@(_view == view ? "page" : null)">@view@if (view == "Setup" && Dirty) { <i class="unsaved-dot" title="Unsaved settings"></i> }@if (view == "Picking" && BoundsDirty) { <i class="unsaved-dot" title="Unapplied particle score bounds"></i> }</button> }
+        @foreach (var view in Views) { <button class="@(_view == view ? "selected" : "")" @onclick="@(() => ChangeView(view))" aria-current="@(_view == view ? "page" : null)">@ViewLabel(view)@if (view == "Setup" && Dirty) { <i class="unsaved-dot" title="Unsaved settings"></i> }@if (view == "Picking" && BoundsDirty) { <i class="unsaved-dot" title="Unapplied particle score bounds"></i> }</button> }
     </nav>
     @if (Session.Training || awaiting > 0)
     {

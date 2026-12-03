@@ -11,7 +11,9 @@ namespace Refund.Jobs.Fs.Warp;
 
 public partial class WarpExpandedView
 {
+    // View ids are also the saved view in localStorage, so a label can change without losing it.
     private static readonly string[] Views = ["Setup", "Monitor", "Picking", "Movies", "Exports"];
+    private static string ViewLabel(string view) => view == "Picking" ? "Inspect picking" : view;
     private WarpSession Session;
     private ReadOnlyWarpJob _job;
     private string _view = "Setup", _parameterError, _actionError;
@@ -39,7 +41,7 @@ public partial class WarpExpandedView
     private bool ResourceDirty => _perDevice != _job.PerDevice || _memoryPerWorker != _job.MemoryPerWorker;
     private int _selected, _queueId = -1, _poolSize = 1, _refreshQueued;
     private WarpSettings _draft, _lastSettings;
-    // Particle score bounds tried in the Picking tab; like the Setup draft, they follow the applied ones until edited.
+    // Particle score bounds tried in the Inspect picking tab; like the Setup draft, they follow the applied ones until edited.
     private WarpParticleBounds _bounds = new(), _lastBounds = new();
     private string _boundsError;
     private WarpMovies.ViewState _movieState = new();
@@ -85,7 +87,7 @@ public partial class WarpExpandedView
     private string ParticleTitle => "Particles extracted from accepted micrographs (picks within the particle score bounds)";
     private string RunStateClass => Stopping || ExecutionActive && !Session.Running ? "pending" : Session.Running ? "running" : _job.Status == JobStatus.Failed ? "failed" : "stopped";
     // Also what disables Start, so the button and its tooltip agree.
-    private string StartBlockedReason => ExecutionActive ? null : _queueId < 0 ? "Configure a GPU worker queue first" : Dirty ? "Apply or revert the settings changes first" : BoundsDirty ? "Apply or revert the particle score bounds in Picking first" :
+    private string StartBlockedReason => ExecutionActive ? null : _queueId < 0 ? "Configure a GPU worker queue first" : Dirty ? "Apply or revert the settings changes first" : BoundsDirty ? "Apply or revert the particle score bounds in Inspect picking first" :
         _resourcesOpen && ResourceDirty ? "Apply or revert the worker resources first" : null;
     private bool HasWorkerQueues => DataManager.GetWarpWorkerQueues().Count > 0;
     private IEnumerable<SelectOption<string>> QueueOptions {
