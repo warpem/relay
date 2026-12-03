@@ -112,6 +112,61 @@ public sealed class WarpExportCompilerTests
         finally { manager.Dispose(); Directory.Delete(root, true); }
     }
     [Fact]
+    public async Task EachParticleGetsTheDefocusOfItsPlaceInTheMicrograph()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "warp-local-defocus-" + Guid.NewGuid());
+        Directory.CreateDirectory(root);
+        using var manager = new LiveSessionManager<WarpSession, WarpSettings, WarpSessionSummary>(Log.Logger);
+        var session = Session(manager, root, new() { InputPath = root, OutputPath = root, Pixel = 1, TargetPixelSize = 2, ParticleBounds = new(.5, 1, 0, 10) });
+        string processing = Path.Combine(root, "tilted.eer");
+        // A 2×2 local defocus grid over a 1000 × 800 Å micrograph: the spline through two nodes per axis is bilinear.
+        float[] nodes = [1.40f, 1.70f, 1.55f, 2.05f];
+        var metadata = new Movie(processing, root, [])
+        {
+            CTF = new CTF { Defocus = 1.5m, DefocusDelta = .2m, DefocusAngle = 23, PhaseShift = 0 },
+            CTFResolutionEstimate = 3,
+            OptionsMovement = new ProcessingOptionsMovieMovement(),
+            OptionsCTF = new ProcessingOptionsMovieCTF { Dimensions = new float3(1000, 800, 1) },
+            GridCTFDefocus = new CubicGrid(new int3(2, 2, 1), nodes)
+        };
+        metadata.SaveMeta();
+        Directory.CreateDirectory(metadata.AverageDir);
+        IOHelper.WriteMapFloat(metadata.AveragePath, new global::Warp.Headers.HeaderMRC { Dimensions = new int3(200, 200, 1), PixelSize = new float3(5, 4, 1) }, new float[200 * 200]);
+        File.WriteAllBytes(processing, []);
+        string stack = Path.Combine(root, "stack.mrcs");
+        File.WriteAllBytes(stack, []);
+        string picks = "data_particles\n\nloop_\n_rlnCoordinateX #1\n_rlnCoordinateY #2\n_rlnAutopickFigureOfMerit #3\n_wrpAutopickPower #4\n20 30 0.9 5\n170 150 0.8 6\n";
+        string picked = Path.Combine(root, "picked.star");
+        File.WriteAllText(picked, picks);
+        File.WriteAllText(Path.ChangeExtension(stack, ".star"), picks);
+        var row = new WarpMovie
+        {
+            Index = 0, Id = "tilted", Name = "tilted.eer", InputPath = processing, ProcessingPath = processing,
+            MetadataPath = metadata.XMLPath, AveragePath = metadata.AveragePath, ParticleStarPath = picked, ParticleStackPath = stack,
+            EnhancedPixelSize = 5, EnhancedPixelSizeY = 4, PixelSize = 2, Ctf = 3, Motion = 1, Astigmatism = .2, Ice = 100, Picks = 2, Particles = 2, Done = WarpStage.All,
+            Completed = new(Field<Dictionary<string, ulong>>(session, "_stageKeys"))
+        };
+        Field<List<WarpMovie>>(session, "_movies").Add(row);
+        session.SetDisposition([0], WarpDisposition.Auto);
+        try
+        {
+            var export = await session.ExportAsync(true, Path.Combine(root, "export"), root);
+            var table = new Star(export.StarPath, "particles");
+            Assert.Equal(2, table.RowCount);
+            static double Bilinear(float[] v, double u, double w) => v[0] * (1 - u) * (1 - w) + v[1] * u * (1 - w) + v[2] * (1 - u) * w + v[3] * u * w;
+            var culture = System.Globalization.CultureInfo.InvariantCulture;
+            foreach (var (r, x, y) in new[] { (0, 20 * 5.0, 30 * 4.0), (1, 170 * 5.0, 150 * 4.0) })
+            {
+                double local = Bilinear(nodes, x / 1000, y / 800);
+                Assert.Equal((local + .1) * 1e4, double.Parse(table.GetRowValue(r, "rlnDefocusU"), culture), 0);
+                Assert.Equal((local - .1) * 1e4, double.Parse(table.GetRowValue(r, "rlnDefocusV"), culture), 0);
+                Assert.Equal(x / 2, double.Parse(table.GetRowValue(r, "rlnCoordinateX"), culture), 3);
+                Assert.Equal(y / 2, double.Parse(table.GetRowValue(r, "rlnCoordinateY"), culture), 3);
+            }
+        }
+        finally { manager.Dispose(); Directory.Delete(root, true); }
+    }
+    [Fact]
     public async Task ExportsPutMicrographsInOpticsGroupsByEpuBeamShift()
     {
         string root = Path.Combine(Path.GetTempPath(), "warp-epu-export-" + Guid.NewGuid());
