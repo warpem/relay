@@ -312,7 +312,8 @@ public partial class SelectParticlesExpandedView : IAsyncDisposable
 
             var combinedParticles = _particleSet.IsSingleStar ?
                                         Star.LoadSplitByValue(_particleSet.ParticlesSingleStarPath,
-                                                              "rlnTomoName") :
+                                                              "rlnTomoName",
+                                                              SelectParticles.ParticleTableName(_particleSet.ParticlesSingleStarPath)) :
                                         null;
             
             // Load particles from each tomogram
@@ -333,7 +334,7 @@ public partial class SelectParticlesExpandedView : IAsyncDisposable
                 {
                     var particleStarPath = _particleSet.ToMultiStarPath(tomogramItem.Path);
                     if (particleStarPath != null && File.Exists(particleStarPath))
-                        particles = await LoadParticlesFromStarFileAsync(new Star(particleStarPath));
+                        particles = await LoadParticlesFromStarFileAsync(SelectParticles.LoadParticleTable(particleStarPath));
                 }
 
                 if (particles != null && particles.Count > 0)

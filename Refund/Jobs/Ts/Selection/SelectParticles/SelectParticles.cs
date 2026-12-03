@@ -269,7 +269,7 @@ public class SelectParticles : WarpToolsJob, ILocalJob
         // Position sets from other sources (imports, deduplication, ...) may carry no score column
         void AccumulateScores(string starPath)
         {
-            var table = new Star(starPath);
+            var table = LoadParticleTable(starPath);
             if (!table.HasColumn("rlnAutopickFigureOfMerit"))
                 return;
             float[] scores = table.GetFloatRobust("rlnAutopickFigureOfMerit");
@@ -293,6 +293,30 @@ public class SelectParticles : WarpToolsJob, ILocalJob
             Min = anyScores ? (decimal)Math.Floor(minScore) : 0,
             Max = anyScores ? (decimal)Math.Ceiling(maxScore) : 0
         };
+    }
+
+    /// <summary>
+    /// The table that holds the particles: data_particles in RELION 3.1+ files, which put data_optics before it,
+    /// or the file's only table otherwise.
+    /// </summary>
+    internal static string ParticleTableName(string path) => Star.ContainsTable(path, "particles") ? "particles" : null;
+
+    internal static Star LoadParticleTable(string path) => new(path, ParticleTableName(path));
+
+    /// <summary>
+    /// Writes selected particles next to the input's optics table, if it has one, so the output stays readable
+    /// by the tools that take their pixel size and optics from it.
+    /// </summary>
+    private static void SaveParticleTable(Star particles, string inputPath, string outputPath)
+    {
+        if (Star.ContainsTable(inputPath, "optics"))
+            Star.SaveMultitable(outputPath, new Dictionary<string, Star>
+            {
+                ["optics"] = new Star(inputPath, "optics"),
+                ["particles"] = particles
+            });
+        else
+            particles.Save(outputPath);
     }
 
     private void WriteLog(string message)
@@ -434,7 +458,7 @@ public class SelectParticles : WarpToolsJob, ILocalJob
     {
         try
         {
-            var tableIn = new Star(inputStarPath);
+            var tableIn = LoadParticleTable(inputStarPath);
 
             Dictionary<string, FilterSetting> currentFilters = new();
             foreach (var key in FilterKeys)
@@ -503,7 +527,7 @@ public class SelectParticles : WarpToolsJob, ILocalJob
 
             // Create a new star file with only the filtered particles
             var filteredStar = tableIn.CreateSubset(filteredIndices.ToArray());
-            filteredStar.Save(outputStarPath);
+            SaveParticleTable(filteredStar, inputStarPath, outputStarPath);
 
             // Log per-tomogram filter details if custom settings exist
             bool hasCustomFilters = TomogramFilterSettings.ContainsKey(tomogramName);
@@ -540,7 +564,7 @@ public class SelectParticles : WarpToolsJob, ILocalJob
     {
         try
         {
-            var tableIn = new Star(inputStarPath);
+            var tableIn = LoadParticleTable(inputStarPath);
 
             WriteLog($"Loaded {tableIn.RowCount} particles from combined STAR file");
 
@@ -652,7 +676,7 @@ public class SelectParticles : WarpToolsJob, ILocalJob
             }
 
             var filteredStar = new Star(filteredTomoTables.Values.ToArray());
-            filteredStar.Save(outputStarPath);
+            SaveParticleTable(filteredStar, inputStarPath, outputStarPath);
 
             WriteLog($"Selected {totalKept}/{tableIn.RowCount} particles total");
             WriteLog($"Saved to {outputStarPath}");
@@ -692,7 +716,8 @@ public class SelectParticles : WarpToolsJob, ILocalJob
             if (particleSet.IsSingleStar)
             {
                 // Carve them out of the combined file, for the first tomograms that kept any particles
-                var byTomogram = Star.LoadSplitByValue(particleSet.ParticlesSingleStarPath, "rlnTomoName");
+                var byTomogram = Star.LoadSplitByValue(particleSet.ParticlesSingleStarPath, "rlnTomoName",
+                                                      ParticleTableName(particleSet.ParticlesSingleStarPath));
                 foreach (var item in processedItems)
                 {
                     if (!byTomogram.TryGetValue(item.Path, out var table))
