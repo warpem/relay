@@ -112,7 +112,6 @@ public sealed record ExecutionAttemptSnapshot(
     int QueueId,
     ExecutionBackendKind BackendKind,
     string BackendConfiguration,
-    string WorkerBackendConfiguration,
     ExecutionPurpose Purpose,
     ResourceVector ResourceRequest,
     ExecutionPhase Phase,
@@ -123,7 +122,7 @@ public sealed record ExecutionAttemptSnapshot(
     int[] GpuIndices,
     BackendReceipt Receipt,
     ExecutionOutcome? PendingOutcome,
-    WorkerGroupSnapshot WorkerGroup,
+    WorkerGroupSnapshot[] WorkerGroups,
     DateTimeOffset CreatedAt,
     ExecutionHistoryEntry[] History);
 
@@ -136,10 +135,19 @@ public sealed record BackendReceipt(string Id);
 // Preempted: the scheduler took the allocation back, so a worker's end says nothing about its health.
 public sealed record BackendObservation(BackendObservationKind Kind, string Detail = null, bool Preempted = false);
 
+// MinimumSize is the lowest target a resize accepts. SubmissionsPerWorker is what each worker above the attempt's peak
+// target adds to SubmissionLimit.
 public sealed record WorkerGroupRequest(
+    string Name,
     int QueueId,
     int DesiredCount,
-    int SubmissionLimit);
+    int MinimumSize,
+    int SubmissionLimit,
+    int SubmissionsPerWorker)
+{
+    // The group of a job with a single worker pool.
+    public const string SinglePoolName = "Workers";
+}
 
 public sealed record WorkerLaunchSnapshot(
     Guid OperationId,
@@ -150,7 +158,11 @@ public sealed record WorkerLaunchSnapshot(
     int? Submission = null);
 
 public sealed record WorkerGroupSnapshot(
+    string Name,
     int QueueId,
+    string BackendConfiguration,
+    int MinimumSize,
+    int SubmissionsPerWorker,
     int DesiredCount,
     int SubmissionLimit,
     int TotalSubmissions,
@@ -184,24 +196,54 @@ public sealed record CancelExecution(Guid AttemptId, BackendReceipt Receipt)
 public sealed record FinalizeExecution(Guid AttemptId, ExecutionOutcome Outcome)
     : ExecutionEffect(AttemptId);
 
-public sealed record StartWorker(Guid AttemptId, Guid OperationId) : ExecutionEffect(AttemptId);
+public sealed record StartWorker(Guid AttemptId, string Group, Guid OperationId) : ExecutionEffect(AttemptId);
 
-public sealed record CancelWorkers(Guid AttemptId, IReadOnlyList<BackendReceipt> Receipts)
+public sealed record CancelWorkers(Guid AttemptId, string Group, IReadOnlyList<BackendReceipt> Receipts)
     : ExecutionEffect(AttemptId);
+
+// What a job shows of its attempt's workers: each counter summed over the attempt's groups.
+public readonly record struct WorkerCounts(
+    int Desired,
+    int Alive,
+    int Running,
+    int Stopping,
+    int Unknown,
+    int Submitted)
+{
+    public static WorkerCounts For(IReadOnlyCollection<WorkerGroupSnapshot> groups)
+    {
+        var workers = groups.SelectMany(group => group.Workers).ToArray();
+        return new(
+            groups.Sum(group => group.DesiredCount),
+            workers.Count(worker => worker.Phase != WorkerPhase.Ended),
+            workers.Count(worker => worker.Phase == WorkerPhase.Running),
+            workers.Count(worker => worker.Phase is WorkerPhase.Cancelling or WorkerPhase.Stopping),
+            workers.Count(worker => worker.Phase == WorkerPhase.Indeterminate),
+            groups.Sum(group => group.TotalSubmissions));
+    }
+}
 
 public sealed class WorkerGroupState
 {
     private const int RetainedEndedWorkers = 16;
     private readonly List<WorkerLaunchState> _workers = new();
 
-    internal WorkerGroupState(WorkerGroupRequest request)
+    internal WorkerGroupState(WorkerGroupRequest request, string backendConfiguration)
     {
         if (request.DesiredCount < 0)
             throw new InvalidOperationException("Worker count cannot be negative.");
+        if (request.MinimumSize < 0)
+            throw new InvalidOperationException("A worker group's minimum size cannot be negative.");
         if (request.SubmissionLimit < request.DesiredCount)
             throw new InvalidOperationException("Worker submission limit cannot be below the desired count.");
+        if (request.SubmissionsPerWorker < 0)
+            throw new InvalidOperationException("Submissions per worker cannot be negative.");
 
+        Name = request.Name;
         QueueId = request.QueueId;
+        BackendConfiguration = backendConfiguration;
+        MinimumSize = request.MinimumSize;
+        SubmissionsPerWorker = request.SubmissionsPerWorker;
         DesiredCount = request.DesiredCount;
         PeakDesiredCount = request.DesiredCount;
         SubmissionLimit = request.SubmissionLimit;
@@ -209,7 +251,11 @@ public sealed class WorkerGroupState
 
     internal WorkerGroupState(WorkerGroupSnapshot snapshot)
     {
+        Name = snapshot.Name;
         QueueId = snapshot.QueueId;
+        BackendConfiguration = snapshot.BackendConfiguration;
+        MinimumSize = snapshot.MinimumSize;
+        SubmissionsPerWorker = snapshot.SubmissionsPerWorker;
         DesiredCount = snapshot.DesiredCount;
         SubmissionLimit = snapshot.SubmissionLimit;
         TotalSubmissions = snapshot.TotalSubmissions;
@@ -225,12 +271,18 @@ public sealed class WorkerGroupState
             .Select(worker => new WorkerLaunchState(worker)));
     }
 
+    public string Name { get; }
     public int QueueId { get; }
+    // The worker queue's configuration when the attempt was requested; later queue edits do not reach it.
+    public string BackendConfiguration { get; }
+    public int MinimumSize { get; }
+    public int SubmissionsPerWorker { get; }
     public int DesiredCount { get; internal set; }
     public int SubmissionLimit { get; internal set; }
     public int TotalSubmissions { get; internal set; }
     public bool Prepared { get; internal set; }
-    // The highest target so far. Resizing above it raises the limit in proportion; shrinking and growing back cannot.
+    // The highest target so far. Each worker above it raises the limit by SubmissionsPerWorker; shrinking and growing
+    // back cannot.
     public int PeakDesiredCount { get; internal set; }
     // Submissions given back by workers that ran long enough to have been worth them, or were preempted, so routine
     // turnover never exhausts the limit; only workers that end soon after starting use it up.
@@ -258,7 +310,11 @@ public sealed class WorkerGroupState
     }
 
     internal WorkerGroupSnapshot CreateSnapshot() => new(
+        Name,
         QueueId,
+        BackendConfiguration,
+        MinimumSize,
+        SubmissionsPerWorker,
         DesiredCount,
         SubmissionLimit,
         TotalSubmissions,
@@ -313,10 +369,9 @@ public sealed class ExecutionAttempt
         int queueId,
         ExecutionBackendKind backendKind,
         string backendConfiguration,
-        string workerBackendConfiguration,
         ExecutionPurpose purpose,
         ResourceVector resourceRequest,
-        WorkerGroupRequest workerGroup,
+        IReadOnlyList<WorkerGroupState> workerGroups,
         ExecutionPhase phase,
         DateTimeOffset createdAt)
     {
@@ -325,10 +380,9 @@ public sealed class ExecutionAttempt
         QueueId = queueId;
         BackendKind = backendKind;
         BackendConfiguration = backendConfiguration;
-        WorkerBackendConfiguration = workerBackendConfiguration;
         Purpose = purpose;
         ResourceRequest = resourceRequest;
-        WorkerGroup = workerGroup == null ? null : new WorkerGroupState(workerGroup);
+        WorkerGroups = workerGroups;
         Phase = phase;
         CreatedAt = createdAt;
         _history.Add(new ExecutionHistoryEntry(phase, createdAt));
@@ -341,7 +395,6 @@ public sealed class ExecutionAttempt
         QueueId = snapshot.QueueId;
         BackendKind = snapshot.BackendKind;
         BackendConfiguration = snapshot.BackendConfiguration;
-        WorkerBackendConfiguration = snapshot.WorkerBackendConfiguration;
         Purpose = snapshot.Purpose;
         ResourceRequest = snapshot.ResourceRequest;
         Phase = snapshot.Phase;
@@ -352,7 +405,9 @@ public sealed class ExecutionAttempt
         GpuIndices = snapshot.GpuIndices ?? Array.Empty<int>();
         Receipt = snapshot.Receipt;
         PendingOutcome = snapshot.PendingOutcome;
-        WorkerGroup = snapshot.WorkerGroup == null ? null : new WorkerGroupState(snapshot.WorkerGroup);
+        WorkerGroups = (snapshot.WorkerGroups ?? Array.Empty<WorkerGroupSnapshot>())
+            .Select(group => new WorkerGroupState(group))
+            .ToArray();
         CreatedAt = snapshot.CreatedAt;
         _history.AddRange(snapshot.History ?? Array.Empty<ExecutionHistoryEntry>());
 
@@ -365,7 +420,6 @@ public sealed class ExecutionAttempt
     public int QueueId { get; }
     public ExecutionBackendKind BackendKind { get; }
     public string BackendConfiguration { get; }
-    public string WorkerBackendConfiguration { get; }
     public ExecutionPurpose Purpose { get; }
     public ResourceVector ResourceRequest { get; }
     public ExecutionPhase Phase { get; internal set; }
@@ -376,7 +430,9 @@ public sealed class ExecutionAttempt
     public IReadOnlyList<int> GpuIndices { get; internal set; } = Array.Empty<int>();
     public BackendReceipt Receipt { get; internal set; }
     public ExecutionOutcome? PendingOutcome { get; internal set; }
-    public WorkerGroupState WorkerGroup { get; }
+    // In the order the job declared them; names are unique within the attempt.
+    public IReadOnlyList<WorkerGroupState> WorkerGroups { get; }
+    public int AliveWorkerCount => WorkerGroups.Sum(group => group.AliveCount);
     public DateTimeOffset CreatedAt { get; }
     public IReadOnlyList<ExecutionHistoryEntry> History => _history;
 
@@ -397,7 +453,6 @@ public sealed class ExecutionAttempt
         QueueId,
         BackendKind,
         BackendConfiguration,
-        WorkerBackendConfiguration,
         Purpose,
         ResourceRequest,
         Phase,
@@ -408,7 +463,7 @@ public sealed class ExecutionAttempt
         GpuIndices.ToArray(),
         Receipt,
         PendingOutcome,
-        WorkerGroup?.CreateSnapshot(),
+        WorkerGroups.Select(group => group.CreateSnapshot()).ToArray(),
         CreatedAt,
         _history.ToArray());
 }

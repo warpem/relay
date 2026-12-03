@@ -5,6 +5,7 @@ using Refund.DataModel;
 using Refund.DataModel.ReadOnly;
 using Refund.JobExecution;
 using Refund.JobQueues;
+using Refund.Tests.JobExecution;
 using Refund.Jobs.Common.Import.ImportMap;
 using Refund.Jobs.Common.Notes.Note;
 using Refund.Jobs.Refinement.Masks.CreateMask;
@@ -243,7 +244,7 @@ public sealed class ExecutionOwnershipTests
         await runtime.RequestRunAsync(
             new JobAddress(fixture.Space.Project.Id, fixture.Space.Id, fixture.Target.Id),
             fixture.Queue.Id, ResourceVector.None, dependenciesReady: false,
-            new WorkerGroupRequest(workers.Id, 2, 200));
+            SinglePool.Request(workers.Id, 2, 200));
 
         Assert.Same(fixture.Target, Assert.Single(fixture.Queue.QueuedJobs));
         if (!sharedQueue)

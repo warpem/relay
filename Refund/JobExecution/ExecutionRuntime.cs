@@ -75,13 +75,13 @@ public sealed class ExecutionRuntime : IAsyncDisposable
         int queueId,
         ResourceVector resources,
         bool dependenciesReady,
-        WorkerGroupRequest workerGroup = null,
+        IReadOnlyList<WorkerGroupRequest> workerGroups = null,
         CancellationToken cancellationToken = default)
     {
         ThrowIfUnavailable();
         Guid attemptId = await MutateAsync(
             () => _coordinator.RequestRun(
-                job, queueId, resources, dependenciesReady, workerGroup).Id,
+                job, queueId, resources, dependenciesReady, workerGroups).Id,
             cancellationToken);
         return FindAttempt(attemptId);
     }
@@ -119,6 +119,7 @@ public sealed class ExecutionRuntime : IAsyncDisposable
 
     public async Task ResizeWorkerGroupAsync(
         JobAddress job,
+        string group,
         int desiredCount,
         CancellationToken cancellationToken = default)
     {
@@ -128,7 +129,7 @@ public sealed class ExecutionRuntime : IAsyncDisposable
             {
                 var attempt = _coordinator.CurrentAttempt(job)
                     ?? throw new InvalidOperationException($"Job {job} has no active execution attempt.");
-                _coordinator.ResizeWorkerGroup(attempt.Id, desiredCount);
+                _coordinator.ResizeWorkerGroup(attempt.Id, group, desiredCount);
             },
             cancellationToken);
     }
@@ -289,12 +290,15 @@ public sealed class ExecutionRuntime : IAsyncDisposable
         if (current.Phase == ExecutionPhase.Running)
             _ = RunMaintenanceAsync(current, cancellationToken);
 
-        var workerReceipts = current.WorkerGroup?.Workers
-            .Where(worker => worker.Receipt != null && worker.Phase != WorkerPhase.Ended)
-            .Select(worker => worker.Receipt)
-            .ToArray();
-        if (workerReceipts is { Length: > 0 })
-            await ObserveWorkersAsync(current, workerReceipts, cancellationToken);
+        // Groups on the same scheduler share one listing; receipts from different schedulers stay apart.
+        await Task.WhenAll(current.WorkerGroups
+            .Select(group => new WorkerListing(group, group.Workers
+                .Where(worker => worker.Receipt != null && worker.Phase != WorkerPhase.Ended)
+                .Select(worker => worker.Receipt)
+                .ToArray()))
+            .Where(listing => listing.Receipts.Length > 0)
+            .GroupBy(listing => listing.Group.BackendConfiguration)
+            .Select(scheduler => ObserveWorkersAsync(current, scheduler.ToArray(), cancellationToken)));
     }
 
     private async Task<TResult> MutateAsync<TResult>(
@@ -471,9 +475,10 @@ public sealed class ExecutionRuntime : IAsyncDisposable
             // A resize may select more receipts while the previous batch owns its key.
             // Only new receipts trigger follow-up, so a failed command cannot busy-loop.
             if (!_stopping && effect is CancelWorkers canceled &&
-                FindAttempt(effect.AttemptId)?.WorkerGroup?.Workers.Any(worker =>
+                TryFindWorkerGroup(effect.AttemptId, canceled.Group, out _, out var canceledGroup) &&
+                canceledGroup.Workers.Any(worker =>
                     worker.Phase == WorkerPhase.Cancelling && worker.Receipt != null &&
-                    !canceled.Receipts.Contains(worker.Receipt)) == true)
+                    !canceled.Receipts.Contains(worker.Receipt)))
                 await SynchronizeAsync(CancellationToken.None);
         }
         catch (Exception exception)
@@ -691,15 +696,14 @@ public sealed class ExecutionRuntime : IAsyncDisposable
 
     private async Task StartWorkerAsync(StartWorker effect, CancellationToken cancellationToken)
     {
-        var attempt = FindAttempt(effect.AttemptId);
-        if (attempt == null)
+        if (!TryFindWorkerGroup(effect.AttemptId, effect.Group, out var attempt, out var group))
             return;
 
         BackendStartResult started;
         try
         {
             started = await _operations.StartWorkerAsync(
-                attempt, effect.OperationId, cancellationToken);
+                attempt, group, effect.OperationId, cancellationToken);
         }
         catch (IndeterminateBackendStartException exception)
         {
@@ -709,7 +713,7 @@ public sealed class ExecutionRuntime : IAsyncDisposable
                 effect.AttemptId);
             await ApplyResultAsync(
                 () => _coordinator.WorkerStartIndeterminate(
-                    effect.AttemptId, effect.OperationId, exception.Message),
+                    effect.AttemptId, effect.Group, effect.OperationId, exception.Message),
                 CancellationToken.None);
             return;
         }
@@ -719,29 +723,28 @@ public sealed class ExecutionRuntime : IAsyncDisposable
                 effect.AttemptId);
             await ApplyResultAsync(
                 () => _coordinator.WorkerStartFailed(
-                    effect.AttemptId, effect.OperationId, exception.Message),
+                    effect.AttemptId, effect.Group, effect.OperationId, exception.Message),
                 CancellationToken.None);
             return;
         }
 
         await ApplyResultAsync(
             () => _coordinator.WorkerStarted(
-                effect.AttemptId, effect.OperationId, started.Receipt, started.IsRunning),
+                effect.AttemptId, effect.Group, effect.OperationId, started.Receipt, started.IsRunning),
             CancellationToken.None);
     }
 
     private async Task CancelWorkersAsync(CancelWorkers effect, CancellationToken cancellationToken)
     {
-        var attempt = FindAttempt(effect.AttemptId);
-        if (attempt == null)
+        if (!TryFindWorkerGroup(effect.AttemptId, effect.Group, out var attempt, out var group))
             return;
 
         try
         {
             var observations = await _operations.CancelWorkersAsync(
-                attempt, effect.Receipts, cancellationToken);
+                attempt, group, effect.Receipts, cancellationToken);
             await ApplyResultAsync(
-                () => _coordinator.WorkerCancellationCompleted(effect.AttemptId, observations),
+                () => _coordinator.WorkerCancellationCompleted(effect.AttemptId, effect.Group, observations),
                 CancellationToken.None);
         }
         catch (Exception exception)
@@ -773,16 +776,20 @@ public sealed class ExecutionRuntime : IAsyncDisposable
             () => _coordinator.Observe(attempt.Id, observation), cancellationToken);
     }
 
+    // The listings all name one scheduler configuration.
     private async Task ObserveWorkersAsync(
         ExecutionAttemptSnapshot attempt,
-        IReadOnlyList<BackendReceipt> receipts,
+        IReadOnlyList<WorkerListing> listings,
         CancellationToken cancellationToken)
     {
         IReadOnlyList<WorkerObservation> observations;
         try
         {
             observations = await _operations.ObserveWorkersAsync(
-                attempt, receipts, cancellationToken);
+                attempt,
+                listings[0].Group.BackendConfiguration,
+                listings.SelectMany(listing => listing.Receipts).ToArray(),
+                cancellationToken);
         }
         catch (Exception exception)
         {
@@ -794,7 +801,17 @@ public sealed class ExecutionRuntime : IAsyncDisposable
         }
 
         await ApplyResultAsync(
-            () => _coordinator.ObserveWorkers(attempt.Id, observations), cancellationToken);
+            () =>
+            {
+                foreach (var listing in listings)
+                {
+                    var receipts = listing.Receipts.Select(receipt => receipt.Id).ToHashSet();
+                    _coordinator.ObserveWorkers(attempt.Id, listing.Group.Name, observations
+                        .Where(observation => receipts.Contains(observation.ReceiptId))
+                        .ToArray());
+                }
+            },
+            cancellationToken);
     }
 
     private async Task RunMaintenanceAsync(
@@ -827,6 +844,17 @@ public sealed class ExecutionRuntime : IAsyncDisposable
     private ExecutionAttemptSnapshot FindAttempt(Guid attemptId) =>
         Attempts.FirstOrDefault(attempt => attempt.Id == attemptId);
 
+    private bool TryFindWorkerGroup(
+        Guid attemptId,
+        string group,
+        out ExecutionAttemptSnapshot attempt,
+        out WorkerGroupSnapshot workerGroup)
+    {
+        attempt = FindAttempt(attemptId);
+        workerGroup = attempt?.WorkerGroups.FirstOrDefault(item => item.Name == group);
+        return workerGroup != null;
+    }
+
     private void ThrowIfUnavailable()
     {
         if (!_initialized)
@@ -835,16 +863,22 @@ public sealed class ExecutionRuntime : IAsyncDisposable
             throw new InvalidOperationException("Execution runtime is stopping.");
     }
 
+    private sealed record WorkerListing(WorkerGroupSnapshot Group, BackendReceipt[] Receipts);
+
+    // One cancellation batch at a time per group, so one group's batch never holds back another's.
     private readonly record struct EffectKey(
         string Kind,
         Guid AttemptId,
+        string Group,
         Guid OperationId)
     {
         public static EffectKey For(ExecutionEffect effect) => effect switch
         {
             StartWorker worker => new(
-                nameof(StartWorker), worker.AttemptId, worker.OperationId),
-            _ => new(effect.GetType().Name, effect.AttemptId, Guid.Empty)
+                nameof(StartWorker), worker.AttemptId, worker.Group, worker.OperationId),
+            CancelWorkers cancel => new(
+                nameof(CancelWorkers), cancel.AttemptId, cancel.Group, Guid.Empty),
+            _ => new(effect.GetType().Name, effect.AttemptId, null, Guid.Empty)
         };
     }
 
@@ -853,24 +887,13 @@ public sealed class ExecutionRuntime : IAsyncDisposable
         ExecutionHealth Health,
         string HealthDetail,
         string ReceiptId,
-        int? WorkerTarget,
-        int WorkersAlive,
-        int WorkersRunning,
-        int WorkersStopping,
-        int WorkersUnknown,
-        int WorkerSubmissions)
+        WorkerCounts Workers)
     {
         public static ProjectionFingerprint For(ExecutionAttemptSnapshot attempt) => new(
             attempt.Phase,
             attempt.Health,
             attempt.HealthDetail,
             attempt.Receipt?.Id,
-            attempt.WorkerGroup?.DesiredCount,
-            attempt.WorkerGroup?.Workers.Count(worker => worker.Phase != WorkerPhase.Ended) ?? 0,
-            attempt.WorkerGroup?.Workers.Count(worker => worker.Phase == WorkerPhase.Running) ?? 0,
-            attempt.WorkerGroup?.Workers.Count(worker =>
-                worker.Phase is WorkerPhase.Cancelling or WorkerPhase.Stopping) ?? 0,
-            attempt.WorkerGroup?.Workers.Count(worker => worker.Phase == WorkerPhase.Indeterminate) ?? 0,
-            attempt.WorkerGroup?.TotalSubmissions ?? 0);
+            WorkerCounts.For(attempt.WorkerGroups));
     }
 }

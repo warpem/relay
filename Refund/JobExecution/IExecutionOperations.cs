@@ -43,16 +43,20 @@ public interface IExecutionOperations
 
     Task<BackendStartResult> StartWorkerAsync(
         ExecutionAttemptSnapshot attempt,
+        WorkerGroupSnapshot group,
         Guid operationId,
         CancellationToken cancellationToken);
 
+    // Lists receipts of every group whose worker queue snapshot is backendConfiguration in one scheduler query.
     Task<IReadOnlyList<WorkerObservation>> ObserveWorkersAsync(
         ExecutionAttemptSnapshot attempt,
+        string backendConfiguration,
         IReadOnlyList<BackendReceipt> receipts,
         CancellationToken cancellationToken);
 
     Task<IReadOnlyList<WorkerObservation>> CancelWorkersAsync(
         ExecutionAttemptSnapshot attempt,
+        WorkerGroupSnapshot group,
         IReadOnlyList<BackendReceipt> receipts,
         CancellationToken cancellationToken);
 

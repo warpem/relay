@@ -212,7 +212,7 @@ public abstract class Job : RelayBase, IFolderContent
     [RelayProperty]
     public string ExecutionWarning { get; set; }
 
-    /// <summary>The active attempt's worker target; null when no worker group is owned.</summary>
+    /// <summary>The active attempt's worker target, summed over its worker groups; null when it has none.</summary>
     [Clearable]
     [RelayProperty]
     public int? PoolDesiredSize { get; set; }

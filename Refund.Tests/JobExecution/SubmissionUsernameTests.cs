@@ -28,7 +28,7 @@ public class SubmissionUsernameTests
                 BackendConfiguration: queue.ToJson().ToJsonString())
         ]);
         var attempt = coordinator.RequestRun(new JobAddress(1, 1, 1), 1, ResourceVector.None, true,
-            new WorkerGroupRequest(1, 1, 3));
+            SinglePool.Request(1, 1, 3));
         var operations = new RelayExecutionOperations(_ => job, (updated, action) =>
         {
             action(updated);
@@ -37,7 +37,7 @@ public class SubmissionUsernameTests
         try
         {
             var result = worker
-                ? await operations.StartWorkerAsync(attempt.CreateSnapshot(), Guid.NewGuid(), CancellationToken.None)
+                ? await operations.StartWorkerAsync(attempt.CreateSnapshot(), attempt.CreateSnapshot().WorkerGroups.Single(), Guid.NewGuid(), CancellationToken.None)
                 : await operations.StartAsync(attempt.CreateSnapshot(), [], CancellationToken.None);
             Assert.Equal("123", result.Receipt.Id);
         }

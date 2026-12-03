@@ -21,12 +21,12 @@ public class WorkerPoolBudgetTests
         for (int i = 0; i < 50; i++)
         {
             foreach (var start in starts)
-                coordinator.WorkerStartFailed(attempt.Id, start.OperationId, "sbatch: invalid partition");
+                coordinator.WorkerStartFailed(attempt.Id, "Workers", start.OperationId, "sbatch: invalid partition");
             starts = coordinator.PlanEffects().OfType<StartWorker>().ToArray();
         }
 
         // The first failure is retried at once, the second waits 15 s.
-        Assert.Equal(2, attempt.WorkerGroup.TotalSubmissions);
+        Assert.Equal(2, attempt.WorkerGroups.Single().TotalSubmissions);
         clock.Advance(TimeSpan.FromSeconds(14));
         Assert.Empty(coordinator.PlanEffects().OfType<StartWorker>());
 
@@ -36,9 +36,9 @@ public class WorkerPoolBudgetTests
         Assert.Empty(restored.PlanEffects().OfType<StartWorker>());
         clock.Advance(TimeSpan.FromSeconds(1));
         var probe = Assert.Single(restored.PlanEffects().OfType<StartWorker>());
-        Assert.Equal(3, copy.WorkerGroup.TotalSubmissions);
+        Assert.Equal(3, copy.WorkerGroups.Single().TotalSubmissions);
 
-        restored.WorkerStartFailed(copy.Id, probe.OperationId, "sbatch: invalid partition");
+        restored.WorkerStartFailed(copy.Id, "Workers", probe.OperationId, "sbatch: invalid partition");
         clock.Advance(TimeSpan.FromSeconds(29));
         Assert.Empty(restored.PlanEffects().OfType<StartWorker>());
         clock.Advance(TimeSpan.FromSeconds(1));
@@ -111,8 +111,8 @@ public class WorkerPoolBudgetTests
             current = Assert.Single(coordinator.PlanEffects().OfType<StartWorker>());
             Run(coordinator, attempt, [current]);
         }
-        Assert.Equal(0, attempt.WorkerGroup.QuickEnds);
-        Assert.Equal(2, attempt.WorkerGroup.RemainingSubmissions);
+        Assert.Equal(0, attempt.WorkerGroups.Single().QuickEnds);
+        Assert.Equal(2, attempt.WorkerGroups.Single().RemainingSubmissions);
         Assert.Equal(ExecutionHealth.Healthy, attempt.Health);
 
         // Other early ends still back off: the first is replaced at once, the second waits.
@@ -141,8 +141,8 @@ public class WorkerPoolBudgetTests
             Assert.Single(starts);
         }
 
-        Assert.Equal(4, attempt.WorkerGroup.TotalSubmissions);
-        Assert.Equal(1, attempt.WorkerGroup.AliveCount);
+        Assert.Equal(4, attempt.WorkerGroups.Single().TotalSubmissions);
+        Assert.Equal(1, attempt.WorkerGroups.Single().AliveCount);
         Assert.Equal(ExecutionHealth.Healthy, attempt.Health);
     }
 
@@ -155,12 +155,12 @@ public class WorkerPoolBudgetTests
         while (starts.Length > 0)
         {
             foreach (var start in starts)
-                coordinator.WorkerStartFailed(attempt.Id, start.OperationId, "sbatch failed");
+                coordinator.WorkerStartFailed(attempt.Id, "Workers", start.OperationId, "sbatch failed");
             clock.Advance(TimeSpan.FromHours(1));
             starts = coordinator.PlanEffects().OfType<StartWorker>().ToArray();
         }
 
-        Assert.Equal(6, attempt.WorkerGroup.TotalSubmissions);
+        Assert.Equal(6, attempt.WorkerGroups.Single().TotalSubmissions);
         Assert.Equal(ExecutionHealth.Indeterminate, attempt.Health);
         Assert.Contains("no worker submissions are left", attempt.HealthDetail);
         Assert.Contains("0 of 2 workers remain", attempt.HealthDetail);
@@ -169,12 +169,12 @@ public class WorkerPoolBudgetTests
         Assert.Equal(attempt.HealthDetail, job.ExecutionWarning);
 
         // Shrinking and growing back gives nothing; growing past the peak brings that worker's share.
-        coordinator.ResizeWorkerGroup(attempt.Id, 1);
+        coordinator.ResizeWorkerGroup(attempt.Id, "Workers", 1);
         coordinator.PlanEffects();
         Assert.Contains("0 of 1 workers remain", attempt.HealthDetail);
-        Assert.Throws<InvalidOperationException>(() => coordinator.ResizeWorkerGroup(attempt.Id, 2));
-        coordinator.ResizeWorkerGroup(attempt.Id, 3);
-        Assert.Equal(9, attempt.WorkerGroup.SubmissionLimit);
+        Assert.Throws<InvalidOperationException>(() => coordinator.ResizeWorkerGroup(attempt.Id, "Workers", 2));
+        coordinator.ResizeWorkerGroup(attempt.Id, "Workers", 3);
+        Assert.Equal(9, attempt.WorkerGroups.Single().SubmissionLimit);
 
         // Replacements resume, still one at a time while none has kept running.
         Assert.Single(coordinator.PlanEffects().OfType<StartWorker>());
@@ -189,25 +189,31 @@ public class WorkerPoolBudgetTests
     {
         var (coordinator, attempt, _) = Setup(new Clock(), 1, 100);
 
-        coordinator.ResizeWorkerGroup(attempt.Id, 8);
-        Assert.Equal(800, attempt.WorkerGroup.SubmissionLimit);
-        coordinator.ResizeWorkerGroup(attempt.Id, 2);
-        coordinator.ResizeWorkerGroup(attempt.Id, 8);
-        Assert.Equal(800, attempt.WorkerGroup.SubmissionLimit);
-        coordinator.ResizeWorkerGroup(attempt.Id, 9);
-        Assert.Equal(900, attempt.WorkerGroup.SubmissionLimit);
+        coordinator.ResizeWorkerGroup(attempt.Id, "Workers", 8);
+        Assert.Equal(800, attempt.WorkerGroups.Single().SubmissionLimit);
+        coordinator.ResizeWorkerGroup(attempt.Id, "Workers", 2);
+        coordinator.ResizeWorkerGroup(attempt.Id, "Workers", 8);
+        Assert.Equal(800, attempt.WorkerGroups.Single().SubmissionLimit);
+        coordinator.ResizeWorkerGroup(attempt.Id, "Workers", 9);
+        Assert.Equal(900, attempt.WorkerGroups.Single().SubmissionLimit);
     }
 
     [Fact]
-    public void SnapshotsFromBeforeRaisingTakeTheirCurrentTargetAsThePeak()
+    public async Task SnapshotsFromBeforeRaisingTakeTheirCurrentTargetAsThePeak()
     {
         var clock = new Clock();
-        // What an older version saved after a pool started with one worker (budget 100) was resized to eight.
+        // What an older version saved after a pool started with one worker (budget 100) was resized to eight: the
+        // version 1 format, before the peak, renewals, early ends and worker submission ordinals were recorded.
         var (coordinator, attempt, starts) = Setup(clock, 8, 100);
         Run(coordinator, attempt, starts);
-        var json = JsonNode.Parse(JsonSerializer.Serialize(coordinator.CreateSnapshot()))!;
-        var group = json["Attempts"]![0]!["WorkerGroup"]!.AsObject();
-        foreach (var name in new[] { "PeakDesiredCount", "RenewedSubmissions", "QuickEnds", "LastQuickEnd", "StartAfter",
+        var snapshot = JsonNode.Parse(JsonSerializer.Serialize(coordinator.CreateSnapshot()))!;
+        var item = snapshot["Attempts"]![0]!.AsObject();
+        var group = item["WorkerGroups"]![0]!.DeepClone().AsObject();
+        item.Remove("WorkerGroups");
+        item["WorkerBackendConfiguration"] = group["BackendConfiguration"]?.DeepClone();
+        item["WorkerGroup"] = group;
+        foreach (var name in new[] { "Name", "BackendConfiguration", "MinimumSize", "SubmissionsPerWorker",
+                     "PeakDesiredCount", "RenewedSubmissions", "QuickEnds", "LastQuickEnd", "StartAfter",
                      "QuickEndSubmission" })
             group.Remove(name);
         foreach (var worker in group["Workers"]!.AsArray())
@@ -216,23 +222,38 @@ public class WorkerPoolBudgetTests
             worker.AsObject().Remove("Submission");
         }
 
-        var restored = Restore(json.Deserialize<ExecutionCoordinatorSnapshot>()!, clock);
+        string directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        string path = Path.Combine(directory, "execution-state.json");
+        Directory.CreateDirectory(directory);
+        ExecutionCoordinatorSnapshot loaded;
+        try
+        {
+            await File.WriteAllTextAsync(path,
+                new JsonObject { ["Version"] = 1, ["Coordinator"] = snapshot }.ToJsonString());
+            loaded = await new JsonExecutionStateStore(path).LoadAsync(CancellationToken.None);
+        }
+        finally
+        {
+            Directory.Delete(directory, true);
+        }
+
+        var restored = Restore(loaded, clock);
         var copy = Assert.Single(restored.Attempts);
         Assert.Empty(restored.PlanEffects());
-        restored.ResizeWorkerGroup(copy.Id, 9);
-        Assert.Equal(112, copy.WorkerGroup.SubmissionLimit);
+        restored.ResizeWorkerGroup(copy.Id, "Workers", 9);
+        Assert.Equal(112, copy.WorkerGroups.Single().SubmissionLimit);
 
         // A worker running before the upgrade is timed from its first observation afterwards.
-        var oldWorker = copy.WorkerGroup.Workers[0].Receipt.Id;
-        restored.ObserveWorkers(copy.Id, [new WorkerObservation(oldWorker, BackendObservationKind.Running)]);
+        var oldWorker = copy.WorkerGroups.Single().Workers[0].Receipt.Id;
+        restored.ObserveWorkers(copy.Id, "Workers", [new WorkerObservation(oldWorker, BackendObservationKind.Running)]);
         clock.Advance(TimeSpan.FromMinutes(10));
-        restored.ObserveWorkers(copy.Id, [new WorkerObservation(oldWorker, BackendObservationKind.Succeeded)]);
+        restored.ObserveWorkers(copy.Id, "Workers", [new WorkerObservation(oldWorker, BackendObservationKind.Succeeded)]);
         Assert.Equal(2, restored.PlanEffects().OfType<StartWorker>().Count());
 
         // Workers saved without their submission ordinal that end early together are one incident.
-        restored.ObserveWorkers(copy.Id, copy.WorkerGroup.Workers.Skip(1).Take(2).Select(worker =>
+        restored.ObserveWorkers(copy.Id, "Workers", copy.WorkerGroups.Single().Workers.Skip(1).Take(2).Select(worker =>
             new WorkerObservation(worker.Receipt.Id, BackendObservationKind.Failed)).ToArray());
-        Assert.Equal(1, copy.WorkerGroup.QuickEnds);
+        Assert.Equal(1, copy.WorkerGroups.Single().QuickEnds);
     }
 
     [Fact]
@@ -240,7 +261,7 @@ public class WorkerPoolBudgetTests
     {
         var clock = new Clock();
         var (coordinator, attempt, starts) = Setup(clock, 1, 1);
-        coordinator.WorkerStartFailed(attempt.Id, starts[0].OperationId, "sbatch failed");
+        coordinator.WorkerStartFailed(attempt.Id, "Workers", starts[0].OperationId, "sbatch failed");
         coordinator.PlanEffects();
         Assert.Contains("no worker submissions are left", attempt.HealthDetail);
 
@@ -265,11 +286,11 @@ public class WorkerPoolBudgetTests
         var clock = new Clock();
         var (coordinator, attempt, starts) = Setup(clock, 3, 4);
         Run(coordinator, attempt, starts);
-        coordinator.ResizeWorkerGroup(attempt.Id, 1);
+        coordinator.ResizeWorkerGroup(attempt.Id, "Workers", 1);
         var cancel = Assert.Single(coordinator.PlanEffects().OfType<CancelWorkers>());
-        coordinator.WorkerCancellationCompleted(attempt.Id, cancel.Receipts
+        coordinator.WorkerCancellationCompleted(attempt.Id, "Workers", cancel.Receipts
             .Select(receipt => new WorkerObservation(receipt.Id, BackendObservationKind.Indeterminate)).ToArray());
-        coordinator.ObserveWorkers(attempt.Id, cancel.Receipts
+        coordinator.ObserveWorkers(attempt.Id, "Workers", cancel.Receipts
             .Select(receipt => new WorkerObservation(receipt.Id, BackendObservationKind.Canceled)).ToArray());
 
         // Their submissions stay spent, but they start no backoff: the next early end is replaced at once.
@@ -292,7 +313,7 @@ public class WorkerPoolBudgetTests
         for (var end = clock.GetUtcNow() + TimeSpan.FromHours(3); clock.GetUtcNow() < end; clock.Advance(TimeSpan.FromSeconds(1)))
         {
             foreach (var start in starts)
-                coordinator.WorkerStartIndeterminate(attempt.Id, start.OperationId, "sbatch exited with code 1");
+                coordinator.WorkerStartIndeterminate(attempt.Id, "Workers", start.OperationId, "sbatch exited with code 1");
             starts = coordinator.PlanEffects().OfType<StartWorker>().ToArray();
             Assert.True(starts.Length <= 1);
             submittedAt.AddRange(starts.Select(_ => clock.GetUtcNow()));
@@ -306,7 +327,7 @@ public class WorkerPoolBudgetTests
         // Each retired submission is an early end: one replacement at a time, ever further apart, with a warning.
         var gaps = submittedAt.Zip(submittedAt.Skip(1), (a, b) => b - a).ToArray();
         Assert.True(gaps[^1] > gaps[2] && gaps[2] > gaps[0], string.Join(", ", gaps));
-        Assert.InRange(attempt.WorkerGroup.TotalSubmissions, 2, 14);
+        Assert.InRange(attempt.WorkerGroups.Single().TotalSubmissions, 2, 14);
         Assert.True(warned);
         Assert.Equal(0, unwarned);
     }
@@ -320,19 +341,19 @@ public class WorkerPoolBudgetTests
         clock.Advance(TimeSpan.FromMinutes(5));
 
         // One incident (a node drain, say) ends the whole pool in one batch: it is replaced at once, as one early end.
-        coordinator.ObserveWorkers(attempt.Id, starts.Select(start =>
+        coordinator.ObserveWorkers(attempt.Id, "Workers", starts.Select(start =>
             new WorkerObservation(start.OperationId.ToString(), BackendObservationKind.Canceled)).ToArray());
         var replacements = coordinator.PlanEffects().OfType<StartWorker>()
             .Concat(coordinator.PlanEffects().OfType<StartWorker>()).DistinctBy(start => start.OperationId).ToList();
         Assert.Equal(8, replacements.Count);
-        Assert.Equal(1, attempt.WorkerGroup.QuickEnds);
+        Assert.Equal(1, attempt.WorkerGroups.Single().QuickEnds);
         Run(coordinator, attempt, replacements);
 
         // If the replacements die as well, that is the second early end, and probes go one at a time.
         clock.Advance(TimeSpan.FromMinutes(1));
-        coordinator.ObserveWorkers(attempt.Id, replacements.Select(start =>
+        coordinator.ObserveWorkers(attempt.Id, "Workers", replacements.Select(start =>
             new WorkerObservation(start.OperationId.ToString(), BackendObservationKind.Failed)).ToArray());
-        Assert.Equal(2, attempt.WorkerGroup.QuickEnds);
+        Assert.Equal(2, attempt.WorkerGroups.Single().QuickEnds);
         Assert.Empty(coordinator.PlanEffects().OfType<StartWorker>());
         clock.Advance(TimeSpan.FromSeconds(15));
         Assert.Single(coordinator.PlanEffects().OfType<StartWorker>());
@@ -352,22 +373,22 @@ public class WorkerPoolBudgetTests
             Assert.Single(starts);
         }
 
-        Assert.Equal(201, attempt.WorkerGroup.TotalSubmissions);
-        Assert.InRange(attempt.WorkerGroup.Workers.Count, 2, 40);
+        Assert.Equal(201, attempt.WorkerGroups.Single().TotalSubmissions);
+        Assert.InRange(attempt.WorkerGroups.Single().Workers.Count, 2, 40);
         var copy = Assert.Single(Restore(coordinator, clock).Attempts);
-        Assert.Equal(201, copy.WorkerGroup.TotalSubmissions);
-        Assert.Equal(1, copy.WorkerGroup.AliveCount);
+        Assert.Equal(201, copy.WorkerGroups.Single().TotalSubmissions);
+        Assert.Equal(1, copy.WorkerGroups.Single().AliveCount);
     }
 
     private static void Run(ExecutionCoordinator coordinator, ExecutionAttempt attempt, IEnumerable<StartWorker> starts)
     {
         foreach (var start in starts)
-            coordinator.WorkerStarted(attempt.Id, start.OperationId, new BackendReceipt(start.OperationId.ToString()), true);
+            coordinator.WorkerStarted(attempt.Id, "Workers", start.OperationId, new BackendReceipt(start.OperationId.ToString()), true);
     }
 
     private static void End(ExecutionCoordinator coordinator, ExecutionAttempt attempt, StartWorker start,
         BackendObservationKind kind = BackendObservationKind.Failed, bool preempted = false) =>
-        coordinator.ObserveWorkers(attempt.Id, [new WorkerObservation(start.OperationId.ToString(), kind, null, preempted)]);
+        coordinator.ObserveWorkers(attempt.Id, "Workers", [new WorkerObservation(start.OperationId.ToString(), kind, null, preempted)]);
 
     private static ExecutionCoordinator Restore(ExecutionCoordinator coordinator, Clock clock) => Restore(
         JsonSerializer.Deserialize<ExecutionCoordinatorSnapshot>(JsonSerializer.Serialize(coordinator.CreateSnapshot()))!, clock);
@@ -385,7 +406,7 @@ public class WorkerPoolBudgetTests
     {
         var coordinator = new ExecutionCoordinator([Queue], clock);
         var attempt = coordinator.RequestRun(new JobAddress(1, 1, 1), 1, ResourceVector.None, true,
-            new WorkerGroupRequest(1, desired, limit));
+            SinglePool.Request(1, desired, limit));
         coordinator.PreparationCompleted(attempt.Id);
         coordinator.PlanEffects();
         coordinator.StartCompleted(attempt.Id, new BackendReceipt("manager"), true);

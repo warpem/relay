@@ -50,7 +50,7 @@ public sealed class RelayExecutionOperations : IExecutionOperations
             }
 
             cancellationToken.ThrowIfCancellationRequested();
-            if (attempt.WorkerGroup != null)
+            if (attempt.WorkerGroups.Length > 0)
                 PrepareWorkerGroup(attempt, job);
         }
         catch (Exception exception)
@@ -178,11 +178,12 @@ public sealed class RelayExecutionOperations : IExecutionOperations
 
     public async Task<BackendStartResult> StartWorkerAsync(
         ExecutionAttemptSnapshot attempt,
+        WorkerGroupSnapshot group,
         Guid operationId,
         CancellationToken cancellationToken)
     {
         var job = FindJob(attempt);
-        var queue = Queue(attempt.WorkerBackendConfiguration);
+        var queue = Queue(group.BackendConfiguration);
         string receipt;
         try
         {
@@ -206,10 +207,11 @@ public sealed class RelayExecutionOperations : IExecutionOperations
 
     public async Task<IReadOnlyList<WorkerObservation>> ObserveWorkersAsync(
         ExecutionAttemptSnapshot attempt,
+        string backendConfiguration,
         IReadOnlyList<BackendReceipt> receipts,
         CancellationToken cancellationToken)
     {
-        var queue = Queue(attempt.WorkerBackendConfiguration);
+        var queue = Queue(backendConfiguration);
         var observed = await queue.ObserveReceipts(receipts.Select(receipt => receipt.Id));
         var observations = new List<WorkerObservation>(receipts.Count);
 
@@ -225,10 +227,11 @@ public sealed class RelayExecutionOperations : IExecutionOperations
 
     public async Task<IReadOnlyList<WorkerObservation>> CancelWorkersAsync(
         ExecutionAttemptSnapshot attempt,
+        WorkerGroupSnapshot group,
         IReadOnlyList<BackendReceipt> receipts,
         CancellationToken cancellationToken)
     {
-        var queue = Queue(attempt.WorkerBackendConfiguration);
+        var queue = Queue(group.BackendConfiguration);
         await queue.CancelReceipts(receipts.Select(receipt => receipt.Id));
         return receipts.Select(receipt => new WorkerObservation(
             receipt.Id,
@@ -404,8 +407,10 @@ public sealed class RelayExecutionOperations : IExecutionOperations
     {
         if (job is not IPooledJob pooledJob)
             throw new InvalidOperationException($"Job {job.Id} does not define worker commands.");
+        if (attempt.WorkerGroups is not [var group])
+            throw new InvalidOperationException("Attempts with several worker groups are not supported yet.");
 
-        var queue = Queue(attempt.WorkerBackendConfiguration);
+        var queue = Queue(group.BackendConfiguration);
         queue.ValidateSubmissionConfiguration();
         string logs = Path.Combine(job.DirectoryPath, "worker_logs");
         Directory.CreateDirectory(logs);

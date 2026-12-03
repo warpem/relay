@@ -118,7 +118,7 @@ public sealed class ExecutionCoordinator
         int queueId,
         ResourceVector resourceRequest,
         bool dependenciesReady,
-        WorkerGroupRequest workerGroup = null)
+        IReadOnlyList<WorkerGroupRequest> workerGroups = null)
     {
         if (!_queues.TryGetValue(queueId, out var queue))
             throw new InvalidOperationException($"Queue {queueId} does not exist.");
@@ -126,13 +126,8 @@ public sealed class ExecutionCoordinator
         if (!resourceRequest.IsValid)
             throw new InvalidOperationException("Resource requests cannot contain negative values.");
 
-        ExecutionQueuePolicy workerQueue = null;
-        if (workerGroup != null)
-        {
-            if (!_queues.TryGetValue(workerGroup.QueueId, out workerQueue) ||
-                workerQueue.BackendKind != ExecutionBackendKind.ExternalScheduler)
-                throw new InvalidOperationException("Worker groups require an external scheduler queue.");
-        }
+        var requests = workerGroups ?? Array.Empty<WorkerGroupRequest>();
+        var workerQueues = WorkerQueues(requests);
 
         EnsureJobHasNoAttempt(job);
 
@@ -141,9 +136,12 @@ public sealed class ExecutionCoordinator
             : ExecutionPhase.WaitingForDependencies;
         var attempt = new ExecutionAttempt(
             Guid.NewGuid(), job, queueId, queue.BackendKind,
-            queue.BackendConfiguration, workerQueue?.BackendConfiguration,
+            queue.BackendConfiguration,
             ExecutionPurpose.Run,
-            resourceRequest, workerGroup, phase, Now());
+            resourceRequest,
+            requests.Zip(workerQueues, (request, workerQueue) =>
+                new WorkerGroupState(request, workerQueue.BackendConfiguration)).ToArray(),
+            phase, Now());
 
         _attempts.Add(attempt.Id, attempt);
         _currentAttempts[job] = attempt.Id;
@@ -151,6 +149,27 @@ public sealed class ExecutionCoordinator
         if (dependenciesReady)
             AssignSequence(attempt);
         return attempt;
+    }
+
+    // Checks the groups a run asks for and returns each group's worker queue. Names become part of worker script file
+    // names and scheduler job names, so they are limited to letters, digits, '-' and '_', and differ beyond case.
+    private ExecutionQueuePolicy[] WorkerQueues(IReadOnlyList<WorkerGroupRequest> requests)
+    {
+        if (requests.Any(request => string.IsNullOrEmpty(request.Name) ||
+                                    !request.Name.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_')))
+            throw new InvalidOperationException(
+                "Worker group names must be non-empty and contain only letters, digits, '-' and '_'.");
+        if (requests.Select(request => request.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count() !=
+            requests.Count)
+            throw new InvalidOperationException("Worker group names must differ beyond letter case.");
+        if (requests.Count > 0 && requests[0].MinimumSize < 1)
+            throw new InvalidOperationException("The first worker group needs a minimum of at least one worker.");
+
+        return requests.Select(request =>
+            _queues.TryGetValue(request.QueueId, out var workerQueue) &&
+            workerQueue.BackendKind == ExecutionBackendKind.ExternalScheduler
+                ? workerQueue
+                : throw new InvalidOperationException("Worker groups require an external scheduler queue.")).ToArray();
     }
 
     public ExecutionAttempt RequestFinalization(
@@ -164,8 +183,8 @@ public sealed class ExecutionCoordinator
 
         var attempt = new ExecutionAttempt(
             Guid.NewGuid(), job, queueId, queue.BackendKind,
-            queue.BackendConfiguration, null, ExecutionPurpose.FinalizeOnly,
-            ResourceVector.None, null, ExecutionPhase.Finalizing, Now())
+            queue.BackendConfiguration, ExecutionPurpose.FinalizeOnly,
+            ResourceVector.None, Array.Empty<WorkerGroupState>(), ExecutionPhase.Finalizing, Now())
         {
             PendingOutcome = ExecutionOutcome.Succeeded
         };
@@ -214,8 +233,8 @@ public sealed class ExecutionCoordinator
             return;
         }
 
-        if (attempt.WorkerGroup != null)
-            attempt.WorkerGroup.Prepared = true;
+        foreach (var group in attempt.WorkerGroups)
+            group.Prepared = true;
         attempt.TransitionTo(ExecutionPhase.Queued, Now());
     }
 
@@ -430,7 +449,7 @@ public sealed class ExecutionCoordinator
         foreach (var attempt in interrupted)
         {
             Release(attempt);
-            if (attempt.WorkerGroup?.AliveCount > 0)
+            if (attempt.AliveWorkerCount > 0)
             {
                 attempt.PendingOutcome = ExecutionOutcome.Interrupted;
                 attempt.TransitionTo(ExecutionPhase.Finalizing, Now());
@@ -472,14 +491,15 @@ public sealed class ExecutionCoordinator
 
     public void WorkerStarted(
         Guid attemptId,
+        string group,
         Guid operationId,
         BackendReceipt receipt,
         bool isRunning)
     {
-        if (!TryGetCurrent(attemptId, out var attempt) || attempt.WorkerGroup == null)
+        if (!TryGetCurrentGroup(attemptId, group, out var attempt, out var workerGroup))
             return;
 
-        var worker = attempt.WorkerGroup.Workers.FirstOrDefault(item => item.OperationId == operationId);
+        var worker = workerGroup.Workers.FirstOrDefault(item => item.OperationId == operationId);
         if (worker is not { Phase: WorkerPhase.Starting or WorkerPhase.Cancelling })
             return;
 
@@ -497,28 +517,30 @@ public sealed class ExecutionCoordinator
 
     public void WorkerStartFailed(
         Guid attemptId,
+        string group,
         Guid operationId,
         string detail)
     {
-        if (!TryGetCurrent(attemptId, out var attempt) || attempt.WorkerGroup == null)
+        if (!TryGetCurrentGroup(attemptId, group, out var attempt, out var workerGroup))
             return;
 
-        var worker = attempt.WorkerGroup.Workers.FirstOrDefault(item => item.OperationId == operationId);
+        var worker = workerGroup.Workers.FirstOrDefault(item => item.OperationId == operationId);
         if (worker is not { Phase: WorkerPhase.Starting or WorkerPhase.Cancelling })
             return;
 
-        EndWorker(attempt, worker);
+        EndWorker(attempt, workerGroup, worker);
     }
 
     public void WorkerStartIndeterminate(
         Guid attemptId,
+        string group,
         Guid operationId,
         string detail)
     {
-        if (!TryGetCurrent(attemptId, out var attempt) || attempt.WorkerGroup == null)
+        if (!TryGetCurrentGroup(attemptId, group, out var attempt, out var workerGroup))
             return;
 
-        var worker = attempt.WorkerGroup.Workers.FirstOrDefault(item => item.OperationId == operationId);
+        var worker = workerGroup.Workers.FirstOrDefault(item => item.OperationId == operationId);
         if (worker is not { Phase: WorkerPhase.Starting or WorkerPhase.Cancelling })
             return;
 
@@ -528,18 +550,20 @@ public sealed class ExecutionCoordinator
         worker.RetryAfter = Now() + UnconfirmedWorkerRetryDelay;
     }
 
+    // Receipt ids are unique only within one scheduler, so observations are matched within their group.
     public void ObserveWorkers(
         Guid attemptId,
+        string group,
         IReadOnlyList<WorkerObservation> observations)
     {
-        if (!TryGetCurrent(attemptId, out var attempt) || attempt.WorkerGroup == null)
+        if (!TryGetCurrentGroup(attemptId, group, out var attempt, out var workerGroup))
             return;
 
         var byReceipt = observations
             .GroupBy(observation => observation.ReceiptId)
-            .ToDictionary(group => group.Key, group => group.Last());
+            .ToDictionary(item => item.Key, item => item.Last());
 
-        foreach (var worker in attempt.WorkerGroup.Workers.Where(worker =>
+        foreach (var worker in workerGroup.Workers.Where(worker =>
                      worker.Receipt != null && worker.Phase != WorkerPhase.Ended))
         {
             if (!byReceipt.TryGetValue(worker.Receipt.Id, out var observation))
@@ -561,7 +585,7 @@ public sealed class ExecutionCoordinator
                 case BackendObservationKind.Succeeded:
                 case BackendObservationKind.Failed:
                 case BackendObservationKind.Canceled:
-                    EndWorker(attempt, worker, observation.Preempted);
+                    EndWorker(attempt, workerGroup, worker, observation.Preempted);
                     break;
             }
         }
@@ -570,34 +594,38 @@ public sealed class ExecutionCoordinator
 
     public void WorkerCancellationCompleted(
         Guid attemptId,
+        string group,
         IReadOnlyList<WorkerObservation> observations)
     {
-        if (!TryGetCurrent(attemptId, out var attempt) || attempt.WorkerGroup == null)
+        if (!TryGetCurrentGroup(attemptId, group, out _, out var workerGroup))
             return;
 
-        ObserveWorkers(attemptId, observations);
+        ObserveWorkers(attemptId, group, observations);
         var accepted = observations.Select(observation => observation.ReceiptId).ToHashSet();
-        foreach (var worker in attempt.WorkerGroup.Workers)
+        foreach (var worker in workerGroup.Workers)
             if (worker.Phase == WorkerPhase.Cancelling &&
                 worker.Receipt != null && accepted.Contains(worker.Receipt.Id))
                 worker.Phase = WorkerPhase.Stopping;
     }
 
-    public void ResizeWorkerGroup(Guid attemptId, int desiredCount)
+    public void ResizeWorkerGroup(Guid attemptId, string group, int desiredCount)
     {
-        if (desiredCount < 1)
-            throw new InvalidOperationException("Worker pool size must be at least 1.");
-
+        // A target is checked first; without a known group it is held to the first group's minimum of one.
+        TryGetCurrentGroup(attemptId, group, out _, out var workerGroup);
+        int minimumSize = workerGroup?.MinimumSize ?? 1;
+        if (desiredCount < minimumSize)
+            throw new InvalidOperationException($"Worker pool size must be at least {minimumSize}.");
         if (!TryGetCurrent(attemptId, out var attempt))
             throw new InvalidOperationException($"Execution attempt {attemptId} is no longer active.");
         if (attempt.Phase != ExecutionPhase.Running)
             throw new InvalidOperationException("Worker pools can only be resized while their job is running.");
-        if (attempt.WorkerGroup is not { } workerGroup)
-            throw new InvalidOperationException("This job does not have a worker pool.");
+        if (workerGroup == null)
+            throw new InvalidOperationException(attempt.WorkerGroups.Count == 0
+                ? "This job does not have a worker pool."
+                : $"This job has no worker group named {group}.");
 
         // A target above the peak brings submissions for the new workers, as if the attempt had started with them.
-        int raise = Math.Max(0, desiredCount - workerGroup.PeakDesiredCount) *
-                    (workerGroup.SubmissionLimit / Math.Max(1, workerGroup.PeakDesiredCount));
+        int raise = Math.Max(0, desiredCount - workerGroup.PeakDesiredCount) * workerGroup.SubmissionsPerWorker;
         int remainingSubmissions = workerGroup.RemainingSubmissions + raise;
         int retainedWorkers = workerGroup.Workers.Count(worker => worker.Phase is not (
             WorkerPhase.Ended or WorkerPhase.Cancelling or WorkerPhase.Stopping));
@@ -689,26 +717,26 @@ public sealed class ExecutionCoordinator
                 case ExecutionPhase.Cancelling when attempt.Receipt != null:
                     effects.Add(new CancelExecution(attempt.Id, attempt.Receipt));
                     break;
-                case ExecutionPhase.Finalizing when attempt.WorkerGroup?.AliveCount is null or 0:
+                case ExecutionPhase.Finalizing when attempt.AliveWorkerCount == 0:
                     effects.Add(new FinalizeExecution(
                         attempt.Id,
                         attempt.PendingOutcome ?? ExecutionOutcome.Failed));
                     break;
             }
 
-            if (attempt.WorkerGroup != null)
+            foreach (var group in attempt.WorkerGroups)
             {
-                foreach (var worker in attempt.WorkerGroup.Workers.Where(worker =>
+                foreach (var worker in group.Workers.Where(worker =>
                              worker.Receipt == null &&
                              worker.Phase is WorkerPhase.Starting or WorkerPhase.Cancelling))
-                    effects.Add(new StartWorker(attempt.Id, worker.OperationId));
+                    effects.Add(new StartWorker(attempt.Id, group.Name, worker.OperationId));
 
-                var receipts = attempt.WorkerGroup.Workers
+                var receipts = group.Workers
                     .Where(worker => worker.Phase == WorkerPhase.Cancelling && worker.Receipt != null)
                     .Select(worker => worker.Receipt)
                     .ToArray();
                 if (receipts.Length > 0)
-                    effects.Add(new CancelWorkers(attempt.Id, receipts));
+                    effects.Add(new CancelWorkers(attempt.Id, group.Name, receipts));
             }
         }
 
@@ -717,10 +745,22 @@ public sealed class ExecutionCoordinator
 
     private void ReconcileWorkers(ExecutionAttempt attempt)
     {
-        var workerGroup = attempt.WorkerGroup;
-        if (workerGroup == null || !workerGroup.Prepared || attempt.Phase != ExecutionPhase.Running)
+        if (attempt.WorkerGroups.Count == 0 || attempt.WorkerGroups.Any(group => !group.Prepared) ||
+            attempt.Phase != ExecutionPhase.Running)
             return;
 
+        // Each group reports its own condition; with several, each part names its group.
+        var warnings = attempt.WorkerGroups
+            .Select(group => (group.Name, Warning: ReconcileWorkerGroup(attempt, group)))
+            .Where(item => item.Warning != null)
+            .Select(item => attempt.WorkerGroups.Count == 1 ? item.Warning : $"{item.Name}: {item.Warning}")
+            .ToArray();
+        SetPoolWarning(attempt, warnings.Length == 0 ? null : string.Join(" ", warnings));
+    }
+
+    // Moves one group toward its target and returns what its warning should say, if anything.
+    private string ReconcileWorkerGroup(ExecutionAttempt attempt, WorkerGroupState workerGroup)
+    {
         // Unknown submissions must not permanently occupy pool capacity. Retire the
         // attempt after a grace period and use a new operation ID for its replacement.
         // A lost receipt can mean an extra worker exists; the submission cap still applies.
@@ -729,7 +769,7 @@ public sealed class ExecutionCoordinator
             worker.RetryAfter ??= Now() + UnconfirmedWorkerRetryDelay;
             // Usually sbatch exited non-zero or timed out: a failed submission, so it backs off like one.
             if (Now() >= worker.RetryAfter.Value)
-                EndWorker(attempt, worker);
+                EndWorker(attempt, workerGroup, worker);
         }
 
         // A worker that started running since the last early end has kept running: replacements work again.
@@ -741,7 +781,6 @@ public sealed class ExecutionCoordinator
         int excess = workerGroup.AliveCount - workerGroup.DesiredCount;
         if (excess > 0)
         {
-            SetPoolWarning(attempt, null);
             int retiring = workerGroup.Workers.Count(worker =>
                 worker.Phase is WorkerPhase.Cancelling or WorkerPhase.Stopping);
             foreach (var worker in workerGroup.Workers
@@ -752,7 +791,7 @@ public sealed class ExecutionCoordinator
             {
                 worker.Phase = WorkerPhase.Cancelling;
             }
-            return;
+            return null;
         }
 
         int deficit = -excess;
@@ -770,28 +809,30 @@ public sealed class ExecutionCoordinator
         for (int index = 0; index < toStart; index++)
             workerGroup.AddStartingWorker();
 
-        SetPoolWarning(attempt,
-            deficit > 0 && availableSubmissions == 0
-                ? $"no worker submissions are left ({workerGroup.TotalSubmissions} made; a worker gives its " +
-                  $"submission back only after running {HealthyWorkerLifetime.TotalMinutes:0} minutes or being preempted), so " +
-                  $"{workerGroup.AliveCount} of {workerGroup.DesiredCount} workers remain. Raise the target above " +
-                  $"{workerGroup.PeakDesiredCount} workers, or restart, to submit more."
-                // Shown for as long as the backoff holds, not only between probes.
-                : workerGroup.QuickEnds >= 3
-                    ? $"workers ended soon after starting {workerGroup.QuickEnds} times in a row. Until one keeps running for " +
-                      $"{HealthyWorkerLifetime.TotalMinutes:0} minutes, replacements are submitted one at a time, " +
-                      $"{(backoff >= TimeSpan.FromMinutes(1) ? $"{backoff.TotalMinutes:0} min" : $"{backoff.TotalSeconds:0} s")} apart."
-                    : null);
+        return deficit > 0 && availableSubmissions == 0
+            ? $"no worker submissions are left ({workerGroup.TotalSubmissions} made; a worker gives its " +
+              $"submission back only after running {HealthyWorkerLifetime.TotalMinutes:0} minutes or being preempted), so " +
+              $"{workerGroup.AliveCount} of {workerGroup.DesiredCount} workers remain. Raise the target above " +
+              $"{workerGroup.PeakDesiredCount} workers, or restart, to submit more."
+            // Shown for as long as the backoff holds, not only between probes.
+            : workerGroup.QuickEnds >= 3
+                ? $"workers ended soon after starting {workerGroup.QuickEnds} times in a row. Until one keeps running for " +
+                  $"{HealthyWorkerLifetime.TotalMinutes:0} minutes, replacements are submitted one at a time, " +
+                  $"{(backoff >= TimeSpan.FromMinutes(1) ? $"{backoff.TotalMinutes:0} min" : $"{backoff.TotalSeconds:0} s")} apart."
+                : null;
     }
 
     // Ends a worker and, unless the pool stopped it itself, classifies the end. One that ran long enough, or was
     // preempted, gives its submission back; one that ended soon after starting, or never ran, delays the next
     // replacement exponentially.
-    private void EndWorker(ExecutionAttempt attempt, WorkerLaunchState worker, bool preempted = false)
+    private void EndWorker(
+        ExecutionAttempt attempt,
+        WorkerGroupState workerGroup,
+        WorkerLaunchState worker,
+        bool preempted = false)
     {
         var previous = worker.Phase;
         worker.Phase = WorkerPhase.Ended;
-        var workerGroup = attempt.WorkerGroup;
         if (attempt.Phase != ExecutionPhase.Running || previous is WorkerPhase.Cancelling or WorkerPhase.Stopping)
             return;
 
@@ -842,10 +883,9 @@ public sealed class ExecutionCoordinator
 
     private void PrepareFinalization(ExecutionAttempt attempt)
     {
-        if (attempt.WorkerGroup == null)
-            return;
-
-        foreach (var worker in attempt.WorkerGroup.Workers.Where(worker => worker.Phase != WorkerPhase.Ended))
+        foreach (var worker in attempt.WorkerGroups
+                     .SelectMany(group => group.Workers)
+                     .Where(worker => worker.Phase != WorkerPhase.Ended))
         {
             if (worker.Phase is WorkerPhase.Starting)
                 worker.Phase = WorkerPhase.Cancelling;
@@ -858,10 +898,7 @@ public sealed class ExecutionCoordinator
 
     private void RecoverReceiptlessWorkers(ExecutionAttempt attempt)
     {
-        if (attempt.WorkerGroup == null)
-            return;
-
-        foreach (var worker in attempt.WorkerGroup.Workers.Where(worker =>
+        foreach (var worker in attempt.WorkerGroups.SelectMany(group => group.Workers).Where(worker =>
                      worker.Receipt == null && worker.Phase is WorkerPhase.Starting or WorkerPhase.Cancelling or WorkerPhase.Indeterminate))
         {
             worker.Phase = WorkerPhase.Indeterminate;
@@ -968,6 +1005,18 @@ public sealed class ExecutionCoordinator
             return false;
 
         return _currentAttempts.TryGetValue(attempt.Job, out var currentId) && currentId == attemptId;
+    }
+
+    private bool TryGetCurrentGroup(
+        Guid attemptId,
+        string group,
+        out ExecutionAttempt attempt,
+        out WorkerGroupState workerGroup)
+    {
+        workerGroup = TryGetCurrent(attemptId, out attempt)
+            ? attempt.WorkerGroups.FirstOrDefault(item => item.Name == group)
+            : null;
+        return workerGroup != null;
     }
 
     private void AssignSequence(ExecutionAttempt attempt)

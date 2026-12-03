@@ -118,7 +118,7 @@ public sealed class WarpLifecycleTests
         await f.Manager.UpdateJob(f.User, f.Job, job => job.Status = JobStatus.Aborted); // Paused
         await f.Manager.QueueLocalJob(f.User, f.Job);
         var attempt = Assert.Single(f.Manager.ExecutionAttempts);
-        Assert.Equal((f.Manager.LocalQueue.Id, f.Queue.Id, 3), (attempt.QueueId, attempt.WorkerGroup.QueueId, attempt.WorkerGroup.DesiredCount));
+        Assert.Equal((f.Manager.LocalQueue.Id, f.Queue.Id, 3), (attempt.QueueId, attempt.WorkerGroups.Single().QueueId, attempt.WorkerGroups.Single().DesiredCount));
         Assert.NotEqual(JobStatus.Aborted, f.Job.Status);
         await f.Manager.StopLiveSession(f.User, f.Job);
     }
@@ -158,7 +158,7 @@ public sealed class WarpLifecycleTests
         }
         finally { commands.Release(); }
         await queued;
-        Assert.Equal(5, Assert.Single(f.Manager.ExecutionAttempts).WorkerGroup.DesiredCount);
+        Assert.Equal(5, Assert.Single(f.Manager.ExecutionAttempts).WorkerGroups.Single().DesiredCount);
         Assert.Equal(5, f.Job.NGpus);
         await f.Manager.StopLiveSession(f.User, f.Job);
     }
@@ -194,7 +194,7 @@ public sealed class WarpLifecycleTests
         // Run locally, both start, the session on the workers it is configured for.
         await f.Manager.RunFactoryInstance(f.User, instance, new());
         Assert.Equal(2, f.Manager.ExecutionAttempts.Count(a => a.QueueId == f.Manager.LocalQueue.Id));
-        Assert.Equal(f.Queue.Id, Assert.Single(f.Manager.ExecutionAttempts, a => a.WorkerGroup != null).WorkerGroup.QueueId);
+        Assert.Equal(f.Queue.Id, Assert.Single(f.Manager.ExecutionAttempts, a => a.WorkerGroups.Length > 0).WorkerGroups.Single().QueueId);
         Assert.Single(instance.GetEvents(EventType.WaitingStarted));
         await f.Manager.StopLiveSession(f.User, session);
     }
@@ -296,7 +296,7 @@ public sealed class WarpLifecycleTests
         await f.Manager.StartLiveSession(f.User, f.Job, f.Queue.Id, 2);
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => f.Manager.AbortJob(other, f.Job));
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => f.Manager.ResizeJobPool(other, f.Job, 1));
-        Assert.Equal(2, Assert.Single(f.Manager.ExecutionAttempts).WorkerGroup.DesiredCount);
+        Assert.Equal(2, Assert.Single(f.Manager.ExecutionAttempts).WorkerGroups.Single().DesiredCount);
         await f.Manager.StopLiveSession(f.User, f.Job);
     }
 

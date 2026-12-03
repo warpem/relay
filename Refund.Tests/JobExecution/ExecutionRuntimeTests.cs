@@ -55,7 +55,7 @@ public class ExecutionRuntimeTests
 
         await runtime.RequestRunAsync(
             new JobAddress(1, 1, 1), -1, ResourceVector.None, true,
-            new WorkerGroupRequest(2, DesiredCount: 2, SubmissionLimit: 2));
+            SinglePool.Request(2, desiredCount: 2, submissionLimit: 2));
 
         await WaitForPoolAsync(runtime, 2);
         Assert.Equal(2, operations.WorkerStarts.Count);
@@ -72,7 +72,7 @@ public class ExecutionRuntimeTests
         var projected = new ConcurrentQueue<ExecutionAttemptSnapshot>();
         var operations = new FakeOperations
         {
-            WorkerStartHandler = _ => submission.Task,
+            WorkerStartHandler = (_, _) => submission.Task,
             DependenciesReadyHandler = _ => projected.Any(attempt =>
                 attempt.Job == parent && attempt.Phase == ExecutionPhase.Succeeded)
         };
@@ -86,16 +86,16 @@ public class ExecutionRuntimeTests
             });
         await runtime.InitializeAsync();
         await runtime.RequestRunAsync(parent, -1, ResourceVector.None, true,
-            new WorkerGroupRequest(2, 1, 1));
+            SinglePool.Request(2, 1, 1));
         await runtime.RequestRunAsync(child, -1, ResourceVector.None, false);
         await WaitUntilAsync(() => operations.WorkerStarts.Count == 1);
         await WaitUntilAsync(() => projected.Any(attempt => attempt.Job == parent &&
-            attempt.WorkerGroup?.Workers.Any(worker => worker.Phase == WorkerPhase.Starting) == true));
+            attempt.WorkerGroups.SingleOrDefault()?.Workers.Any(worker => worker.Phase == WorkerPhase.Starting) == true));
         projected.Clear();
 
         submission.SetException(new IndeterminateBackendStartException("submission timed out"));
         await WaitUntilAsync(() => projected.Any(attempt => attempt.Job == parent &&
-            attempt.WorkerGroup?.Workers.Any(worker => worker.Phase == WorkerPhase.Indeterminate) == true));
+            attempt.WorkerGroups.SingleOrDefault()?.Workers.Any(worker => worker.Phase == WorkerPhase.Indeterminate) == true));
         Assert.All(projected.Where(attempt => attempt.Job == parent), attempt =>
         {
             Assert.Equal(ExecutionHealth.Healthy, attempt.Health);
@@ -118,7 +118,7 @@ public class ExecutionRuntimeTests
         int calls = 0;
         var operations = new FakeOperations
         {
-            WorkerCancellationHandler = receipts => ++calls == 1
+            WorkerCancellationHandler = (_, receipts) => ++calls == 1
                 ? firstCancellation.Task
                 : Task.FromResult<IReadOnlyList<WorkerObservation>>(receipts.Select(receipt =>
                     new WorkerObservation(receipt.Id, BackendObservationKind.Indeterminate)).ToArray())
@@ -133,27 +133,27 @@ public class ExecutionRuntimeTests
         var address = new JobAddress(1, 1, 1);
         await runtime.RequestRunAsync(
             address, -1, ResourceVector.None, true,
-            new WorkerGroupRequest(2, DesiredCount: 3, SubmissionLimit: 3));
+            SinglePool.Request(2, desiredCount: 3, submissionLimit: 3));
         await WaitForPoolAsync(runtime, 3);
 
-        await runtime.ResizeWorkerGroupAsync(address, 2);
+        await runtime.ResizeWorkerGroupAsync(address, "Workers", 2);
         await WaitUntilAsync(() => operations.WorkerCancellations.Count == 1);
         var first = Assert.Single(operations.WorkerCancellations);
-        await runtime.ResizeWorkerGroupAsync(address, 1);
+        await runtime.ResizeWorkerGroupAsync(address, "Workers", 1);
         Assert.Single(operations.WorkerCancellations);
-        Assert.Equal(2, Assert.Single(runtime.Attempts).WorkerGroup.Workers.Count(worker =>
+        Assert.Equal(2, Assert.Single(runtime.Attempts).WorkerGroups.Single().Workers.Count(worker =>
             worker.Phase == WorkerPhase.Cancelling));
 
         firstCancellation.SetResult(first.Select(receipt =>
             new WorkerObservation(receipt.Id, BackendObservationKind.Indeterminate)).ToArray());
 
-        await WaitUntilAsync(() => runtime.Attempts.Single().WorkerGroup.Workers.Count(worker =>
+        await WaitUntilAsync(() => runtime.Attempts.Single().WorkerGroups.Single().Workers.Count(worker =>
             worker.Phase == WorkerPhase.Stopping) == 2);
         Assert.Equal(2, operations.WorkerCancellations.Count);
         Assert.Equal(2, operations.WorkerCancellations.SelectMany(receipts => receipts).Count());
         Assert.Equal(2, operations.WorkerCancellations.SelectMany(receipts => receipts)
             .Select(receipt => receipt.Id).Distinct().Count());
-        Assert.Equal(2, Assert.Single(runtime.Attempts).WorkerGroup.Workers.Count(worker =>
+        Assert.Equal(2, Assert.Single(runtime.Attempts).WorkerGroups.Single().Workers.Count(worker =>
             worker.Phase == WorkerPhase.Stopping));
     }
 
@@ -162,7 +162,7 @@ public class ExecutionRuntimeTests
     {
         var operations = new FakeOperations
         {
-            WorkerCancellationHandler = _ => Task.FromException<IReadOnlyList<WorkerObservation>>(
+            WorkerCancellationHandler = (_, _) => Task.FromException<IReadOnlyList<WorkerObservation>>(
                 new IOException("scheduler unavailable"))
         };
         var workerQueue = new ExecutionQueuePolicy(2, ExecutionBackendKind.ExternalScheduler);
@@ -172,14 +172,14 @@ public class ExecutionRuntimeTests
         await runtime.InitializeAsync();
         var address = new JobAddress(1, 1, 1);
         await runtime.RequestRunAsync(address, -1, ResourceVector.None, true,
-            new WorkerGroupRequest(2, DesiredCount: 2, SubmissionLimit: 2));
+            SinglePool.Request(2, desiredCount: 2, submissionLimit: 2));
         await WaitForPoolAsync(runtime, 2);
 
-        await runtime.ResizeWorkerGroupAsync(address, 1);
+        await runtime.ResizeWorkerGroupAsync(address, "Workers", 1);
 
         await WaitUntilAsync(() => operations.WorkerCancellations.Count == 1);
         Assert.Single(operations.WorkerCancellations);
-        Assert.Single(Assert.Single(runtime.Attempts).WorkerGroup.Workers,
+        Assert.Single(Assert.Single(runtime.Attempts).WorkerGroups.Single().Workers,
             worker => worker.Phase == WorkerPhase.Cancelling);
     }
 
@@ -187,7 +187,7 @@ public class ExecutionRuntimeTests
     public async Task ResizeImmediatelyCancelsExcessWorkersAndProjectsTargetOnlyChanges()
     {
         var cancellation = new TaskCompletionSource<IReadOnlyList<WorkerObservation>>();
-        var operations = new FakeOperations { WorkerCancellationHandler = _ => cancellation.Task };
+        var operations = new FakeOperations { WorkerCancellationHandler = (_, _) => cancellation.Task };
         var projected = new ConcurrentQueue<ExecutionAttemptSnapshot>();
         var store = new RecordingStateStore();
         var workerQueue = new ExecutionQueuePolicy(2, ExecutionBackendKind.ExternalScheduler);
@@ -201,31 +201,31 @@ public class ExecutionRuntimeTests
         await runtime.InitializeAsync();
         var address = new JobAddress(1, 1, 1);
         await runtime.RequestRunAsync(address, -1, ResourceVector.None, true,
-            new WorkerGroupRequest(2, DesiredCount: 3, SubmissionLimit: 6));
+            SinglePool.Request(2, desiredCount: 3, submissionLimit: 6));
         await WaitForPoolAsync(runtime, 3);
         projected.Clear();
 
-        await runtime.ResizeWorkerGroupAsync(address, 2);
+        await runtime.ResizeWorkerGroupAsync(address, "Workers", 2);
 
         await WaitUntilAsync(() => operations.WorkerCancellations.Count == 1);
         var canceled = Assert.Single(Assert.Single(operations.WorkerCancellations));
         var shrunk = Assert.Single(projected);
-        Assert.Equal(2, shrunk.WorkerGroup.DesiredCount);
+        Assert.Equal(2, shrunk.WorkerGroups.Single().DesiredCount);
         Assert.Equal(WorkerPhase.Cancelling,
-            Assert.Single(shrunk.WorkerGroup.Workers, worker => worker.Receipt.Id == canceled.Id).Phase);
-        Assert.Equal(2, Assert.Single(store.Snapshot.Attempts).WorkerGroup.DesiredCount);
+            Assert.Single(shrunk.WorkerGroups.Single().Workers, worker => worker.Receipt.Id == canceled.Id).Phase);
+        Assert.Equal(2, Assert.Single(store.Snapshot.Attempts).WorkerGroups.Single().DesiredCount);
 
         // The worker already being stopped stays alive until terminal evidence arrives.
         // Increasing the target now changes no phase, receipt, or worker counters.
-        await runtime.ResizeWorkerGroupAsync(address, 3);
-        await runtime.ResizeWorkerGroupAsync(address, 3);
+        await runtime.ResizeWorkerGroupAsync(address, "Workers", 3);
+        await runtime.ResizeWorkerGroupAsync(address, "Workers", 3);
 
         Assert.Equal(2, projected.Count);
         var grown = projected.Last();
-        Assert.Equal(3, grown.WorkerGroup.DesiredCount);
-        Assert.Equal(shrunk.WorkerGroup.Workers, grown.WorkerGroup.Workers);
-        Assert.Equal(6, grown.WorkerGroup.SubmissionLimit);
-        Assert.Equal(3, grown.WorkerGroup.TotalSubmissions);
+        Assert.Equal(3, grown.WorkerGroups.Single().DesiredCount);
+        Assert.Equal(shrunk.WorkerGroups.Single().Workers, grown.WorkerGroups.Single().Workers);
+        Assert.Equal(6, grown.WorkerGroups.Single().SubmissionLimit);
+        Assert.Equal(3, grown.WorkerGroups.Single().TotalSubmissions);
         Assert.Equal(3, operations.WorkerStarts.Count);
         cancellation.SetResult([new WorkerObservation(canceled.Id, BackendObservationKind.Indeterminate)]);
     }
@@ -240,7 +240,7 @@ public class ExecutionRuntimeTests
         await runtime.InitializeAsync();
 
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            runtime.ResizeWorkerGroupAsync(new JobAddress(1, 1, 1), 2));
+            runtime.ResizeWorkerGroupAsync(new JobAddress(1, 1, 1), "Workers", 2));
 
         Assert.Contains("no active execution attempt", error.Message);
         Assert.Empty(operations.WorkerStarts);
@@ -800,9 +800,112 @@ public class ExecutionRuntimeTests
         Assert.Equal(1, operations.FinalizeCalls);
     }
 
+    [Fact]
+    public async Task OneGroupsCancellationDoesNotHoldBackAnothers()
+    {
+        var liveCancellation = new TaskCompletionSource<IReadOnlyList<WorkerObservation>>();
+        var operations = new FakeOperations
+        {
+            WorkerCancellationHandler = (group, receipts) => group == "Live"
+                ? liveCancellation.Task
+                : Task.FromResult<IReadOnlyList<WorkerObservation>>(receipts.Select(receipt =>
+                    new WorkerObservation(receipt.Id, BackendObservationKind.Canceled)).ToArray())
+        };
+        await using var runtime = new ExecutionRuntime(
+            new ExecutionCoordinator([LocalQueue, LiveWorkerQueue, HeavyWorkerQueue]), operations,
+            new RecordingStateStore(), _ => Task.CompletedTask);
+        await runtime.InitializeAsync();
+        var address = new JobAddress(1, 1, 1);
+        await runtime.RequestRunAsync(address, -1, ResourceVector.None, true, LiveAndHeavy(2, 2, liveLimit: 2));
+        await WaitForGroupsAsync(runtime, 2, 2);
+
+        await runtime.ResizeWorkerGroupAsync(address, "Live", 1);
+        await WaitUntilAsync(() => operations.WorkerCancellationGroups.Contains("Live"));
+        await runtime.ResizeWorkerGroupAsync(address, "Heavy", 1);
+
+        await WaitUntilAsync(() => runtime.Attempts.Single().WorkerGroups[1].Workers
+            .Count(worker => worker.Phase == WorkerPhase.Ended) == 1);
+        Assert.Equal(["Live", "Heavy"], operations.WorkerCancellationGroups);
+        Assert.Single(runtime.Attempts.Single().WorkerGroups[0].Workers,
+            worker => worker.Phase == WorkerPhase.Cancelling);
+        liveCancellation.SetResult([]);
+    }
+
+    [Fact]
+    public async Task GroupsOnDifferentSchedulersAreListedApartEvenWithEqualReceiptIds()
+    {
+        var operations = new FakeOperations
+        {
+            WorkerStartHandler = (_, _) => Task.FromResult(new BackendStartResult(new BackendReceipt("100"), true))
+        };
+        await using var runtime = new ExecutionRuntime(
+            new ExecutionCoordinator([LocalQueue, LiveWorkerQueue, HeavyWorkerQueue]), operations,
+            new RecordingStateStore(), _ => Task.CompletedTask);
+        await runtime.InitializeAsync();
+        await runtime.RequestRunAsync(new JobAddress(1, 1, 1), -1, ResourceVector.None, true,
+            LiveAndHeavy(1, 1, liveLimit: 1));
+        await WaitForGroupsAsync(runtime, 1, 1);
+        operations.WorkerListingHandler = (configuration, receipts) => receipts.Select(receipt =>
+            new WorkerObservation(receipt.Id, configuration == LiveWorkerQueue.BackendConfiguration
+                ? BackendObservationKind.Succeeded
+                : BackendObservationKind.Running)).ToArray();
+
+        await runtime.TickAsync();
+
+        await WaitUntilAsync(() => runtime.Attempts.Single().WorkerGroups[0].Workers
+            .All(worker => worker.Phase == WorkerPhase.Ended));
+        Assert.Equal(["scheduler-a", "scheduler-b"],
+            operations.WorkerListings.Select(listing => listing.BackendConfiguration).Order());
+        Assert.All(operations.WorkerListings, listing => Assert.Equal("100", Assert.Single(listing.Receipts).Id));
+        Assert.Equal(WorkerPhase.Running, Assert.Single(runtime.Attempts.Single().WorkerGroups[1].Workers).Phase);
+    }
+
+    [Fact]
+    public async Task GroupsOnOneSchedulerShareItsListing()
+    {
+        var operations = new FakeOperations
+        {
+            WorkerListingHandler = (_, receipts) => receipts.Select(receipt =>
+                new WorkerObservation(receipt.Id, BackendObservationKind.Running)).ToArray()
+        };
+        var heavyQueue = HeavyWorkerQueue with { BackendConfiguration = LiveWorkerQueue.BackendConfiguration };
+        await using var runtime = new ExecutionRuntime(
+            new ExecutionCoordinator([LocalQueue, LiveWorkerQueue, heavyQueue]), operations,
+            new RecordingStateStore(), _ => Task.CompletedTask);
+        await runtime.InitializeAsync();
+        await runtime.RequestRunAsync(new JobAddress(1, 1, 1), -1, ResourceVector.None, true,
+            LiveAndHeavy(1, 1, liveLimit: 1));
+        await WaitForGroupsAsync(runtime, 1, 1);
+
+        await runtime.TickAsync();
+
+        var listing = Assert.Single(operations.WorkerListings);
+        Assert.Equal("scheduler-a", listing.BackendConfiguration);
+        Assert.Equal(2, listing.Receipts.Count);
+        await WaitUntilAsync(() => runtime.Attempts.Single().WorkerGroups
+            .All(group => group.Workers.Single().Phase == WorkerPhase.Running));
+    }
+
+    private static readonly ExecutionQueuePolicy LiveWorkerQueue =
+        new(2, ExecutionBackendKind.ExternalScheduler, BackendConfiguration: "scheduler-a");
+    private static readonly ExecutionQueuePolicy HeavyWorkerQueue =
+        new(3, ExecutionBackendKind.ExternalScheduler, BackendConfiguration: "scheduler-b");
+
+    private static WorkerGroupRequest[] LiveAndHeavy(int live, int heavy, int liveLimit) =>
+    [
+        new("Live", LiveWorkerQueue.QueueId, live, MinimumSize: 1, liveLimit, liveLimit / Math.Max(1, live)),
+        new("Heavy", HeavyWorkerQueue.QueueId, heavy, MinimumSize: 0, 2 * heavy, SubmissionsPerWorker: 2)
+    ];
+
+    private static Task WaitForGroupsAsync(ExecutionRuntime runtime, params int[] counts) => WaitUntilAsync(() =>
+        runtime.Attempts.Single().Phase == ExecutionPhase.Running &&
+        runtime.Attempts.Single().WorkerGroups
+            .Select(group => group.Workers.Count(worker => worker.Receipt != null))
+            .SequenceEqual(counts));
+
     private static Task WaitForPoolAsync(ExecutionRuntime runtime, int count) => WaitUntilAsync(() =>
         runtime.Attempts.Single().Phase == ExecutionPhase.Running &&
-        runtime.Attempts.Single().WorkerGroup.Workers.Count(worker => worker.Receipt != null) == count);
+        runtime.Attempts.Single().WorkerGroups.Single().Workers.Count(worker => worker.Receipt != null) == count);
 
     private static async Task WaitUntilAsync(Func<bool> condition)
     {
@@ -873,10 +976,15 @@ public class ExecutionRuntimeTests
         public Func<ExecutionAttemptSnapshot, bool> DependenciesReadyHandler { get; init; }
         public ConcurrentQueue<JobAddress> PreparedJobs { get; } = new();
         public ConcurrentQueue<Guid> WorkerStarts { get; } = new();
-        public Func<Guid, Task<BackendStartResult>>? WorkerStartHandler { get; init; }
+        public ConcurrentQueue<string> WorkerStartGroups { get; } = new();
+        public Func<string, Guid, Task<BackendStartResult>>? WorkerStartHandler { get; init; }
         public ConcurrentQueue<IReadOnlyList<BackendReceipt>> WorkerCancellations { get; } = new();
-        public Func<IReadOnlyList<BackendReceipt>, Task<IReadOnlyList<WorkerObservation>>>?
+        public ConcurrentQueue<string> WorkerCancellationGroups { get; } = new();
+        public Func<string, IReadOnlyList<BackendReceipt>, Task<IReadOnlyList<WorkerObservation>>>?
             WorkerCancellationHandler { get; init; }
+        public ConcurrentQueue<(string BackendConfiguration, IReadOnlyList<BackendReceipt> Receipts)> WorkerListings { get; } = new();
+        public Func<string, IReadOnlyList<BackendReceipt>, IReadOnlyList<WorkerObservation>>?
+            WorkerListingHandler { get; set; }
         public TaskCompletionSource MaintenanceStarted { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         public BackendObservation ObserveResult { get; set; } =
@@ -947,27 +1055,35 @@ public class ExecutionRuntimeTests
 
         public Task<BackendStartResult> StartWorkerAsync(
             ExecutionAttemptSnapshot attempt,
+            WorkerGroupSnapshot group,
             Guid operationId,
             CancellationToken cancellationToken)
         {
+            WorkerStartGroups.Enqueue(group.Name);
             WorkerStarts.Enqueue(operationId);
-            return WorkerStartHandler?.Invoke(operationId) ?? Task.FromResult(new BackendStartResult(
+            return WorkerStartHandler?.Invoke(group.Name, operationId) ?? Task.FromResult(new BackendStartResult(
                 new BackendReceipt(operationId.ToString()), false));
         }
 
         public Task<IReadOnlyList<WorkerObservation>> ObserveWorkersAsync(
             ExecutionAttemptSnapshot attempt,
-            IReadOnlyList<BackendReceipt> receipts,
-            CancellationToken cancellationToken) =>
-            Task.FromResult<IReadOnlyList<WorkerObservation>>([]);
-
-        public Task<IReadOnlyList<WorkerObservation>> CancelWorkersAsync(
-            ExecutionAttemptSnapshot attempt,
+            string backendConfiguration,
             IReadOnlyList<BackendReceipt> receipts,
             CancellationToken cancellationToken)
         {
+            WorkerListings.Enqueue((backendConfiguration, receipts));
+            return Task.FromResult(WorkerListingHandler?.Invoke(backendConfiguration, receipts) ?? []);
+        }
+
+        public Task<IReadOnlyList<WorkerObservation>> CancelWorkersAsync(
+            ExecutionAttemptSnapshot attempt,
+            WorkerGroupSnapshot group,
+            IReadOnlyList<BackendReceipt> receipts,
+            CancellationToken cancellationToken)
+        {
+            WorkerCancellationGroups.Enqueue(group.Name);
             WorkerCancellations.Enqueue(receipts);
-            return WorkerCancellationHandler?.Invoke(receipts) ?? Task.FromResult<IReadOnlyList<WorkerObservation>>(
+            return WorkerCancellationHandler?.Invoke(group.Name, receipts) ?? Task.FromResult<IReadOnlyList<WorkerObservation>>(
                 receipts.Select(receipt => new WorkerObservation(
                     receipt.Id, BackendObservationKind.Canceled)).ToArray());
         }

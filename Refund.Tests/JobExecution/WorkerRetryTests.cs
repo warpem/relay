@@ -13,9 +13,9 @@ public class WorkerRetryTests
         var clock = new Clock();
         var (coordinator, attempt, starts) = Setup(clock, 30, 100);
         foreach (var start in starts.Take(26))
-            coordinator.WorkerStarted(attempt.Id, start.OperationId, new BackendReceipt(start.OperationId.ToString()), true);
+            coordinator.WorkerStarted(attempt.Id, "Workers", start.OperationId, new BackendReceipt(start.OperationId.ToString()), true);
         foreach (var start in starts.Skip(26))
-            coordinator.WorkerStartIndeterminate(attempt.Id, start.OperationId, "lost receipt");
+            coordinator.WorkerStartIndeterminate(attempt.Id, "Workers", start.OperationId, "lost receipt");
 
         clock.Advance(TimeSpan.FromSeconds(119));
         Assert.Empty(coordinator.PlanEffects());
@@ -24,10 +24,10 @@ public class WorkerRetryTests
 
         Assert.Equal(4, replacements.Length);
         Assert.All(replacements, replacement => Assert.DoesNotContain(starts, old => old.OperationId == replacement.OperationId));
-        Assert.Equal(26, attempt.WorkerGroup.RunningCount);
-        Assert.Equal(30, attempt.WorkerGroup.AliveCount);
-        Assert.Equal(34, attempt.WorkerGroup.TotalSubmissions);
-        Assert.DoesNotContain(attempt.WorkerGroup.Workers, worker => worker.Phase == WorkerPhase.Indeterminate);
+        Assert.Equal(26, attempt.WorkerGroups.Single().RunningCount);
+        Assert.Equal(30, attempt.WorkerGroups.Single().AliveCount);
+        Assert.Equal(34, attempt.WorkerGroups.Single().TotalSubmissions);
+        Assert.DoesNotContain(attempt.WorkerGroups.Single().Workers, worker => worker.Phase == WorkerPhase.Indeterminate);
         Assert.Equal(replacements, coordinator.PlanEffects().OfType<StartWorker>().ToArray());
     }
 
@@ -36,7 +36,7 @@ public class WorkerRetryTests
     {
         var clock = new Clock();
         var (coordinator, attempt, starts) = Setup(clock, 1, 3);
-        coordinator.WorkerStartIndeterminate(attempt.Id, starts[0].OperationId, "lost receipt");
+        coordinator.WorkerStartIndeterminate(attempt.Id, "Workers", starts[0].OperationId, "lost receipt");
         clock.Advance(TimeSpan.FromSeconds(90));
 
         var snapshot = JsonSerializer.Deserialize<ExecutionCoordinatorSnapshot>(
@@ -52,10 +52,10 @@ public class WorkerRetryTests
         {
             Attempts = snapshot.Attempts.Select(item => item with
             {
-                WorkerGroup = item.WorkerGroup with
+                WorkerGroups = item.WorkerGroups.Select(group => group with
                 {
-                    Workers = item.WorkerGroup.Workers.Select(worker => worker with { RetryAfter = null }).ToArray()
-                }
+                    Workers = group.Workers.Select(worker => worker with { RetryAfter = null }).ToArray()
+                }).ToArray()
             }).ToArray()
         };
         var legacyRestored = new ExecutionCoordinator([Queue], clock);
@@ -71,15 +71,15 @@ public class WorkerRetryTests
     {
         var clock = new Clock();
         var (coordinator, attempt, starts) = Setup(clock, 1, 2);
-        coordinator.WorkerStartIndeterminate(attempt.Id, starts[0].OperationId, "lost receipt");
+        coordinator.WorkerStartIndeterminate(attempt.Id, "Workers", starts[0].OperationId, "lost receipt");
         clock.Advance(TimeSpan.FromMinutes(2));
         var replacement = Assert.IsType<StartWorker>(Assert.Single(coordinator.PlanEffects()));
-        coordinator.WorkerStartIndeterminate(attempt.Id, replacement.OperationId, "lost again");
+        coordinator.WorkerStartIndeterminate(attempt.Id, "Workers", replacement.OperationId, "lost again");
         clock.Advance(TimeSpan.FromMinutes(2));
 
         Assert.Empty(coordinator.PlanEffects());
-        Assert.Equal(0, attempt.WorkerGroup.AliveCount);
-        Assert.Equal(2, attempt.WorkerGroup.TotalSubmissions);
+        Assert.Equal(0, attempt.WorkerGroups.Single().AliveCount);
+        Assert.Equal(2, attempt.WorkerGroups.Single().TotalSubmissions);
     }
 
     [Fact]
@@ -87,12 +87,12 @@ public class WorkerRetryTests
     {
         var clock = new Clock();
         var (coordinator, attempt, starts) = Setup(clock, 2, 3);
-        coordinator.WorkerStartIndeterminate(attempt.Id, starts[0].OperationId, "lost receipt");
-        coordinator.WorkerStarted(attempt.Id, starts[1].OperationId, new BackendReceipt("running"), true);
-        coordinator.ResizeWorkerGroup(attempt.Id, 1);
+        coordinator.WorkerStartIndeterminate(attempt.Id, "Workers", starts[0].OperationId, "lost receipt");
+        coordinator.WorkerStarted(attempt.Id, "Workers", starts[1].OperationId, new BackendReceipt("running"), true);
+        coordinator.ResizeWorkerGroup(attempt.Id, "Workers", 1);
         clock.Advance(TimeSpan.FromMinutes(2));
         Assert.Empty(coordinator.PlanEffects());
-        Assert.Equal(2, attempt.WorkerGroup.TotalSubmissions);
+        Assert.Equal(2, attempt.WorkerGroups.Single().TotalSubmissions);
     }
 
     [Theory]
@@ -102,7 +102,7 @@ public class WorkerRetryTests
     {
         var clock = new Clock();
         var (coordinator, attempt, starts) = Setup(clock, 1, 3);
-        coordinator.WorkerStartIndeterminate(attempt.Id, starts[0].OperationId, "lost receipt");
+        coordinator.WorkerStartIndeterminate(attempt.Id, "Workers", starts[0].OperationId, "lost receipt");
         if (cancel)
             coordinator.RequestCancel(attempt.Id);
         else
@@ -116,7 +116,7 @@ public class WorkerRetryTests
     {
         var coordinator = new ExecutionCoordinator([Queue], clock);
         var attempt = coordinator.RequestRun(new JobAddress(1, 1, 1), 1, ResourceVector.None, true,
-            new WorkerGroupRequest(1, desired, limit));
+            SinglePool.Request(1, desired, limit));
         coordinator.PreparationCompleted(attempt.Id);
         coordinator.PlanEffects();
         coordinator.StartCompleted(attempt.Id, new BackendReceipt("manager"), true);

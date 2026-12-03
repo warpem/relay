@@ -289,7 +289,7 @@ public sealed class QueueRepository
                 throw new InvalidOperationException(
                     $"{job.QualifiedName} controls its own execution and runs only on the local queue, not on {queue.QualifiedName}.");
 
-            WorkerGroupRequest workerGroup = null;
+            var workerGroups = new List<WorkerGroupRequest>();
             if (job is IPooledJob pooled && pooled.PoolQueueId > 0)
             {
                 var workerQueue = FindQueue(pooled.PoolQueueId) as ClusterQueue
@@ -299,10 +299,13 @@ public sealed class QueueRepository
                     throw new InvalidOperationException(
                         "Worker pools require an external scheduler queue.");
 
-                workerGroup = new WorkerGroupRequest(
+                workerGroups.Add(new WorkerGroupRequest(
+                    WorkerGroupRequest.SinglePoolName,
                     workerQueue.Id,
                     pooled.PoolSize,
-                    pooled.PoolSubmissionCap);
+                    MinimumSize: 1,
+                    pooled.PoolSubmissionCap,
+                    pooled.PoolSubmissionCap / Math.Max(1, pooled.PoolSize)));
             }
 
             // Recovery uses this frozen definition. Persist it before the execution intent
@@ -313,7 +316,7 @@ public sealed class QueueRepository
                 queue.Id,
                 RequestFor(job, queue),
                 job.IsReadyToStage(),
-                workerGroup,
+                workerGroups,
                 cancellationToken);
         }
         finally
@@ -344,6 +347,7 @@ public sealed class QueueRepository
         CancellationToken cancellationToken = default) =>
         _runtime.ResizeWorkerGroupAsync(
             AddressOf(job),
+            WorkerGroupRequest.SinglePoolName,
             desiredCount,
             cancellationToken);
 
@@ -434,7 +438,7 @@ public sealed class QueueRepository
             projectedStatus is JobStatus.Failed or JobStatus.Interrupted)
             await job.WriteToErrorLog(detail);
 
-        if (ProjectionWouldChange(job, attempt))
+        if (JobProjection.Of(job) != JobProjection.For(job, attempt))
             await _updateJob(job, mutable => ApplyProjection(mutable, attempt));
 
         if (attempt.Phase.IsTerminal())
@@ -443,92 +447,77 @@ public sealed class QueueRepository
 
     internal static bool ApplyProjection(Job job, ExecutionAttemptSnapshot attempt)
     {
-        JobStatus status = StatusFor(attempt);
-        bool changed = false;
-        int? desiredSize = attempt.Phase.IsTerminal() ? null : attempt.WorkerGroup?.DesiredCount;
-        int stopping = attempt.WorkerGroup?.Workers.Count(worker =>
-            worker.Phase is WorkerPhase.Cancelling or WorkerPhase.Stopping) ?? 0;
-        int unknown = attempt.WorkerGroup?.Workers.Count(worker =>
-            worker.Phase == WorkerPhase.Indeterminate) ?? 0;
-        if (job.PoolDesiredSize != desiredSize || job.PoolWorkersStopping != stopping ||
-            job.PoolWorkersUnknown != unknown)
-        {
-            job.PoolDesiredSize = desiredSize;
-            job.PoolWorkersStopping = stopping;
-            job.PoolWorkersUnknown = unknown;
-            changed = true;
-        }
-        string warning = attempt.Health == ExecutionHealth.Healthy ? null : attempt.HealthDetail;
-        if (job.ExecutionWarning != warning)
-        {
-            job.ExecutionWarning = warning;
-            changed = true;
-        }
-        if (job.QueueId != attempt.QueueId)
-        {
-            job.QueueId = attempt.QueueId;
-            changed = true;
-        }
+        var projection = JobProjection.For(job, attempt);
+        if (JobProjection.Of(job) == projection)
+            return false;
 
-        string receiptId = attempt.Receipt?.Id;
-        if (job.ClusterJobId != receiptId)
-        {
-            job.ClusterJobId = receiptId;
-            changed = true;
-        }
-
+        job.PoolDesiredSize = projection.PoolDesiredSize;
+        job.PoolWorkersStopping = projection.PoolWorkersStopping;
+        job.PoolWorkersUnknown = projection.PoolWorkersUnknown;
+        job.ExecutionWarning = projection.ExecutionWarning;
+        job.QueueId = projection.QueueId;
+        job.ClusterJobId = projection.ClusterJobId;
         if (job is IPooledJob pooled)
         {
-            int alive = attempt.WorkerGroup?.Workers.Count(
-                worker => worker.Phase != WorkerPhase.Ended) ?? 0;
-            int running = attempt.WorkerGroup?.Workers.Count(
-                worker => worker.Phase == WorkerPhase.Running) ?? 0;
-            int submitted = attempt.WorkerGroup?.TotalSubmissions ?? 0;
-            if (pooled.PoolWorkersAlive != alive)
-            {
-                pooled.PoolWorkersAlive = alive;
-                changed = true;
-            }
-            if (pooled.PoolWorkersRunning != running)
-            {
-                pooled.PoolWorkersRunning = running;
-                changed = true;
-            }
-            if (pooled.PoolWorkersSubmitted != submitted)
-            {
-                pooled.PoolWorkersSubmitted = submitted;
-                changed = true;
-            }
+            pooled.PoolWorkersAlive = projection.PoolWorkersAlive.Value;
+            pooled.PoolWorkersRunning = projection.PoolWorkersRunning.Value;
+            pooled.PoolWorkersSubmitted = projection.PoolWorkersSubmitted.Value;
         }
 
-        if (job.Status == status)
-            return changed;
-
-        job.Status = status;
-        job.AddEvent(status.ToEventType(), job.UpdatedBy);
+        if (job.Status != projection.Status)
+        {
+            job.Status = projection.Status;
+            job.AddEvent(projection.Status.ToEventType(), job.UpdatedBy);
+        }
         return true;
     }
 
-    private static bool ProjectionWouldChange(Job job, ExecutionAttemptSnapshot attempt)
+    // Everything an attempt writes onto its job. Worker counters are sums over the attempt's groups;
+    // PoolWorkersAlive, PoolWorkersRunning and PoolWorkersSubmitted exist only on pooled jobs.
+    private sealed record JobProjection(
+        JobStatus Status,
+        int? PoolDesiredSize,
+        int PoolWorkersStopping,
+        int PoolWorkersUnknown,
+        string ExecutionWarning,
+        int? QueueId,
+        string ClusterJobId,
+        int? PoolWorkersAlive,
+        int? PoolWorkersRunning,
+        int? PoolWorkersSubmitted)
     {
-        JobStatus status = StatusFor(attempt);
-        if (job.PoolDesiredSize != (attempt.Phase.IsTerminal() ? null : attempt.WorkerGroup?.DesiredCount) ||
-            job.PoolWorkersStopping != (attempt.WorkerGroup?.Workers.Count(worker =>
-                worker.Phase is WorkerPhase.Cancelling or WorkerPhase.Stopping) ?? 0) ||
-            job.PoolWorkersUnknown != (attempt.WorkerGroup?.Workers.Count(worker =>
-                worker.Phase == WorkerPhase.Indeterminate) ?? 0) ||
-            job.ExecutionWarning != (attempt.Health == ExecutionHealth.Healthy ? null : attempt.HealthDetail) ||
-            job.QueueId != attempt.QueueId || job.ClusterJobId != attempt.Receipt?.Id ||
-            job.Status != status)
-            return true;
-        if (job is not IPooledJob pooled)
-            return false;
+        public static JobProjection For(Job job, ExecutionAttemptSnapshot attempt)
+        {
+            var workers = WorkerCounts.For(attempt.WorkerGroups);
+            bool pooled = job is IPooledJob;
+            return new(
+                StatusFor(attempt),
+                attempt.Phase.IsTerminal() || attempt.WorkerGroups.Length == 0 ? null : workers.Desired,
+                workers.Stopping,
+                workers.Unknown,
+                attempt.Health == ExecutionHealth.Healthy ? null : attempt.HealthDetail,
+                attempt.QueueId,
+                attempt.Receipt?.Id,
+                pooled ? workers.Alive : null,
+                pooled ? workers.Running : null,
+                pooled ? workers.Submitted : null);
+        }
 
-        return pooled.PoolWorkersAlive != (attempt.WorkerGroup?.Workers.Count(
-                   worker => worker.Phase != WorkerPhase.Ended) ?? 0) ||
-               pooled.PoolWorkersRunning != (attempt.WorkerGroup?.Workers.Count(
-                   worker => worker.Phase == WorkerPhase.Running) ?? 0) ||
-               pooled.PoolWorkersSubmitted != (attempt.WorkerGroup?.TotalSubmissions ?? 0);
+        public static JobProjection Of(Job job)
+        {
+            var pooled = job as IPooledJob;
+            return new(
+                job.Status,
+                job.PoolDesiredSize,
+                job.PoolWorkersStopping,
+                job.PoolWorkersUnknown,
+                job.ExecutionWarning,
+                job.QueueId,
+                job.ClusterJobId,
+                pooled?.PoolWorkersAlive,
+                pooled?.PoolWorkersRunning,
+                pooled?.PoolWorkersSubmitted);
+        }
     }
 
     private async Task MarkUnownedJobsInterruptedAsync()
@@ -569,7 +558,7 @@ public sealed class QueueRepository
 
     private bool IsQueueInUse(int queueId) => _runtime.Attempts.Any(attempt =>
         !attempt.Phase.IsTerminal() &&
-        (attempt.QueueId == queueId || attempt.WorkerGroup?.QueueId == queueId));
+        (attempt.QueueId == queueId || attempt.WorkerGroups.Any(group => group.QueueId == queueId)));
 
     private async Task RunDaemonAsync(
         TimeSpan interval,

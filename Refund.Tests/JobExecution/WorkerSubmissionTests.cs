@@ -20,13 +20,13 @@ public class WorkerSubmissionTests
         try
         {
             var error = await Assert.ThrowsAsync<ClusterCommandNotStartedException>(() =>
-                operations.StartWorkerAsync(attempt.CreateSnapshot(), start.OperationId, CancellationToken.None));
-            coordinator.WorkerStartFailed(attempt.Id, start.OperationId, error.Message);
+                operations.StartWorkerAsync(attempt.CreateSnapshot(), attempt.CreateSnapshot().WorkerGroups.Single(), start.OperationId, CancellationToken.None));
+            coordinator.WorkerStartFailed(attempt.Id, "Workers", start.OperationId, error.Message);
 
             var replacement = Assert.IsType<StartWorker>(Assert.Single(coordinator.PlanEffects()));
             Assert.NotEqual(start.OperationId, replacement.OperationId);
-            Assert.Equal(2, attempt.WorkerGroup.TotalSubmissions);
-            Assert.Equal(1, attempt.WorkerGroup.AliveCount);
+            Assert.Equal(2, attempt.WorkerGroups.Single().TotalSubmissions);
+            Assert.Equal(1, attempt.WorkerGroups.Single().AliveCount);
         }
         finally { await operations.ShutdownAsync(CancellationToken.None); }
     }
@@ -40,7 +40,7 @@ public class WorkerSubmissionTests
         try
         {
             await Assert.ThrowsAsync<IndeterminateBackendStartException>(() =>
-                operations.StartWorkerAsync(attempt.CreateSnapshot(), start.OperationId, CancellationToken.None));
+                operations.StartWorkerAsync(attempt.CreateSnapshot(), attempt.CreateSnapshot().WorkerGroups.Single(), start.OperationId, CancellationToken.None));
         }
         finally { await operations.ShutdownAsync(CancellationToken.None); }
     }
@@ -55,7 +55,7 @@ public class WorkerSubmissionTests
                 BackendConfiguration: configuration.ToJsonString())
         ]);
         var attempt = coordinator.RequestRun(new JobAddress(1, 1, 1), 1, ResourceVector.None, true,
-            new WorkerGroupRequest(1, 1, 3));
+            SinglePool.Request(1, 1, 3));
         coordinator.PreparationCompleted(attempt.Id);
         coordinator.PlanEffects();
         coordinator.StartCompleted(attempt.Id, new BackendReceipt("manager"), true);

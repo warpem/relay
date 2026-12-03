@@ -405,7 +405,7 @@ public class ExecutionCoordinatorTests
         var coordinator = new ExecutionCoordinator([LocalQueue, workerQueue]);
         var attempt = coordinator.RequestRun(
             Job(1), -1, new ResourceVector(1, 1, 0), dependenciesReady: true,
-            new WorkerGroupRequest(2, DesiredCount: 2, SubmissionLimit: 4));
+            SinglePool.Request(2, desiredCount: 2, submissionLimit: 4));
         coordinator.PreparationCompleted(attempt.Id);
         coordinator.PlanEffects();
 
@@ -414,14 +414,14 @@ public class ExecutionCoordinatorTests
         var starts = effects.OfType<StartWorker>().ToArray();
 
         Assert.Equal(2, starts.Length);
-        Assert.Equal(2, attempt.WorkerGroup.TotalSubmissions);
+        Assert.Equal(2, attempt.WorkerGroups.Single().TotalSubmissions);
 
         coordinator.WorkerStarted(
-            attempt.Id, starts[0].OperationId, new BackendReceipt("worker-1"), isRunning: true);
+            attempt.Id, "Workers", starts[0].OperationId, new BackendReceipt("worker-1"), isRunning: true);
         coordinator.WorkerStarted(
-            attempt.Id, starts[1].OperationId, new BackendReceipt("worker-2"), isRunning: false);
+            attempt.Id, "Workers", starts[1].OperationId, new BackendReceipt("worker-2"), isRunning: false);
 
-        coordinator.ObserveWorkers(attempt.Id,
+        coordinator.ObserveWorkers(attempt.Id, "Workers",
         [
             new WorkerObservation("worker-1", BackendObservationKind.Succeeded),
             new WorkerObservation("worker-2", BackendObservationKind.Running)
@@ -429,9 +429,9 @@ public class ExecutionCoordinatorTests
         effects = coordinator.PlanEffects();
 
         Assert.Single(effects, effect => effect is StartWorker);
-        Assert.Equal(3, attempt.WorkerGroup.TotalSubmissions);
-        Assert.Equal(2, attempt.WorkerGroup.AliveCount);
-        Assert.Equal(1, attempt.WorkerGroup.RunningCount);
+        Assert.Equal(3, attempt.WorkerGroups.Single().TotalSubmissions);
+        Assert.Equal(2, attempt.WorkerGroups.Single().AliveCount);
+        Assert.Equal(1, attempt.WorkerGroups.Single().RunningCount);
     }
 
     [Fact]
@@ -441,7 +441,7 @@ public class ExecutionCoordinatorTests
         var coordinator = new ExecutionCoordinator([LocalQueue, workerQueue]);
         var attempt = coordinator.RequestRun(
             Job(1), -1, new ResourceVector(1, 1, 0), dependenciesReady: true,
-            new WorkerGroupRequest(2, DesiredCount: 2, SubmissionLimit: 6));
+            SinglePool.Request(2, desiredCount: 2, submissionLimit: 6));
         coordinator.PreparationCompleted(attempt.Id);
         coordinator.PlanEffects();
         coordinator.StartCompleted(attempt.Id, new BackendReceipt("manager"), isRunning: true);
@@ -449,22 +449,22 @@ public class ExecutionCoordinatorTests
             .OfType<StartWorker>()
             .ToArray();
         coordinator.WorkerStarted(
-            attempt.Id, starts[0].OperationId, new BackendReceipt("worker-1"), isRunning: true);
+            attempt.Id, "Workers", starts[0].OperationId, new BackendReceipt("worker-1"), isRunning: true);
         coordinator.WorkerStarted(
-            attempt.Id, starts[1].OperationId, new BackendReceipt("worker-2"), isRunning: true);
+            attempt.Id, "Workers", starts[1].OperationId, new BackendReceipt("worker-2"), isRunning: true);
 
-        coordinator.ResizeWorkerGroup(attempt.Id, 1);
+        coordinator.ResizeWorkerGroup(attempt.Id, "Workers", 1);
         var shrink = coordinator.PlanEffects();
         var cancel = Assert.Single(shrink);
         Assert.Single(Assert.IsType<CancelWorkers>(cancel).Receipts);
 
-        coordinator.ObserveWorkers(attempt.Id,
+        coordinator.ObserveWorkers(attempt.Id, "Workers",
             [new WorkerObservation("worker-2", BackendObservationKind.Canceled)]);
-        coordinator.ResizeWorkerGroup(attempt.Id, 3);
+        coordinator.ResizeWorkerGroup(attempt.Id, "Workers", 3);
         var grow = coordinator.PlanEffects();
 
         Assert.Equal(2, grow.Count(effect => effect is StartWorker));
-        Assert.Equal(3, attempt.WorkerGroup.DesiredCount);
+        Assert.Equal(3, attempt.WorkerGroups.Single().DesiredCount);
     }
 
     [Theory]
@@ -475,24 +475,24 @@ public class ExecutionCoordinatorTests
         var (coordinator, attempt) = CreateRunningPool(2, 4);
 
         var error = Assert.Throws<InvalidOperationException>(() =>
-            coordinator.ResizeWorkerGroup(attempt.Id, desiredCount));
+            coordinator.ResizeWorkerGroup(attempt.Id, "Workers", desiredCount));
 
         Assert.Contains("at least 1", error.Message);
-        Assert.Equal(2, attempt.WorkerGroup.DesiredCount);
+        Assert.Equal(2, attempt.WorkerGroups.Single().DesiredCount);
     }
 
     [Fact]
     public void WorkerPoolResizeRejectsInactiveAndNonPooledAttempts()
     {
         var coordinator = new ExecutionCoordinator([LocalQueue]);
-        Assert.Throws<InvalidOperationException>(() => coordinator.ResizeWorkerGroup(Guid.NewGuid(), 1));
+        Assert.Throws<InvalidOperationException>(() => coordinator.ResizeWorkerGroup(Guid.NewGuid(), "Workers", 1));
         var attempt = coordinator.RequestRun(Job(1), -1, ResourceVector.None, true);
         coordinator.PreparationCompleted(attempt.Id);
         coordinator.PlanEffects();
         coordinator.StartCompleted(attempt.Id, new BackendReceipt("manager"), true);
 
         var error = Assert.Throws<InvalidOperationException>(() =>
-            coordinator.ResizeWorkerGroup(attempt.Id, 1));
+            coordinator.ResizeWorkerGroup(attempt.Id, "Workers", 1));
 
         Assert.Contains("does not have a worker pool", error.Message);
     }
@@ -503,12 +503,12 @@ public class ExecutionCoordinatorTests
         var workerQueue = new ExecutionQueuePolicy(2, ExecutionBackendKind.ExternalScheduler);
         var coordinator = new ExecutionCoordinator([LocalQueue, workerQueue]);
         var attempt = coordinator.RequestRun(Job(1), -1, ResourceVector.None, false,
-            new WorkerGroupRequest(2, 1, 2));
+            SinglePool.Request(2, 1, 2));
 
         void AssertRejected()
         {
-            Assert.Throws<InvalidOperationException>(() => coordinator.ResizeWorkerGroup(attempt.Id, 2));
-            Assert.Equal(1, attempt.WorkerGroup.DesiredCount);
+            Assert.Throws<InvalidOperationException>(() => coordinator.ResizeWorkerGroup(attempt.Id, "Workers", 2));
+            Assert.Equal(1, attempt.WorkerGroups.Single().DesiredCount);
         }
 
         AssertRejected();
@@ -535,40 +535,40 @@ public class ExecutionCoordinatorTests
     {
         // Growing back to the peak target brings no new submissions (only growing past it does).
         var (coordinator, attempt) = CreateRunningPool(4, 5);
-        coordinator.ResizeWorkerGroup(attempt.Id, 2);
+        coordinator.ResizeWorkerGroup(attempt.Id, "Workers", 2);
         var cancel = Assert.Single(coordinator.PlanEffects().OfType<CancelWorkers>());
-        coordinator.WorkerCancellationCompleted(attempt.Id, cancel.Receipts.Select(receipt =>
+        coordinator.WorkerCancellationCompleted(attempt.Id, "Workers", cancel.Receipts.Select(receipt =>
             new WorkerObservation(receipt.Id, BackendObservationKind.Indeterminate)).ToArray());
 
         var error = Assert.Throws<InvalidOperationException>(() =>
-            coordinator.ResizeWorkerGroup(attempt.Id, 4));
+            coordinator.ResizeWorkerGroup(attempt.Id, "Workers", 4));
 
         Assert.Contains("cannot exceed 3", error.Message);
         Assert.Contains("remaining lifetime submission budget is 1", error.Message);
-        Assert.Equal(2, attempt.WorkerGroup.DesiredCount);
-        Assert.Equal(5, attempt.WorkerGroup.SubmissionLimit);
-        Assert.Equal(4, attempt.WorkerGroup.TotalSubmissions);
-        coordinator.ResizeWorkerGroup(attempt.Id, 3);
-        Assert.Equal(3, attempt.WorkerGroup.DesiredCount);
+        Assert.Equal(2, attempt.WorkerGroups.Single().DesiredCount);
+        Assert.Equal(5, attempt.WorkerGroups.Single().SubmissionLimit);
+        Assert.Equal(4, attempt.WorkerGroups.Single().TotalSubmissions);
+        coordinator.ResizeWorkerGroup(attempt.Id, "Workers", 3);
+        Assert.Equal(3, attempt.WorkerGroups.Single().DesiredCount);
     }
 
     [Fact]
     public void ExhaustedWorkerPoolsCanStillBeDecreasedAndSetToTheSameTarget()
     {
         var (coordinator, attempt) = CreateRunningPool(4, 4);
-        coordinator.ObserveWorkers(attempt.Id, attempt.WorkerGroup.Workers.Skip(1).Select(worker =>
+        coordinator.ObserveWorkers(attempt.Id, "Workers", attempt.WorkerGroups.Single().Workers.Skip(1).Select(worker =>
             new WorkerObservation(worker.Receipt.Id, BackendObservationKind.Failed)).ToArray());
-        Assert.Equal(1, attempt.WorkerGroup.AliveCount);
+        Assert.Equal(1, attempt.WorkerGroups.Single().AliveCount);
 
-        coordinator.ResizeWorkerGroup(attempt.Id, 4);
-        coordinator.ResizeWorkerGroup(attempt.Id, 3);
-        coordinator.ResizeWorkerGroup(attempt.Id, 3);
+        coordinator.ResizeWorkerGroup(attempt.Id, "Workers", 4);
+        coordinator.ResizeWorkerGroup(attempt.Id, "Workers", 3);
+        coordinator.ResizeWorkerGroup(attempt.Id, "Workers", 3);
 
-        Assert.Equal(3, attempt.WorkerGroup.DesiredCount);
+        Assert.Equal(3, attempt.WorkerGroups.Single().DesiredCount);
         Assert.Empty(coordinator.PlanEffects());
-        Assert.Equal(4, attempt.WorkerGroup.SubmissionLimit);
-        Assert.Equal(4, attempt.WorkerGroup.TotalSubmissions);
-        Assert.Throws<InvalidOperationException>(() => coordinator.ResizeWorkerGroup(attempt.Id, 4));
+        Assert.Equal(4, attempt.WorkerGroups.Single().SubmissionLimit);
+        Assert.Equal(4, attempt.WorkerGroups.Single().TotalSubmissions);
+        Assert.Throws<InvalidOperationException>(() => coordinator.ResizeWorkerGroup(attempt.Id, "Workers", 4));
     }
 
     [Fact]
@@ -579,18 +579,18 @@ public class ExecutionCoordinatorTests
         var coordinator = new ExecutionCoordinator([managerQueue, workerQueue]);
         var attempt = coordinator.RequestRun(
             Job(1), 1, ResourceVector.None, dependenciesReady: true,
-            new WorkerGroupRequest(2, DesiredCount: 3, SubmissionLimit: 3));
+            SinglePool.Request(2, desiredCount: 3, submissionLimit: 3));
         coordinator.PreparationCompleted(attempt.Id);
         coordinator.PlanEffects();
         coordinator.StartCompleted(attempt.Id, new BackendReceipt("manager"), isRunning: true);
         foreach (var start in coordinator.PlanEffects().OfType<StartWorker>())
             coordinator.WorkerStarted(
-                attempt.Id, start.OperationId, new BackendReceipt(start.OperationId.ToString()), true);
+                attempt.Id, "Workers", start.OperationId, new BackendReceipt(start.OperationId.ToString()), true);
 
-        coordinator.ResizeWorkerGroup(attempt.Id, 1);
+        coordinator.ResizeWorkerGroup(attempt.Id, "Workers", 1);
         var cancel = Assert.Single(coordinator.PlanEffects().OfType<CancelWorkers>());
         Assert.Equal(2, cancel.Receipts.Count);
-        coordinator.WorkerCancellationCompleted(attempt.Id, cancel.Receipts
+        coordinator.WorkerCancellationCompleted(attempt.Id, "Workers", cancel.Receipts
             .Select(receipt => new WorkerObservation(receipt.Id, BackendObservationKind.Indeterminate))
             .ToArray());
 
@@ -598,11 +598,11 @@ public class ExecutionCoordinatorTests
         restored.Restore(coordinator.CreateSnapshot());
         restored.Recover();
         Assert.Empty(restored.PlanEffects());
-        var workers = Assert.Single(restored.Attempts).WorkerGroup;
+        var workers = Assert.Single(restored.Attempts).WorkerGroups.Single();
         Assert.Equal(3, workers.AliveCount);
         Assert.Equal(2, workers.Workers.Count(worker => worker.Phase == WorkerPhase.Stopping));
 
-        restored.ObserveWorkers(attempt.Id, cancel.Receipts
+        restored.ObserveWorkers(attempt.Id, "Workers", cancel.Receipts
             .Select(receipt => new WorkerObservation(receipt.Id, BackendObservationKind.Canceled))
             .ToArray());
         Assert.Empty(restored.PlanEffects());
@@ -618,20 +618,20 @@ public class ExecutionCoordinatorTests
         var coordinator = new ExecutionCoordinator([LocalQueue, workerQueue]);
         var attempt = coordinator.RequestRun(
             Job(1), -1, ResourceVector.None, dependenciesReady: true,
-            new WorkerGroupRequest(2, DesiredCount: 1, SubmissionLimit: 1));
+            SinglePool.Request(2, desiredCount: 1, submissionLimit: 1));
         coordinator.PreparationCompleted(attempt.Id);
         coordinator.PlanEffects();
         coordinator.StartCompleted(attempt.Id, new BackendReceipt("manager"), isRunning: true);
         var start = Assert.Single(coordinator.PlanEffects().OfType<StartWorker>());
-        coordinator.WorkerStarted(attempt.Id, start.OperationId, new BackendReceipt("worker"), true);
+        coordinator.WorkerStarted(attempt.Id, "Workers", start.OperationId, new BackendReceipt("worker"), true);
 
-        coordinator.ObserveWorkers(attempt.Id,
+        coordinator.ObserveWorkers(attempt.Id, "Workers",
             [new WorkerObservation("worker", BackendObservationKind.Canceled)]);
-        coordinator.ObserveWorkers(attempt.Id,
+        coordinator.ObserveWorkers(attempt.Id, "Workers",
             [new WorkerObservation("worker", staleKind)]);
 
-        Assert.Equal(0, attempt.WorkerGroup.AliveCount);
-        Assert.Equal(WorkerPhase.Ended, Assert.Single(attempt.WorkerGroup.Workers).Phase);
+        Assert.Equal(0, attempt.WorkerGroups.Single().AliveCount);
+        Assert.Equal(WorkerPhase.Ended, Assert.Single(attempt.WorkerGroups.Single().Workers).Phase);
     }
 
     [Fact]
@@ -641,14 +641,14 @@ public class ExecutionCoordinatorTests
         var coordinator = new ExecutionCoordinator([LocalQueue, workerQueue]);
         var attempt = coordinator.RequestRun(
             Job(1), -1, new ResourceVector(1, 1, 0), dependenciesReady: true,
-            new WorkerGroupRequest(2, DesiredCount: 1, SubmissionLimit: 2));
+            SinglePool.Request(2, desiredCount: 1, submissionLimit: 2));
         coordinator.PreparationCompleted(attempt.Id);
         coordinator.PlanEffects();
         coordinator.StartCompleted(attempt.Id, new BackendReceipt("manager"), isRunning: true);
         var start = Assert.Single(coordinator.PlanEffects());
         var workerStart = Assert.IsType<StartWorker>(start);
         coordinator.WorkerStarted(
-            attempt.Id, workerStart.OperationId, new BackendReceipt("worker"), isRunning: true);
+            attempt.Id, "Workers", workerStart.OperationId, new BackendReceipt("worker"), isRunning: true);
 
         coordinator.Observe(attempt.Id, new BackendObservation(BackendObservationKind.Succeeded));
         var completion = coordinator.PlanEffects();
@@ -657,7 +657,7 @@ public class ExecutionCoordinatorTests
         Assert.Equal("worker", Assert.Single(cancel.Receipts).Id);
         Assert.DoesNotContain(completion, effect => effect is FinalizeExecution);
 
-        coordinator.ObserveWorkers(attempt.Id,
+        coordinator.ObserveWorkers(attempt.Id, "Workers",
             [new WorkerObservation("worker", BackendObservationKind.Canceled)]);
         var cleanup = coordinator.PlanEffects();
 
@@ -675,18 +675,18 @@ public class ExecutionCoordinatorTests
         var coordinator = new ExecutionCoordinator([LocalQueue, workerQueue]);
         var attempt = coordinator.RequestRun(
             Job(1), -1, new ResourceVector(1, 1, 0), dependenciesReady: true,
-            new WorkerGroupRequest(2, DesiredCount: 1, SubmissionLimit: 2));
+            SinglePool.Request(2, desiredCount: 1, submissionLimit: 2));
         coordinator.PreparationCompleted(attempt.Id);
         coordinator.PlanEffects();
         coordinator.StartCompleted(attempt.Id, new BackendReceipt("manager"), isRunning: true);
         var workerStart = Assert.IsType<StartWorker>(Assert.Single(coordinator.PlanEffects()));
         coordinator.WorkerStartIndeterminate(
-            attempt.Id, workerStart.OperationId, "submission timed out");
+            attempt.Id, "Workers", workerStart.OperationId, "submission timed out");
 
         coordinator.Observe(attempt.Id, new BackendObservation(BackendObservationKind.Running));
         Assert.Equal(ExecutionHealth.Healthy, attempt.Health);
         Assert.Null(attempt.HealthDetail);
-        Assert.Equal(WorkerPhase.Indeterminate, Assert.Single(attempt.WorkerGroup.Workers).Phase);
+        Assert.Equal(WorkerPhase.Indeterminate, Assert.Single(attempt.WorkerGroups.Single().Workers).Phase);
 
         coordinator.Observe(attempt.Id, new BackendObservation(observation, "manager result"));
         var completion = coordinator.PlanEffects();
@@ -709,7 +709,7 @@ public class ExecutionCoordinatorTests
         var coordinator = new ExecutionCoordinator([LocalQueue, workerQueue]);
         var attempt = coordinator.RequestRun(
             Job(1), -1, new ResourceVector(1, 1, 0), dependenciesReady: true,
-            new WorkerGroupRequest(2, DesiredCount: 1, SubmissionLimit: 2));
+            SinglePool.Request(2, desiredCount: 1, submissionLimit: 2));
         coordinator.PreparationCompleted(attempt.Id);
         coordinator.PlanEffects();
         coordinator.StartCompleted(attempt.Id, new BackendReceipt("manager"), isRunning: true);
@@ -718,7 +718,7 @@ public class ExecutionCoordinatorTests
         coordinator.Observe(attempt.Id, new BackendObservation(BackendObservationKind.Succeeded));
         Assert.DoesNotContain(coordinator.PlanEffects(), effect => effect is FinalizeExecution);
         coordinator.WorkerStartIndeterminate(
-            attempt.Id, workerStart.OperationId, "submission timed out");
+            attempt.Id, "Workers", workerStart.OperationId, "submission timed out");
         var effects = coordinator.PlanEffects();
 
         var finalization = Assert.IsType<FinalizeExecution>(Assert.Single(effects));
@@ -735,7 +735,7 @@ public class ExecutionCoordinatorTests
         var original = new ExecutionCoordinator([managerQueue, workerQueue]);
         var attempt = original.RequestRun(
             Job(1), 1, ResourceVector.None, dependenciesReady: true,
-            new WorkerGroupRequest(2, DesiredCount: 1, SubmissionLimit: 2));
+            SinglePool.Request(2, desiredCount: 1, submissionLimit: 2));
         original.PreparationCompleted(attempt.Id);
         original.PlanEffects();
         original.StartCompleted(attempt.Id, new BackendReceipt("manager"), isRunning: true);
@@ -746,7 +746,7 @@ public class ExecutionCoordinatorTests
         restored.Recover();
         var copy = Assert.Single(restored.Attempts);
 
-        Assert.Equal(WorkerPhase.Indeterminate, Assert.Single(copy.WorkerGroup.Workers).Phase);
+        Assert.Equal(WorkerPhase.Indeterminate, Assert.Single(copy.WorkerGroups.Single().Workers).Phase);
         Assert.Equal(ExecutionHealth.Healthy, copy.Health);
 
         restored.Observe(copy.Id, new BackendObservation(BackendObservationKind.Succeeded));
@@ -766,7 +766,7 @@ public class ExecutionCoordinatorTests
         var queue = new ExecutionQueuePolicy(1, ExecutionBackendKind.ExternalScheduler);
         var original = new ExecutionCoordinator([queue]);
         var attempt = original.RequestRun(Job(1), 1, ResourceVector.None, true,
-            new WorkerGroupRequest(1, 1, 1));
+            SinglePool.Request(1, 1, 1));
         original.PreparationCompleted(attempt.Id);
         original.PlanEffects();
         original.StartCompleted(attempt.Id, new BackendReceipt("manager"), true);
@@ -780,7 +780,7 @@ public class ExecutionCoordinatorTests
 
         var finalization = Assert.Single(restored.PlanEffects().OfType<FinalizeExecution>());
         Assert.Equal(outcome, finalization.Outcome);
-        Assert.Equal(1, Assert.Single(restored.Attempts).WorkerGroup.TotalSubmissions);
+        Assert.Equal(1, Assert.Single(restored.Attempts).WorkerGroups.Single().TotalSubmissions);
     }
 
     [Fact]
@@ -789,7 +789,7 @@ public class ExecutionCoordinatorTests
         var queue = new ExecutionQueuePolicy(1, ExecutionBackendKind.ExternalScheduler);
         var original = new ExecutionCoordinator([queue]);
         var attempt = original.RequestRun(Job(1), 1, ResourceVector.None, true,
-            new WorkerGroupRequest(1, 1, 1));
+            SinglePool.Request(1, 1, 1));
         var snapshot = original.CreateSnapshot();
         foreach (string warning in new[] {
                      "A worker submission has an unknown outcome and no scheduler receipt; " +
@@ -819,13 +819,13 @@ public class ExecutionCoordinatorTests
         var original = new ExecutionCoordinator([managerQueue, workerQueue]);
         var attempt = original.RequestRun(
             Job(1), 1, ResourceVector.None, dependenciesReady: true,
-            new WorkerGroupRequest(2, DesiredCount: 1, SubmissionLimit: 2));
+            SinglePool.Request(2, desiredCount: 1, submissionLimit: 2));
         original.PreparationCompleted(attempt.Id);
         original.PlanEffects();
         original.StartCompleted(attempt.Id, new BackendReceipt("manager"), isRunning: true);
         var workerStart = Assert.IsType<StartWorker>(Assert.Single(original.PlanEffects()));
         original.WorkerStarted(
-            attempt.Id, workerStart.OperationId, new BackendReceipt("worker"), isRunning: true);
+            attempt.Id, "Workers", workerStart.OperationId, new BackendReceipt("worker"), isRunning: true);
         original.Observe(attempt.Id, new BackendObservation(BackendObservationKind.Succeeded));
         Assert.Single(original.PlanEffects(), effect => effect is CancelWorkers);
 
@@ -977,12 +977,12 @@ public class ExecutionCoordinatorTests
         var workerQueue = new ExecutionQueuePolicy(2, ExecutionBackendKind.ExternalScheduler);
         var coordinator = new ExecutionCoordinator([LocalQueue, workerQueue]);
         var attempt = coordinator.RequestRun(Job(1), -1, ResourceVector.None, true,
-            new WorkerGroupRequest(2, desiredCount, submissionLimit));
+            SinglePool.Request(2, desiredCount, submissionLimit));
         coordinator.PreparationCompleted(attempt.Id);
         coordinator.PlanEffects();
         coordinator.StartCompleted(attempt.Id, new BackendReceipt("manager"), true);
         foreach (var start in coordinator.PlanEffects().OfType<StartWorker>())
-            coordinator.WorkerStarted(attempt.Id, start.OperationId,
+            coordinator.WorkerStarted(attempt.Id, "Workers", start.OperationId,
                 new BackendReceipt(start.OperationId.ToString()), true);
         return (coordinator, attempt);
     }
