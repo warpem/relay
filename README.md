@@ -195,18 +195,22 @@ finish or stop that work before upgrading.
 ### Changing pool size during a run
 
 For a running pooled job, the queue card's **Workers** controls change the target for the current run.
-The minimum is one worker. Decreasing the target requests immediate cancellation of excess workers,
+A job with several worker groups shows one row per group, each with its own target, minimum and
+budget; the first group keeps at least one worker, and later groups may allow none. A job with one
+pool keeps at least one worker. Decreasing a target requests immediate cancellation of excess workers,
 including work in progress; those workers remain shown as stopping until the scheduler confirms exit.
 Increasing it starts additional workers within the run's remaining submission budget; a target above
 the run's highest so far adds a share of budget for each new worker. A target that exceeds the
 attainable size is rejected. Shrinking and growing back does not renew the budget, and resizing never
 changes the job's configured pool size for future runs. Only workers that end within ten minutes of
 starting (or whose submission fails) use the budget up; while replacements keep doing so, they are
-submitted one at a time with a growing delay, and the job shows a warning, as it does once the budget is
-spent. A worker that Slurm preempts is replaced at once and never uses the budget.
+submitted one at a time with a growing delay, and the job shows a warning, as it does once the budget
+is spent. A worker that Slurm preempts is replaced at once and never uses the budget.
 
-MCP clients can call `resize_job_pool(projectId, spaceId, jobId, desiredSize)`. The `Pool` field returned
-by `get_job` reports `DesiredSize`, `Running`, `Pending`, `Stopping`, `Submitted`, and `CanResize`.
+MCP clients can call `resize_job_pool(projectId, spaceId, jobId, desiredSize, group)`, where `group`
+names the worker group to resize and may be omitted for a job with one. The `Pool` field returned by
+`get_job` reports `DesiredSize`, `Running`, `Pending`, `Stopping`, `Submitted`, and `CanResize` summed
+over the job's worker groups, and lists each group with its `Name` and `MinimumSize` in `Groups`.
 
 ### Submission script template
 

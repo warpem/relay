@@ -349,11 +349,12 @@ public sealed class QueueRepository
 
     public Task ResizeWorkerGroupAsync(
         Job job,
+        string group,
         int desiredCount,
         CancellationToken cancellationToken = default) =>
         _runtime.ResizeWorkerGroupAsync(
             AddressOf(job),
-            WorkerGroupDefinition.SinglePoolName,
+            group,
             desiredCount,
             cancellationToken);
 
@@ -460,6 +461,7 @@ public sealed class QueueRepository
         job.PoolDesiredSize = projection.PoolDesiredSize;
         job.PoolWorkersStopping = projection.PoolWorkersStopping;
         job.PoolWorkersUnknown = projection.PoolWorkersUnknown;
+        job.PoolGroups = projection.PoolGroups;
         job.ExecutionWarning = projection.ExecutionWarning;
         job.QueueId = projection.QueueId;
         job.ClusterJobId = projection.ClusterJobId;
@@ -478,13 +480,15 @@ public sealed class QueueRepository
         return true;
     }
 
-    // Everything an attempt writes onto its job. Worker counters are sums over the attempt's groups;
+    // Everything an attempt writes onto its job. The Pool* worker counters are sums over the attempt's groups and
+    // PoolGroups lists each group; the target and the group list are cleared once the attempt ends.
     // PoolWorkersAlive, PoolWorkersRunning and PoolWorkersSubmitted exist only on pooled jobs.
     private sealed record JobProjection(
         JobStatus Status,
         int? PoolDesiredSize,
         int PoolWorkersStopping,
         int PoolWorkersUnknown,
+        WorkerGroupStatus[] PoolGroups,
         string ExecutionWarning,
         int? QueueId,
         string ClusterJobId,
@@ -495,12 +499,14 @@ public sealed class QueueRepository
         public static JobProjection For(Job job, ExecutionAttemptSnapshot attempt)
         {
             var workers = WorkerCounts.For(attempt.WorkerGroups);
+            bool active = !attempt.Phase.IsTerminal() && attempt.WorkerGroups.Length > 0;
             bool pooled = job is IPooledJob;
             return new(
                 StatusFor(attempt),
-                attempt.Phase.IsTerminal() || attempt.WorkerGroups.Length == 0 ? null : workers.Desired,
+                active ? workers.Desired : null,
                 workers.Stopping,
                 workers.Unknown,
+                active ? attempt.WorkerGroups.Select(StatusOf).ToArray() : [],
                 attempt.Health == ExecutionHealth.Healthy ? null : attempt.HealthDetail,
                 attempt.QueueId,
                 attempt.Receipt?.Id,
@@ -517,6 +523,7 @@ public sealed class QueueRepository
                 job.PoolDesiredSize,
                 job.PoolWorkersStopping,
                 job.PoolWorkersUnknown,
+                job.PoolGroups,
                 job.ExecutionWarning,
                 job.QueueId,
                 job.ClusterJobId,
@@ -524,6 +531,29 @@ public sealed class QueueRepository
                 pooled?.PoolWorkersRunning,
                 pooled?.PoolWorkersSubmitted);
         }
+
+        private static WorkerGroupStatus StatusOf(WorkerGroupSnapshot group)
+        {
+            var workers = WorkerCounts.For(group);
+            return new(group.Name, workers.Desired, group.MinimumSize,
+                workers.Running, workers.Pending, workers.Stopping, workers.Unknown, workers.Submitted);
+        }
+
+        public bool Equals(JobProjection other) =>
+            other is not null &&
+            Status == other.Status &&
+            PoolDesiredSize == other.PoolDesiredSize &&
+            PoolWorkersStopping == other.PoolWorkersStopping &&
+            PoolWorkersUnknown == other.PoolWorkersUnknown &&
+            PoolGroups.AsSpan().SequenceEqual(other.PoolGroups) &&
+            ExecutionWarning == other.ExecutionWarning &&
+            QueueId == other.QueueId &&
+            ClusterJobId == other.ClusterJobId &&
+            PoolWorkersAlive == other.PoolWorkersAlive &&
+            PoolWorkersRunning == other.PoolWorkersRunning &&
+            PoolWorkersSubmitted == other.PoolWorkersSubmitted;
+
+        public override int GetHashCode() => HashCode.Combine(Status, PoolDesiredSize, ExecutionWarning, QueueId);
     }
 
     private async Task MarkUnownedJobsInterruptedAsync()

@@ -117,41 +117,46 @@
                 <FluentIcon Value="@(new Icons.Regular.Size12.Server())"/>
             </span>
             <span style="display: flex; flex-wrap: wrap; column-gap: 5px; row-gap: 2px; align-items: center;">
-                <span style="white-space: nowrap;">Pool: @pool.PoolWorkersRunning running,</span>
-                <span style="white-space: nowrap;">@Math.Max(0, pool.PoolWorkersAlive - pool.PoolWorkersRunning - Job.PoolWorkersStopping - Job.PoolWorkersUnknown) pending</span>
-                @if (Job.PoolWorkersStopping > 0)
-                {
-                    <span style="white-space: nowrap;">@Job.PoolWorkersStopping stopping</span>
-                }
-                @if (Job.PoolWorkersUnknown > 0)
-                {
-                    <span style="white-space: nowrap;" title="These submissions have no scheduler receipt. After a two-minute grace period, Relay releases their pool slots and attempts replacements while the job is running, subject to its submission limit. A lost receipt can result in an extra worker.">@Job.PoolWorkersUnknown awaiting retry</span>
-                }
+                @WorkerStates("Pool: ", pool.PoolWorkersRunning, Job.PoolWorkersPending, Job.PoolWorkersStopping, Job.PoolWorkersUnknown)
                 <FluentBadge title="Total worker submission attempts, including failed and unconfirmed attempts.">@pool.PoolWorkersSubmitted attempts</FluentBadge>
             </span>
         </div>
 
         @if (Job.PoolDesiredSize is { } desiredSize)
         {
-            <div class="pool-size-controls"
-                 @onclick:stopPropagation="true"
-                 @onmouseup:stopPropagation="true"
-                 @ondblclick:stopPropagation="true">
-                <span>Workers</span>
-                <FluentButton Appearance="ButtonAppearance.Default"
-                              Disabled="@(!CanResizePool || desiredSize <= 1)"
-                              aria-label="Decrease worker pool size"
-                              OnClick="@(() => ChangePoolSize(-1))">
-                    −
-                </FluentButton>
-                <span class="pool-size-value" aria-live="polite">@desiredSize</span>
-                <FluentButton Appearance="ButtonAppearance.Default"
-                              Disabled="@(!CanResizePool || desiredSize == int.MaxValue)"
-                              aria-label="Increase worker pool size"
-                              OnClick="@(() => ChangePoolSize(1))">
-                    +
-                </FluentButton>
-            </div>
+            @foreach (var row in WorkerRows(desiredSize))
+            {
+                <div class="pool-size-controls"
+                     @onclick:stopPropagation="true"
+                     @onmouseup:stopPropagation="true"
+                     @ondblclick:stopPropagation="true">
+                    @if (row.Counts == null)
+                    {
+                        <span>Workers</span>
+                    }
+                    else
+                    {
+                        <span class="pool-group-name">@row.Counts.Name</span>
+                    }
+                    <FluentButton Appearance="ButtonAppearance.Default"
+                                  Disabled="@(!CanResizePool || row.Desired <= row.MinimumSize)"
+                                  aria-label="@($"Decrease {row.Subject}")"
+                                  OnClick="@(() => ChangePoolSize(row, -1))">
+                        −
+                    </FluentButton>
+                    <span class="pool-size-value" aria-live="polite">@row.Desired</span>
+                    <FluentButton Appearance="ButtonAppearance.Default"
+                                  Disabled="@(!CanResizePool || row.Desired == int.MaxValue)"
+                                  aria-label="@($"Increase {row.Subject}")"
+                                  OnClick="@(() => ChangePoolSize(row, 1))">
+                        +
+                    </FluentButton>
+                    @if (row.Counts != null)
+                    {
+                        <span class="pool-group-counts">@WorkerStates("", row.Counts.Running, row.Counts.Pending, row.Counts.Stopping, row.Counts.Unknown)</span>
+                    }
+                </div>
+            }
         }
     }
 
@@ -168,3 +173,20 @@
         }
     </RelayMenu>
 </div>
+
+@code {
+    // Workers by state, worded alike for the whole pool and for each of its worker groups.
+    private RenderFragment WorkerStates(string lead, int running, int pending, int stopping, int unknown) =>
+        @<text>
+            <span style="white-space: nowrap;">@lead@running running,</span>
+            <span style="white-space: nowrap;">@pending pending</span>
+            @if (stopping > 0)
+            {
+                <span style="white-space: nowrap;">@stopping stopping</span>
+            }
+            @if (unknown > 0)
+            {
+                <span style="white-space: nowrap;" title="These submissions have no scheduler receipt. After a two-minute grace period, Relay releases their pool slots and attempts replacements while the job is running, subject to its submission limit. A lost receipt can result in an extra worker.">@unknown awaiting retry</span>
+            }
+        </text>;
+}

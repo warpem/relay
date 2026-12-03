@@ -21,6 +21,7 @@ using Xunit;
 
 namespace Relay.Tests;
 
+[Collection("JobTypes")]
 public sealed class JobPropertiesTests
 {
     [Theory]

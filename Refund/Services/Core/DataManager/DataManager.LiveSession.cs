@@ -26,8 +26,8 @@ public partial class DataManager
         var session = lease.Session;
         using var progressCancellation = new CancellationTokenSource();
         var progress = ProjectLiveSessionProgressAsync(job, session, progressCancellation.Token);
-        // The task window follows the pool's live size: a resize changes the target, not NGpus.
-        session.WorkerProcesses = () => Math.Max(1, job.PoolDesiredSize ?? job.NGpus) * Math.Max(1, job.PerDevice);
+        // The task window follows the first worker group's live size: a resize changes the target, not NGpus.
+        session.WorkerProcesses = () => Math.Max(1, job.PoolGroups.FirstOrDefault()?.Desired ?? job.NGpus) * Math.Max(1, job.PerDevice);
         try { await job.RunSessionAsync(session, token); }
         finally
         {
@@ -181,7 +181,7 @@ public partial class DataManager
             var (actor, sessionJob) = ResolveWritableLiveSession(user, job);
             if (size < 1) throw new ArgumentOutOfRangeException(nameof(size));
             if (_queueRepository.HasExecutionAttempt(sessionJob))
-                await _queueRepository.ResizeWorkerGroupAsync(sessionJob, size);
+                await _queueRepository.ResizeWorkerGroupAsync(sessionJob, FirstWorkerGroup(sessionJob), size);
             else
             {
                 EnsureLiveSessionStopped(sessionJob);

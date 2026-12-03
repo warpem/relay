@@ -21,9 +21,8 @@ public static class SessionText
     /// </summary>
     public static string WorkerDetail(ReadOnlyLiveSessionJob job)
     {
-        int pending = Math.Max(0, job.PoolWorkersAlive - job.PoolWorkersRunning - job.PoolWorkersStopping - job.PoolWorkersUnknown);
         var parts = new List<string>();
-        if (pending > 0) parts.Add($"{pending:N0} pending");
+        if (job.PoolWorkersPending > 0) parts.Add($"{job.PoolWorkersPending:N0} pending");
         if (job.PoolWorkersStopping > 0) parts.Add($"{job.PoolWorkersStopping:N0} stopping");
         if (job.PoolWorkersUnknown > 0) parts.Add($"{job.PoolWorkersUnknown:N0} awaiting retry");
         parts.Add($"{job.PoolWorkersSubmitted:N0} submitted");

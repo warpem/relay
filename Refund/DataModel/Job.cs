@@ -226,7 +226,17 @@ public abstract class Job : RelayBase, IFolderContent
     [Clearable]
     [RelayProperty]
     public int PoolWorkersUnknown { get; set; }
-    
+
+    /// <summary>Live workers not yet running, i.e. neither running, stopping nor awaiting retry; 0 for a job without a pool.</summary>
+    public int PoolWorkersPending => this is IPoolStatus pool
+        ? Math.Max(0, pool.PoolWorkersAlive - pool.PoolWorkersRunning - PoolWorkersStopping - PoolWorkersUnknown)
+        : 0;
+
+    /// <summary>The active attempt's worker groups in order, each with its own counters; empty when it has none.</summary>
+    [Clearable]
+    [RelayProperty]
+    public WorkerGroupStatus[] PoolGroups { get; set; } = [];
+
     [Clearable]
     [RelayProperty]
     public bool IsInteractiveFinished { get; set; } = false;
@@ -1924,6 +1934,21 @@ public interface IPoolStatus
     int PoolWorkersRunning { get; }
     int PoolWorkersSubmitted { get; }
 }
+
+/// <summary>
+/// One worker group of a job's active execution attempt: its target and the lowest target a resize accepts, and its
+/// workers by state. Pending workers are submitted but not yet running; Unknown ones have no scheduler receipt;
+/// Submitted counts every submission attempt of the group.
+/// </summary>
+public sealed record WorkerGroupStatus(
+    string Name,
+    int Desired,
+    int MinimumSize,
+    int Running,
+    int Pending,
+    int Stopping,
+    int Unknown,
+    int Submitted);
 
 /// <summary>
 /// Implemented by jobs that run cluster worker jobs alongside their own process. Execution reads only

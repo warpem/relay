@@ -165,16 +165,28 @@ public partial class QueueJobCard : ComponentBase, IAsyncDisposable
             _contextMenuActions = null;
     }
 
-    private async Task ChangePoolSize(int delta)
+    // One Workers row per worker group. Counts is the group a row resizes when the job has several; a job with one
+    // group shows a single row for its pool target, resized as the job's only group.
+    private sealed record WorkerRow(int Desired, int MinimumSize, string Subject, WorkerGroupStatus Counts);
+
+    private IReadOnlyList<WorkerRow> WorkerRows(int desiredSize)
     {
-        if (!CanResizePool || Job.PoolDesiredSize is not { } desiredSize ||
-            (delta < 0 && desiredSize <= 1) || (delta > 0 && desiredSize == int.MaxValue))
+        var groups = Job.PoolGroups;
+        return groups.Count > 1
+            ? groups.Select(group => new WorkerRow(group.Desired, group.MinimumSize, $"{group.Name} workers", group)).ToArray()
+            : [new WorkerRow(desiredSize, groups.FirstOrDefault()?.MinimumSize ?? 1, "worker pool size", null)];
+    }
+
+    private async Task ChangePoolSize(WorkerRow row, int delta)
+    {
+        if (!CanResizePool ||
+            (delta < 0 && row.Desired <= row.MinimumSize) || (delta > 0 && row.Desired == int.MaxValue))
             return;
 
         _isResizingPool = true;
         try
         {
-            await DataManager.ResizeJobPool(Session.User, Job, desiredSize + delta);
+            await DataManager.ResizeJobPool(Session.User, Job, row.Desired + delta, row.Counts?.Name);
         }
         catch (Exception exception)
         {

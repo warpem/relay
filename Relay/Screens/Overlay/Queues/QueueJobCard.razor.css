@@ -25,6 +25,19 @@
 }
 
 
+.pool-group-name {
+    min-width: 4.5em;
+}
+
+.pool-group-counts {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    column-gap: 5px;
+    row-gap: 2px;
+    margin-left: 4px;
+}
+
 .pool-size-value {
     min-width: 1.5em;
     text-align: center;

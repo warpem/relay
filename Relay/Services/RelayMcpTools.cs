@@ -440,18 +440,19 @@ public class RelayMcpTools(IHttpContextAccessor contextAccessor, DataManager dat
         return new OkDto(true);
     }
 
-    [McpServerTool(Name = "resize_job_pool"), Description("Set the worker count of a running pooled job (at least 1). Excess workers are canceled immediately, without waiting for their tasks to finish. Changes only the current run; a target above the run's highest so far adds that many workers' share of the submission limit; shrinking and growing back adds none. Use get_job to inspect the current pool.")]
+    [McpServerTool(Name = "resize_job_pool"), Description("Set the worker count of one worker group of a running pooled job. A group's count cannot go below its minimum: at least 1 for a job's first group, while later groups declare their own, which may be 0 (get_job's Pool.Groups lists each group's MinimumSize). Excess workers are canceled immediately, without waiting for their tasks to finish. Changes only the current run; a target above the group's highest so far adds that many workers' share of the group's submission limit; shrinking and growing back adds none. Use get_job to inspect the current pool.")]
     public async Task<OkDto> ResizeJobPool(
         [Description("The project id.")] int projectId,
         [Description("The space id.")] int spaceId,
         [Description("The job id.")] int jobId,
-        [Description("Desired number of pool workers, at least 1.")] int desiredSize)
+        [Description("Desired number of workers in the group, at least the group's minimum.")] int desiredSize,
+        [Description("The worker group to resize, by name. Omit it for a job with one worker group.")] string group = null)
     {
         var user = CurrentUser();
         Require(PermTier.Job, AccessLevel.EditRun);
         var job = dataManager.GetUserProjects(user).FirstOrDefault(p => p.Id == projectId)?.FindSpace(spaceId)?.FindJob(jobId);
         if (job == null) throw new McpException($"Job {jobId} not found.");
-        await Invoke(() => dataManager.ResizeJobPool(user, job, desiredSize));
+        await Invoke(() => dataManager.ResizeJobPool(user, job, desiredSize, group));
         return new OkDto(true);
     }
 

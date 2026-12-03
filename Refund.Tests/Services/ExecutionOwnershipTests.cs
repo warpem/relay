@@ -351,12 +351,15 @@ public sealed class ExecutionOwnershipTests
     public async Task ResizeRejectsJobsWithoutARunningPool()
     {
         await using var fixture = await Fixture.CreateAsync();
+        async Task<string> Refusal(int size) => (await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            fixture.Manager.ResizeJobPool(fixture.User, fixture.Target, size))).Message;
+        var address = new JobAddress(fixture.Space.Project.Id, fixture.Space.Id, fixture.Target.Id);
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            fixture.Manager.ResizeJobPool(fixture.User, fixture.Target, 2));
+        Assert.Equal($"Job {address} has no active execution attempt.", await Refusal(2));
+        Assert.Equal($"Job {address} has no active execution attempt.", await Refusal(0));
         await fixture.QueueAsync().WaitAsync(Timeout);
-        await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            fixture.Manager.ResizeJobPool(fixture.User, fixture.Target, 2));
+        Assert.Equal("Worker pools can only be resized while their job is running.", await Refusal(2));
+        Assert.Equal("Worker pool size must be at least 1.", await Refusal(0));
 
         fixture.AssertWaitingForDependency();
         Assert.Null(fixture.Target.PoolDesiredSize);

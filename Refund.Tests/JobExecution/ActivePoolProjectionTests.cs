@@ -34,8 +34,10 @@ public sealed class ActivePoolProjectionTests
         Assert.True(QueueRepository.ApplyProjection(job, attempt.CreateSnapshot()));
         Assert.False(QueueRepository.ApplyProjection(job, attempt.CreateSnapshot()));
 
-        var dto = RelayMcpProjections.ToDetailDto(job.AsReadOnly());
-        Assert.Equal(new JobPoolDto(2, 1, 1, 1, 3, true), dto.Pool);
+        // The record compares Groups by reference, so the list is checked on its own.
+        var pool = RelayMcpProjections.ToDetailDto(job.AsReadOnly()).Pool!;
+        Assert.Equal(new JobPoolDto(2, 1, 1, 1, 3, true, 0, pool.Groups), pool);
+        Assert.Equal([new JobPoolGroupDto("Workers", 2, 1, 1, 1, 1, 0, 3)], pool.Groups);
         Assert.Equal(3, job.NWorkers);
         Assert.Equal(300, attempt.WorkerGroups.Single().SubmissionLimit);
         Assert.Single(job.Events, item => item.Type == EventType.RunningStarted);
@@ -64,8 +66,9 @@ public sealed class ActivePoolProjectionTests
         Assert.False(QueueRepository.ApplyProjection(job, attempt.CreateSnapshot()));
 
         Assert.Null(job.ExecutionWarning);
-        Assert.Equal(new JobPoolDto(3, 1, 1, 0, 3, true, Unknown: 1),
-            RelayMcpProjections.ToDetailDto(job.AsReadOnly()).Pool);
+        var pool = RelayMcpProjections.ToDetailDto(job.AsReadOnly()).Pool!;
+        Assert.Equal(new JobPoolDto(3, 1, 1, 0, 3, true, 1, pool.Groups), pool);
+        Assert.Equal([new JobPoolGroupDto("Workers", 3, 1, 1, 1, 0, 1, 3)], pool.Groups);
         Assert.Empty(coordinator.PlanEffects()); // Unconfirmed workers still count against the target.
         job.ClearProperties();
         Assert.Equal(0, job.PoolWorkersUnknown);
@@ -133,5 +136,69 @@ public sealed class ActivePoolProjectionTests
         Assert.Equal(5, job.PoolWorkersAlive);
         Assert.Equal(2, job.PoolWorkersRunning);
         Assert.Equal(5, job.PoolWorkersSubmitted);
+    }
+
+    [Fact]
+    public void EachWorkerGroupIsProjectedEvenWhenTheSumsStayTheSame()
+    {
+        JobRegistry.EnsurePopulated();
+        var coordinator = new ExecutionCoordinator([
+            new ExecutionQueuePolicy(4, ExecutionBackendKind.ExternalScheduler),
+            new ExecutionQueuePolicy(5, ExecutionBackendKind.ExternalScheduler)
+        ]);
+        var attempt = coordinator.RequestRun(new JobAddress(1, 1, 1), 4, ResourceVector.None, true,
+        [
+            new WorkerGroupRequest("Live", 4, 2, MinimumSize: 1, 200, 100),
+            new WorkerGroupRequest("Heavy", 5, 1, MinimumSize: 0, 300, 300)
+        ]);
+        coordinator.PreparationCompleted(attempt.Id);
+        coordinator.PlanEffects();
+        coordinator.StartCompleted(attempt.Id, new BackendReceipt("manager"), true);
+        var starts = coordinator.PlanEffects().OfType<StartWorker>().ToArray();
+        foreach (var (start, index) in starts.Select((start, index) => (start, index)))
+            coordinator.WorkerStarted(attempt.Id, start.Group, start.OperationId,
+                new BackendReceipt($"worker-{index}"), isRunning: index != 1);
+        var job = new ClassificationJob { UseWorkerPool = true, NWorkers = 2 };
+        var before = attempt.CreateSnapshot();
+
+        Assert.True(QueueRepository.ApplyProjection(job, before));
+        Assert.Equal(
+            [new WorkerGroupStatus("Live", 2, 1, 1, 1, 0, 0, 2), new WorkerGroupStatus("Heavy", 1, 0, 1, 0, 0, 0, 1)],
+            job.PoolGroups);
+        Assert.Equal(
+            [new JobPoolGroupDto("Live", 2, 1, 1, 1, 0, 0, 2), new JobPoolGroupDto("Heavy", 1, 0, 1, 0, 0, 0, 1)],
+            RelayMcpProjections.ToDetailDto(job.AsReadOnly()).Pool!.Groups);
+
+        // Live's pending worker runs while Heavy's worker is pending again: every sum stays the same.
+        WorkerLaunchSnapshot[] Phases(WorkerGroupSnapshot group, params WorkerPhase[] phases) =>
+            group.Workers.Select((worker, index) => worker with { Phase = phases[index] }).ToArray();
+        var after = before with
+        {
+            WorkerGroups =
+            [
+                before.WorkerGroups[0] with { Workers = Phases(before.WorkerGroups[0], WorkerPhase.Running, WorkerPhase.Running) },
+                before.WorkerGroups[1] with { Workers = Phases(before.WorkerGroups[1], WorkerPhase.Pending) }
+            ]
+        };
+        Assert.Equal(WorkerCounts.For(before.WorkerGroups), WorkerCounts.For(after.WorkerGroups));
+        Assert.NotEqual(ExecutionRuntime.ProjectionFingerprint.For(before), ExecutionRuntime.ProjectionFingerprint.For(after));
+        Assert.Equal(ExecutionRuntime.ProjectionFingerprint.For(after), ExecutionRuntime.ProjectionFingerprint.For(after));
+
+        Assert.True(QueueRepository.ApplyProjection(job, after));
+        Assert.False(QueueRepository.ApplyProjection(job, after));
+        Assert.Equal(
+            [new WorkerGroupStatus("Live", 2, 1, 2, 0, 0, 0, 2), new WorkerGroupStatus("Heavy", 1, 0, 0, 1, 0, 0, 1)],
+            job.PoolGroups);
+        Assert.Equal((3, 2, 3), (job.PoolWorkersAlive, job.PoolWorkersRunning, job.PoolWorkersSubmitted));
+
+        // A space file keeps the groups; the attempt's end and a clear remove them.
+        var saved = new ClassificationJob();
+        saved.ReadFromJson(job.ToJson());
+        Assert.Equal(job.PoolGroups, saved.PoolGroups);
+        Assert.True(QueueRepository.ApplyProjection(job, after with { Phase = ExecutionPhase.Succeeded }));
+        Assert.Empty(job.PoolGroups);
+        Assert.Null(job.PoolDesiredSize);
+        saved.ClearProperties();
+        Assert.Empty(saved.PoolGroups);
     }
 }

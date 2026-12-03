@@ -1007,6 +1007,7 @@ public sealed class ExecutionCoordinator
         return _currentAttempts.TryGetValue(attempt.Job, out var currentId) && currentId == attemptId;
     }
 
+    // Group names are unique ignoring case, so a caller's name finds its group in any casing.
     private bool TryGetCurrentGroup(
         Guid attemptId,
         string group,
@@ -1014,7 +1015,7 @@ public sealed class ExecutionCoordinator
         out WorkerGroupState workerGroup)
     {
         workerGroup = TryGetCurrent(attemptId, out attempt)
-            ? attempt.WorkerGroups.FirstOrDefault(item => item.Name == group)
+            ? attempt.WorkerGroups.FirstOrDefault(item => string.Equals(item.Name, group, StringComparison.OrdinalIgnoreCase))
             : null;
         return workerGroup != null;
     }

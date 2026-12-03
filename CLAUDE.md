@@ -109,12 +109,17 @@ Relay is a platform for cryo-EM data processing workflows with these key compone
   Numeric IDs can be reused. Instant cleanup and simultaneous owner/supervisor failure are outside
   this deliberately bounded restart contract.
 - Terminal execution outcomes map to Finished, Failed, Aborted, or Interrupted on the job.
-- Live pool resizing uses `DataManager.ResizeJobPool` / MCP `resize_job_pool` and the queue card's
-  Workers controls. Change only the running attempt's target (minimum 1); preserve future-run
-  parameters. Only a target above the attempt's peak raises its submission budget. Scale-down requests
-  immediate cancellation and retains stopping workers until terminal evidence arrives. Workers ending
-  within 10 minutes of starting spend the budget and back replacements off; longer-lived and preempted
-  (Slurm PREEMPTED) ones give their submission back.
+- An attempt owns the ordered worker groups its job's `IPooledJob.WorkerGroups` define (one `Workers`
+  group for single-pool jobs). Each group has its own queue, script, target, minimum, submission budget
+  and backoff; the first group's minimum is at least 1 and later groups declare their own, which may be
+  0. Finalization waits for every group. The job shows summed `Pool*` counters and one `PoolGroups`
+  entry per group.
+- Live resizing uses `DataManager.ResizeJobPool(user, job, size, group)` / MCP `resize_job_pool` (the
+  group may be omitted when the job has one) and the queue card's Workers rows. Change only the running
+  attempt's group target; preserve future-run parameters. Only a target above the group's peak raises
+  its submission budget. Scale-down requests immediate cancellation and retains stopping workers until
+  terminal evidence arrives. Workers ending within 10 minutes of starting spend the budget and back
+  replacements off; longer-lived and preempted (Slurm PREEMPTED) ones give their submission back.
 - See `docs/superpowers/specs/2026-09-06-unified-job-execution-design.md` for the contract and
   `docs/execution-review-2026-09-13.md` for review findings, corrections, and accepted boundaries.
 

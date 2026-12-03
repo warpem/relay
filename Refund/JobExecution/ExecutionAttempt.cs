@@ -197,7 +197,8 @@ public sealed record StartWorker(Guid AttemptId, string Group, Guid OperationId)
 public sealed record CancelWorkers(Guid AttemptId, string Group, IReadOnlyList<BackendReceipt> Receipts)
     : ExecutionEffect(AttemptId);
 
-// What a job shows of its attempt's workers: each counter summed over the attempt's groups.
+// What a job shows of one worker group, or of all of an attempt's groups summed. Alive workers are running,
+// pending (starting or queued by the scheduler), stopping or unknown.
 public readonly record struct WorkerCounts(
     int Desired,
     int Alive,
@@ -206,17 +207,24 @@ public readonly record struct WorkerCounts(
     int Unknown,
     int Submitted)
 {
-    public static WorkerCounts For(IReadOnlyCollection<WorkerGroupSnapshot> groups)
-    {
-        var workers = groups.SelectMany(group => group.Workers).ToArray();
-        return new(
-            groups.Sum(group => group.DesiredCount),
-            workers.Count(worker => worker.Phase != WorkerPhase.Ended),
-            workers.Count(worker => worker.Phase == WorkerPhase.Running),
-            workers.Count(worker => worker.Phase is WorkerPhase.Cancelling or WorkerPhase.Stopping),
-            workers.Count(worker => worker.Phase == WorkerPhase.Indeterminate),
-            groups.Sum(group => group.TotalSubmissions));
-    }
+    public int Pending => Alive - Running - Stopping - Unknown;
+
+    public static WorkerCounts For(WorkerGroupSnapshot group) => new(
+        group.DesiredCount,
+        group.Workers.Count(worker => worker.Phase != WorkerPhase.Ended),
+        group.Workers.Count(worker => worker.Phase == WorkerPhase.Running),
+        group.Workers.Count(worker => worker.Phase is WorkerPhase.Cancelling or WorkerPhase.Stopping),
+        group.Workers.Count(worker => worker.Phase == WorkerPhase.Indeterminate),
+        group.TotalSubmissions);
+
+    public static WorkerCounts For(IReadOnlyCollection<WorkerGroupSnapshot> groups) =>
+        groups.Select(For).Aggregate(default(WorkerCounts), (sum, group) => new(
+            sum.Desired + group.Desired,
+            sum.Alive + group.Alive,
+            sum.Running + group.Running,
+            sum.Stopping + group.Stopping,
+            sum.Unknown + group.Unknown,
+            sum.Submitted + group.Submitted));
 }
 
 public sealed class WorkerGroupState

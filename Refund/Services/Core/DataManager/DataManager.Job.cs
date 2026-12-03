@@ -483,22 +483,39 @@ public partial class DataManager
     }
 
     /// <summary>
-    /// Changes a running job's worker target. Excess workers are canceled immediately.
-    /// This affects the current attempt only, leaving future-run parameters unchanged.
+    /// Changes the worker target of one of a running job's worker groups; a null group means the job's only one.
+    /// Excess workers are canceled immediately. This affects the current attempt only, leaving future-run
+    /// parameters unchanged.
     /// </summary>
-    public async Task ResizeJobPool(ReadOnlyUser user, ReadOnlyJob job, int desiredSize)
+    public async Task ResizeJobPool(ReadOnlyUser user, ReadOnlyJob job, int desiredSize, string group = null)
     {
         await ExecuteWithLock(async () =>
         {
             var originalUser = ResolveUser(user.Id);
             var originalJob = ResolveJob(job.Space.Project.Id, job.Space.Id, job.Id);
             EnsureCanModifyLiveSession(originalUser, originalJob);
-            await _queueRepository.ResizeWorkerGroupAsync(originalJob, desiredSize);
+            await _queueRepository.ResizeWorkerGroupAsync(originalJob, group ?? OnlyWorkerGroup(originalJob), desiredSize);
             _dataRepository.UpdateJob(originalUser, originalJob, _ => { });
         });
 
         await JobUpdated.InvokeHierarchy(job, GroupName.JobHierarchy(job.Space.Project.Id, job.Space.Id, job.Id));
     }
+
+    private static IReadOnlyList<WorkerGroupDefinition> WorkerGroupsOf(Job job) =>
+        (job as IPooledJob)?.WorkerGroups ?? [];
+
+    // The group a resize that names none means. Only a job with several groups is refused here; for any other the
+    // coordinator decides, as it does for a named group (a job without groups has no worker pool to resize).
+    private static string OnlyWorkerGroup(Job job) => WorkerGroupsOf(job) switch
+    {
+        [var only] => only.Name,
+        [] => WorkerGroupDefinition.SinglePoolName,
+        var groups => throw new InvalidOperationException(
+            $"This job has several worker groups; name one of {string.Join(", ", groups.Select(group => group.Name))}.")
+    };
+
+    private static string FirstWorkerGroup(Job job) =>
+        WorkerGroupsOf(job).FirstOrDefault()?.Name ?? WorkerGroupDefinition.SinglePoolName;
 
     /// <summary>
     /// Queues a job for execution on the local machine.

@@ -844,6 +844,7 @@ public sealed class ExecutionRuntime : IAsyncDisposable
     private ExecutionAttemptSnapshot FindAttempt(Guid attemptId) =>
         Attempts.FirstOrDefault(attempt => attempt.Id == attemptId);
 
+    // Group names are unique ignoring case.
     private bool TryFindWorkerGroup(
         Guid attemptId,
         string group,
@@ -851,7 +852,8 @@ public sealed class ExecutionRuntime : IAsyncDisposable
         out WorkerGroupSnapshot workerGroup)
     {
         attempt = FindAttempt(attemptId);
-        workerGroup = attempt?.WorkerGroups.FirstOrDefault(item => item.Name == group);
+        workerGroup = attempt?.WorkerGroups.FirstOrDefault(item =>
+            string.Equals(item.Name, group, StringComparison.OrdinalIgnoreCase));
         return workerGroup != null;
     }
 
@@ -882,18 +884,29 @@ public sealed class ExecutionRuntime : IAsyncDisposable
         };
     }
 
-    private readonly record struct ProjectionFingerprint(
+    // Groups holds each worker group's counts in the attempt's group order, so a change that keeps the sums (one
+    // worker fewer in one group, one more in another) still projects. Group names and minimums are fixed per attempt.
+    internal readonly record struct ProjectionFingerprint(
         ExecutionPhase Phase,
         ExecutionHealth Health,
         string HealthDetail,
         string ReceiptId,
-        WorkerCounts Workers)
+        WorkerCounts[] Groups)
     {
         public static ProjectionFingerprint For(ExecutionAttemptSnapshot attempt) => new(
             attempt.Phase,
             attempt.Health,
             attempt.HealthDetail,
             attempt.Receipt?.Id,
-            WorkerCounts.For(attempt.WorkerGroups));
+            attempt.WorkerGroups.Select(WorkerCounts.For).ToArray());
+
+        public bool Equals(ProjectionFingerprint other) =>
+            Phase == other.Phase &&
+            Health == other.Health &&
+            HealthDetail == other.HealthDetail &&
+            ReceiptId == other.ReceiptId &&
+            Groups.AsSpan().SequenceEqual(other.Groups);
+
+        public override int GetHashCode() => HashCode.Combine(Phase, Health, HealthDetail, ReceiptId, Groups.Length);
     }
 }

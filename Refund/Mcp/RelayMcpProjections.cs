@@ -85,8 +85,9 @@ public static class RelayMcpProjections
     public static JobPoolDto? ToPoolDto(ReadOnlyJob job) =>
         job is IPoolStatus pool && job.PoolDesiredSize is { } desired
             ? new JobPoolDto(desired, pool.PoolWorkersRunning,
-                Math.Max(0, pool.PoolWorkersAlive - pool.PoolWorkersRunning - job.PoolWorkersStopping - job.PoolWorkersUnknown),
-                job.PoolWorkersStopping, pool.PoolWorkersSubmitted, job.Status == JobStatus.Running, job.PoolWorkersUnknown)
+                job.PoolWorkersPending, job.PoolWorkersStopping, pool.PoolWorkersSubmitted, job.Status == JobStatus.Running, job.PoolWorkersUnknown,
+                job.PoolGroups.Select(group => new JobPoolGroupDto(group.Name, group.Desired, group.MinimumSize,
+                    group.Running, group.Pending, group.Stopping, group.Unknown, group.Submitted)).ToArray())
             : null;
 
     /// <summary>

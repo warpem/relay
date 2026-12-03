@@ -115,11 +115,80 @@ public class WorkerGroupPreparationTests
         Assert.Equal((0, 0, 100), (group.DesiredCount, group.SubmissionLimit, group.SubmissionsPerWorker));
         await Until(() => f.Manager.ExecutionAttempts.Single().WorkerGroups.Single().Prepared);
 
-        await Queues(f).ResizeWorkerGroupAsync(job, 1);
+        await Queues(f).ResizeWorkerGroupAsync(job, WorkerGroupDefinition.SinglePoolName, 1);
 
         await Until(() => Lines(record).Length == 1);
         Assert.Equal(new[] { Path.Combine(job.DirectoryPath, "worker_submit.sh") }, Lines(record));
         Assert.Equal(100, f.Manager.ExecutionAttempts.Single().WorkerGroups.Single().SubmissionLimit);
+    }
+
+    [Fact]
+    public async Task ResizingAJobsPoolNamesTheGroupWhenItHasSeveral()
+    {
+        await using var f = await Fixture.Create(execute: true);
+        string submissions = Path.Combine(f.Root, "submissions");
+        var live = await f.Manager.CreateClusterQueue(RecordingQueue("Live queue", Path.Combine(submissions, "live")));
+        var heavy = await f.Manager.CreateClusterQueue(RecordingQueue("Heavy queue", Path.Combine(submissions, "heavy")));
+        var job = Add(f, TwoGroups(live.Id, 2, heavy.Id, 0));
+        await Queues(f).QueueJobAsync(job, Queues(f).FindQueue(f.Manager.LocalQueue.Id));
+        await Until(() => f.Manager.ExecutionAttempts.Single().Phase == ExecutionPhase.Running &&
+                          Lines(Path.Combine(submissions, "live")).Length == 2);
+        var readOnly = job.AsReadOnly();
+
+        Assert.Equal("This job has several worker groups; name one of Live, Heavy.",
+            (await Assert.ThrowsAsync<InvalidOperationException>(() => f.Manager.ResizeJobPool(f.User, readOnly, 3))).Message);
+        Assert.Equal("Worker pool size must be at least 1.",
+            (await Assert.ThrowsAsync<InvalidOperationException>(() => f.Manager.ResizeJobPool(f.User, readOnly, 0, "Live"))).Message);
+        Assert.Equal("This job has no worker group named Denoiser.",
+            (await Assert.ThrowsAsync<InvalidOperationException>(() => f.Manager.ResizeJobPool(f.User, readOnly, 1, "Denoiser"))).Message);
+
+        // Group names are unique ignoring case; the stored name keeps its casing.
+        await f.Manager.ResizeJobPool(f.User, readOnly, 1, "heavy");
+
+        await Until(() => Lines(Path.Combine(submissions, "heavy")).Length == 1);
+        Assert.Equal(new[] { ("Live", 2), ("Heavy", 1) },
+            f.Manager.ExecutionAttempts.Single().WorkerGroups.Select(group => (group.Name, group.DesiredCount)));
+        await Until(() => job.PoolGroups.Length == 2 && job.PoolGroups[1].Desired == 1);
+        Assert.Equal(new[] { ("Live", 2, 1), ("Heavy", 1, 0) },
+            readOnly.PoolGroups.Select(group => (group.Name, group.Desired, group.MinimumSize)));
+        Assert.Equal(3, readOnly.PoolDesiredSize);
+        await f.Manager.ResizeJobPool(f.User, readOnly, 0, "Heavy");
+        Assert.Equal(0, f.Manager.ExecutionAttempts.Single().WorkerGroups[1].DesiredCount);
+    }
+
+    [Fact]
+    public async Task ResizingAJobsOnlyPoolNeedsNoGroupName()
+    {
+        await using var f = await Fixture.Create(execute: true);
+        string record = Path.Combine(f.Root, "submissions");
+        var queue = await f.Manager.CreateClusterQueue(RecordingQueue("Pool queue", record));
+        var job = Add(f, new PooledNote(WorkerGroupDefinition.SinglePool(
+            true, queue.Id, 1, [], () => "run workers", logs => Values(logs, 3))));
+        await Queues(f).QueueJobAsync(job, Queues(f).FindQueue(f.Manager.LocalQueue.Id));
+        await Until(() => f.Manager.ExecutionAttempts.Single().Phase == ExecutionPhase.Running && Lines(record).Length == 1);
+
+        await f.Manager.ResizeJobPool(f.User, job.AsReadOnly(), 2);
+
+        await Until(() => Lines(record).Length == 2);
+        Assert.Equal(2, Assert.Single(f.Manager.ExecutionAttempts.Single().WorkerGroups).DesiredCount);
+        Assert.Equal("Worker pool size must be at least 1.",
+            (await Assert.ThrowsAsync<InvalidOperationException>(() => f.Manager.ResizeJobPool(f.User, job.AsReadOnly(), 0))).Message);
+        await Until(() => job.PoolGroups.Length == 1 && job.PoolGroups[0].Desired == 2);
+        Assert.Equal(WorkerGroupDefinition.SinglePoolName, job.PoolGroups[0].Name);
+    }
+
+    [Fact]
+    public async Task ARunningJobWithoutWorkerGroupsHasNoPoolToResize()
+    {
+        await using var f = await Fixture.Create(execute: true);
+        var job = Add(f, new PooledNote());
+        await Queues(f).QueueJobAsync(job, Queues(f).FindQueue(f.Manager.LocalQueue.Id));
+        await Until(() => f.Manager.ExecutionAttempts.Single().Phase == ExecutionPhase.Running);
+
+        Assert.Equal("This job does not have a worker pool.",
+            (await Assert.ThrowsAsync<InvalidOperationException>(() => f.Manager.ResizeJobPool(f.User, job.AsReadOnly(), 2))).Message);
+        Assert.Equal("Worker pool size must be at least 1.",
+            (await Assert.ThrowsAsync<InvalidOperationException>(() => f.Manager.ResizeJobPool(f.User, job.AsReadOnly(), 0))).Message);
     }
 
     [Fact]

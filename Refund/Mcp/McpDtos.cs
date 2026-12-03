@@ -25,8 +25,12 @@ public record JobDetailDto(
     IReadOnlyList<JobPortDto> Outputs,
     JobPoolDto? Pool = null);
 
-/// <summary>Current attempt's worker target and observations, separate from future-run parameters.</summary>
-public record JobPoolDto(int DesiredSize, int Running, int Pending, int Stopping, int Submitted, bool CanResize, int Unknown = 0);
+/// <summary>Current attempt's worker target and observations, separate from future-run parameters. The counts are
+/// sums over the attempt's worker groups; Groups lists each one.</summary>
+public record JobPoolDto(int DesiredSize, int Running, int Pending, int Stopping, int Submitted, bool CanResize, int Unknown,
+    IReadOnlyList<JobPoolGroupDto> Groups);
+/// <summary>One worker group of the current attempt; resize_job_pool accepts targets from MinimumSize up.</summary>
+public record JobPoolGroupDto(string Name, int DesiredSize, int MinimumSize, int Running, int Pending, int Stopping, int Unknown, int Submitted);
 /// <summary>A downloadable result artifact of a job at a given iteration.
 /// (Port, Name, Iteration) is the key passed to get_job_result_link.</summary>
 public record JobResultDto(string Port, string Name, string Description, int Iteration);
