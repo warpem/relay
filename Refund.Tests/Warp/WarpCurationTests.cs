@@ -313,7 +313,7 @@ public sealed class WarpCurationTests
     private static void InstallModel(WarpSession session,string root,int version)
     {
         string model=Path.Combine(root,$"model-{version}.pt");File.WriteAllText(model,"model "+version);
-        SetField(session,"_modelPath",model);SetField(session,"<Model>k__BackingField",version);
+        var models=Field<ModelVersions>(session,"_models");models.CurrentFile=model;models.Version=version;
         Invoke(session,"RecomputeStageKeys");
         SetField(session,"_modelPreparationKey",typeof(WarpSession).GetProperty("ModelKey",BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(session)!);
         Invoke(session,"RefreshStates");Invoke(session,"Publish");

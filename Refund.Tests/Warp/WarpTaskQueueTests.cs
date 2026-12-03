@@ -95,7 +95,7 @@ public sealed partial class SessionServiceTests
         var layout=f.Layout;Directory.Delete(layout.Pending);
         Assert.Throws<System.Reflection.TargetInvocationException>(()=>Invoke(f.Session,"Dispatch",CancellationToken.None));
         Assert.False(f.Session.Training);Assert.Empty(InFlight(f.Session));
-        Assert.Null(typeof(WarpSession).GetField("_pendingTraining",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!.GetValue(f.Session));
+        Assert.Null(Models(f.Session).Pending);
         Assert.True(Field<bool>(f.Session,"_trainRequested"));
         Directory.CreateDirectory(layout.Pending);f.Dispatch();
         Assert.Single(f.PendingTasks(),t=>t.Stage=="train");Assert.True(f.Session.Training);

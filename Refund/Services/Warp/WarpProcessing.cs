@@ -12,8 +12,10 @@ using Refund.Services.LiveSession;
 namespace Refund.Services.Warp;
 public sealed partial class WarpSession
 {
-    private static readonly string[] StageOrder=["motion","average","junk","ctf","denoise","pick","extract"];
+    /// <summary>The movie's stages, in order, each made from the results <see cref="StageInputs"/> names.</summary>
+    private readonly StageChain _stages;
     private Dictionary<string,ulong> _stageKeys=[];
+    private readonly ModelVersions _models;
     private readonly TaskDispatcher<PendingTask> _dispatcher;
     private readonly FileListing<WarpMovie> _listing;
     /// <summary>
@@ -31,8 +33,6 @@ public sealed partial class WarpSession
     /// </summary>
     private readonly Dictionary<int,(ulong Key,long Revision)> _halvesTried=[];
     private string _trainingProblem="",_halvesProblem="";
-    /// <summary>The training in flight, saved so a later start can settle it (see <see cref="ResumeTraining"/>).</summary>
-    private WarpPendingTraining _pendingTraining;
     /// <summary>Worker processes the pool runs; the task window grows with it so none of them waits for work.</summary>
     internal Func<int> WorkerProcesses {get;set;}
     /// <summary>No-pick extractions finish without a worker; a tick does at most this many, so it never holds the lock long.</summary>
@@ -147,7 +147,7 @@ public sealed partial class WarpSession
         bool adopted=false;
         foreach(var m in _movies)
             if(KindPattern(m.InputPath) is {} kind)
-                foreach(string stage in StageOrder)
+                foreach(string stage in _stages.Order)
                     if(m.Completed.TryGetValue(stage,out ulong key)&&key!=_stageKeys[stage]&&byKind[kind].Any(keys=>keys[stage]==key)){m.Completed[stage]=_stageKeys[stage];_changedRows.Add(m.Index);adopted=true;}
         if(adopted)Save();
     }
@@ -161,9 +161,9 @@ public sealed partial class WarpSession
     private static readonly string[] KindPatterns=["*.eer","*.tif"];
     /// <summary>The pattern naming only movies of this file's kind; null for a file of neither.</summary>
     private static string KindPattern(string file)=>Path.GetExtension(file).ToLowerInvariant() switch{".eer"=>"*.eer",".tif" or ".tiff" or ".mrc" or ".mrcs"=>"*.tif",_=>null};
-    private bool Current(WarpMovie movie,string stage)=>movie.Completed.TryGetValue(stage,out ulong value)&&value==_stageKeys[stage]&&!RedoneByModel(movie,stage);
+    private bool Current(WarpMovie movie,string stage)=>StageChain.Current(movie.Completed,stage,_stageKeys[stage])&&!RedoneByModel(movie,stage);
     /// <summary>Denoising, and the picks and particles that follow from it, made with a model older than the redo floor.</summary>
-    private bool RedoneByModel(WarpMovie movie,string stage)=>Settings.Denoise&&_minDenoiseModel>0&&stage is "denoise" or "pick" or "extract"&&movie.DenoiseModel<_minDenoiseModel;
+    private bool RedoneByModel(WarpMovie movie,string stage)=>Settings.Denoise&&stage is "denoise" or "pick" or "extract"&&_models.Outdates(movie.DenoiseModel);
 
     /// <summary>
     /// What a session's first denoiser training starts from: the pretrained model (a token workers resolve in their own
@@ -181,7 +181,7 @@ public sealed partial class WarpSession
             // Folders first: settings taken without their stage keys would compare results against the old settings' keys.
             Directory.CreateDirectory(next.OutputPath);Directory.CreateDirectory(Path.Combine(next.OutputPath,"input"));
             Settings=next;RecomputeStageKeys();AdoptKeysOfLinkedFiles();StartedAt=DateTime.UtcNow;_completions.Clear();Training=false;_trainingFailed=false;
-            _runId=Guid.NewGuid().ToString("N");_dispatcher.Clear();ResumeTraining();PruneModels();RefreshStates();_runCancellation=CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            _runId=Guid.NewGuid().ToString("N");_dispatcher.Clear();ResumeTraining();_models.Prune();RefreshStates();_runCancellation=CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             // Running last: whatever fails after it goes through the cleanup below.
             _listing.NextPass=DateTime.MinValue;_runProblem=_discoveryProblem=_trainingProblem=_halvesProblem="";Running=true;Save();
         }
@@ -380,15 +380,15 @@ public sealed partial class WarpSession
             if(_trainRequested||!HasModel||Settings.FineTune&&prepared-_lastTrainingCount>=Settings.FineTuneEvery)
             {
                 var sample=_movies.Where(TrainingReady).TakeLast(Settings.TrainCount).Select(m=>m.ProcessingPath).ToArray();
-                string previous=HasModel?_modelPath:StartingModel(Settings);
-                _trainingOutput=Path.Combine(Identity.SessionDirectory,"models",$"model-{Guid.NewGuid():N}.pt");Directory.CreateDirectory(Path.GetDirectoryName(_trainingOutput));
+                string previous=HasModel?_models.CurrentFile:StartingModel(Settings);
+                _trainingOutput=Path.Combine(_models.Folder,$"model-{Guid.NewGuid():N}.pt");Directory.CreateDirectory(Path.GetDirectoryName(_trainingOutput));
                 var task=MakeTask("train",-1,[WorkerCommands.TrainMovieDenoiser(sample,_trainingOutput,previous,Settings.TrainingEpochs,Noise2MicTorch.DeconvolutionStrength,Noise2MicTorch.DeconvolutionFalloff,(float)Settings.TargetPixelSize,ErasesJunk(Settings))]);
                 // Training shares a GPU badly (about 3x slower beside three processing workers), so it takes its GPU alone.
                 task.Priority=true;task.Exclusive=true;task.MaxRuntimeSeconds=TrainingTaskSeconds(sample.Length,Settings.TrainingEpochs);
                 _dispatcher.Enqueue(task,new(-1,"train",ModelKey,_trainingOutput));
                 // The fine-tuning schedule and a request are settled only by the model: a training that fails or is cut short
                 // is still owed, and one that finishes while Relay is away is taken up at the next start (ResumeTraining).
-                _pendingTraining=new(_trainingOutput,ModelKey,HasModel?Model:0,HasModel?"":previous??"",prepared,_trainRequested);
+                _models.RecordTraining(_trainingOutput,ModelKey,StartingModel(Settings),prepared,_trainRequested);
                 Training=true;TrainingPercent=0;TrainingProgress=null;_trainRequested=false;_processingChanged=true;
             }
         }
@@ -428,7 +428,7 @@ public sealed partial class WarpSession
                 var m=_movies[i];
                 if(m.Failed||!m.InputReady||m.ActiveStage.Length>0||m.TrainingPairReady||!Current(m,"average")||Tried(m))continue;
                 var pending=PendingStages(m);
-                if(Issue(m,StageOrder.Where(s=>s=="average"||pending.Contains(s)).ToArray(),true))submitted++;
+                if(Issue(m,_stages.Order.Where(s=>s=="average"||pending.Contains(s)).ToArray(),true))submitted++;
             }
         // A movie asked for halves whose average came back without them has fewer than two frames to split. That blocks
         // the first training only once no more halves can come: none are being exported, and no movie is left to ask.
@@ -467,19 +467,11 @@ public sealed partial class WarpSession
             m.ActiveStage=string.Join(" → ",stages.Select(StageLabel));_changedRows.Add(m.Index);return true;
         }
     }
-    /// <summary>Stages the movie still needs, in order, up to the first one that cannot run yet.</summary>
-    private string[] PendingStages(WarpMovie m)
-    {
-        var stages=new List<string>();
-        foreach(string stage in StageOrder)
-        {
-            if(Current(m,stage))continue;
-            if(stage=="denoise"&&Settings.Denoise&&!HasModel)break;
-            if(stage is "pick" or "extract"&&!Settings.PickingEnabled)break;
-            stages.Add(stage);
-        }
-        return stages.ToArray();
-    }
+    /// <summary>
+    /// Stages the movie still needs, in order, up to the first one that cannot run yet: denoising before the first model,
+    /// picking and extraction with picking off.
+    /// </summary>
+    private string[] PendingStages(WarpMovie m)=>_stages.Pending(stage=>Current(m,stage),stage=>stage=="denoise"&&Settings.Denoise&&!HasModel||stage is "pick" or "extract"&&!Settings.PickingEnabled);
     /// <summary>
     /// A movie trains the denoiser once its half-averages and its CTF are current: training deconvolves the halves on
     /// the fly with that CTF. When junk is erased, its mask must be current too.
@@ -568,7 +560,7 @@ public sealed partial class WarpSession
                 // Without denoising, picking reads the average, whose preview the average stage made.
                 if(!Settings.Denoise)break;
                 string output=new Movie(m.ProcessingPath).AverageDenoisedPath;
-                commands.Add(WorkerCommands.MovieDenoise(m.ProcessingPath,_modelPath,(float)Settings.TargetPixelSize,Noise2MicTorch.DeconvolutionStrength,Noise2MicTorch.DeconvolutionFalloff,ErasesJunk(Settings)));
+                commands.Add(WorkerCommands.MovieDenoise(m.ProcessingPath,_models.CurrentFile,(float)Settings.TargetPixelSize,Noise2MicTorch.DeconvolutionStrength,Noise2MicTorch.DeconvolutionFalloff,ErasesJunk(Settings)));
                 commands.Add(WorkerCommands.MicrographCreatePreview(output,PreviewPath(output),PreviewSize,Settings.DetectJunk?new Movie(m.ProcessingPath).MaskPath:null));break;
             }
             case "pick":
@@ -672,7 +664,7 @@ public sealed partial class WarpSession
                 catch(Exception ex) when(ex is not OperationCanceledException){failed=true;FailTask(task,ex.Message);_logger.Warning(ex,"Warp task {Task} failed",id);}
                 // A finished task's log is not needed any more; a failed one's tells why.
                 // The checkpoint writer prunes compiled terminal records (and models no task in flight may use) after its next flush.
-                finally{_dispatcher.Remove(id);_stateFile.DeleteAfterSave(recordFile);if(success&&!failed)_stateFile.DeleteAfterSave(_dispatcher.LogFile(id));ReleaseRetiredModels();_processingChanged=true;}
+                finally{_dispatcher.Remove(id);_stateFile.DeleteAfterSave(recordFile);if(success&&!failed)_stateFile.DeleteAfterSave(_dispatcher.LogFile(id));_models.Release();_processingChanged=true;}
             }
         }
         // After the lock: a new model changes what waiting tasks should do (see WithdrawWaitingTasks).
@@ -697,63 +689,26 @@ public sealed partial class WarpSession
     /// <summary>Fails a task's movie, or the training.</summary>
     private void FailTask(PendingTask task,string error)
     {
-        if(task.MovieIndex<0){Training=false;_trainingFailed=true;_pendingTraining=null;_trainingProblem="Denoiser training failed: "+error;}
+        if(task.MovieIndex<0){Training=false;_trainingFailed=true;_models.Pending=null;_trainingProblem="Denoiser training failed: "+error;}
         else{var m=_movies[task.MovieIndex];m.ActiveStage="";m.Failed=true;m.Error=error;_changedRows.Add(m.Index);}
     }
-    /// <summary>
-    /// Models replaced or forgotten, each with the tasks in flight when it was: those may still denoise with it, so it is
-    /// deleted (after the next checkpoint, which no longer names it) once none of them is in flight. Models are some 200 MB
-    /// each and a session fine-tunes many times.
-    /// </summary>
-    private readonly List<(string Path,HashSet<string> Tasks)> _retiredModels=[];
-    private string ModelsDirectory=>Path.Combine(Identity.SessionDirectory,"models");
-    /// <summary>Only the session's own trained models are deleted, never a starting model or one from elsewhere.</summary>
-    private bool IsOwnModel(string path)=>path.Length>0&&string.Equals(Path.GetDirectoryName(Path.GetFullPath(path)),Path.GetFullPath(ModelsDirectory),StringComparison.Ordinal);
-    private void RetireModel(string path){if(IsOwnModel(path))_retiredModels.Add((path,_dispatcher.InFlight.Keys.ToHashSet(StringComparer.Ordinal)));}
-    private void ReleaseRetiredModels()
-    {
-        for(int i=_retiredModels.Count-1;i>=0;i--)
-            if(!_retiredModels[i].Tasks.Any(_dispatcher.InFlight.ContainsKey)){if(_retiredModels[i].Path!=_modelPath)_stateFile.DeleteAfterSave(_retiredModels[i].Path);_retiredModels.RemoveAt(i);}
-    }
-    /// <summary>
-    /// At the start, with no task of an earlier run left: removes the session's model files that are neither its model nor
-    /// the training still owed, also those retired by a run that ended, or by a Relay that stopped, before they were deleted.
-    /// </summary>
-    private void PruneModels()
-    {
-        _retiredModels.Clear();
-        string[] files;
-        try{files=Directory.Exists(ModelsDirectory)?Directory.GetFiles(ModelsDirectory):[];}catch(Exception ex) when(ex is IOException or UnauthorizedAccessException){return;}
-        string pending=_pendingTraining?.OutputModel??"";
-        foreach(string file in files)
-        {
-            string model=file.EndsWith(".progress.json",StringComparison.Ordinal)?file[..^".progress.json".Length]:file;
-            if(!model.EndsWith(".pt",StringComparison.Ordinal)||PathsEqual(model,_modelPath)||PathsEqual(model,pending))continue;
-            try{File.Delete(file);}catch(Exception ex) when(ex is IOException or UnauthorizedAccessException){_logger.Debug(ex,"Warp session {Session}: unused model {Model} could not be removed",Identity.Key,file);}
-        }
-    }
-    private static bool PathsEqual(string a,string b)=>a.Length>0&&b.Length>0&&string.Equals(Path.GetFullPath(a),Path.GetFullPath(b),StringComparison.Ordinal);
     /// <summary>Takes a finished training's model; only now is the training it was dispatched for settled.</summary>
     private void AdoptModel(string path,ulong key)
     {
-        if(_modelPath!=path)RetireModel(_modelPath);
-        _modelPath=path;_modelPreparationKey=key;Model++;Training=false;TrainingPercent=100;TrainingProgress=null;_trainingProblem="";
-        if(_pendingTraining is {} t&&t.OutputModel==path)_lastTrainingCount=t.Prepared;
-        _pendingTraining=null;RecomputeStageKeys();
+        var settled=_models.Adopt(path);
+        _modelPreparationKey=key;Training=false;TrainingPercent=100;TrainingProgress=null;_trainingProblem="";
+        if(settled!=null)_lastTrainingCount=settled.Prepared;
+        RecomputeStageKeys();
     }
     /// <summary>
-    /// A training still running when the last run ended. Its worker may have finished it since (it saves the model, then
-    /// deletes its progress file): the model is taken if it is what the session would train now. Otherwise the training is
-    /// owed again, a fine-tune by the schedule (which only a model moves on) and a requested one by its request.
+    /// A training still running when the last run ended is taken if its worker finished it and it is what the session
+    /// would train now (see <see cref="ModelVersions.Resume"/>); a requested one that is not is requested again.
     /// </summary>
     private void ResumeTraining()
     {
-        if(_pendingTraining is not {} t)return;
-        string progress=global::Warp.Tools.TrainingProgress.PathFor(t.OutputModel);
-        bool sameStart=t.BaseModel>0?HasModel&&Model==t.BaseModel:!HasModel&&(StartingModel(Settings)??"")==t.Start;
-        if(sameStart&&t.Fingerprint==ModelKey&&File.Exists(t.OutputModel)&&!File.Exists(progress)){AdoptModel(t.OutputModel,t.Fingerprint);return;}
-        _pendingTraining=null;if(t.Requested)_trainRequested=true;
-        DeleteQuietly(t.OutputModel,progress);
+        var (finished,dropped)=_models.Resume(ModelKey,StartingModel(Settings));
+        if(finished!=null)AdoptModel(finished.OutputModel,finished.Fingerprint);
+        else if(dropped is {Requested:true})_trainRequested=true;
     }
     /// <summary>
     /// Warp's CTF resolution estimate, NaN without one: Warp's 0 means no fit over a full CTF oscillation (spectra without
@@ -764,11 +719,11 @@ public sealed partial class WarpSession
     /// The stages whose results are gone or cannot be read. Looks at files only, so that it runs outside the lock; a
     /// processing folder that cannot be reached just now (a mount down) has nothing gone.
     /// </summary>
-    private static HashSet<string> MissingResults(WarpMovie m)
+    private HashSet<string> MissingResults(WarpMovie m)
     {
         if(!Directory.Exists(Path.GetDirectoryName(m.MetadataPath)))return [];
         var metadata=File.Exists(m.MetadataPath)?new Movie(m.ProcessingPath):null;
-        return StageOrder.Where(stage=>!(stage switch
+        return _stages.Order.Where(stage=>!(stage switch
         {
             "motion"=>metadata is {MetaLoadError:null,OptionsMovement:not null},
             "average"=>File.Exists(m.AveragePath),
@@ -797,8 +752,7 @@ public sealed partial class WarpSession
     /// </summary>
     private void RedoMissingResults(WarpMovie m,IReadOnlySet<string> missing)
     {
-        var redo=new HashSet<string>();
-        foreach(string stage in StageOrder)if(m.Completed.ContainsKey(stage)&&(missing.Contains(stage)||StageInputs(stage).Any(redo.Contains)))redo.Add(stage);
+        var redo=_stages.Redo(m.Completed,missing);
         if(redo.Count==0)return;
         foreach(string stage in redo)m.Completed.Remove(stage);
         // Motion and averaging share a flag: motion kept keeps its values shown.

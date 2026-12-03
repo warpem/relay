@@ -215,7 +215,7 @@ public sealed partial class SessionServiceTests
     public void RetryKeepsADenoiserModelWhoseFolderCannotBeReachedJustNow()
     {
         using var f=new Fixture();var movie=f.ProcessedMovie();
-        string model=Path.Combine(f.Root,"mount","model.pt");SetField(f.Session,"_modelPath",model);SetField(f.Session,"<Model>k__BackingField",1);
+        string model=Path.Combine(f.Root,"mount","model.pt");Models(f.Session).CurrentFile=model;Models(f.Session).Version=1;
         movie.Failed=true;f.Session.Retry([movie.Index]);Assert.True(f.Session.HasModel);
         // A model gone from a folder that is there is gone: denoising waits for the next one.
         Directory.CreateDirectory(Path.GetDirectoryName(model)!);movie.Failed=true;File.Delete(movie.EnhancedPath);f.Session.Retry([movie.Index]);Assert.False(f.Session.HasModel);

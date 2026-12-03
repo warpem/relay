@@ -229,7 +229,7 @@ public sealed partial class SessionServiceTests
     {
         using var f=new Fixture();f.Session.Apply(f.Session.Settings with{PickingEnabled=false});
         InstallModel(f.Session,f.Root,1);var movie=f.AddMovie();movie.DenoiseModel=1;f.Session.SetDisposition([0],WarpDisposition.Auto);
-        string model=Field<string>(f.Session,"_modelPath");f.Manager.Remove(f.Identity);File.Delete(model);
+        string model=Models(f.Session).CurrentFile;f.Manager.Remove(f.Identity);File.Delete(model);
         var restored=f.Manager.GetOrCreate(f.Identity);
         Assert.False(restored.HasModel);Assert.Equal(1,restored.Model);
         Assert.Equal(WarpStage.None,restored.Movies[0].Stale);Assert.Equal(0,restored.OlderModelMovies);
@@ -573,7 +573,7 @@ public sealed partial class SessionServiceTests
     private static void InstallModel(WarpSession session,string root,int version)
     {
         string model=Path.Combine(root,$"model-{version}.pt");File.WriteAllText(model,"model "+version);
-        SetField(session,"_modelPath",model);SetField(session,"<Model>k__BackingField",version);
+        Models(session).CurrentFile=model;Models(session).Version=version;
         Invoke(session,"RecomputeStageKeys");SetField(session,"_modelPreparationKey",ModelKeyOf(session));
         Invoke(session,"RefreshStates");Invoke(session,"Publish");
     }
@@ -581,10 +581,10 @@ public sealed partial class SessionServiceTests
     public void CtfChangesKeepTheDenoiserAndRedoDeconvolutionAndDenoising()
     {
         using var f=new Fixture();InstallModel(f.Session,f.Root,2);var movie=f.AddMovie();movie.DenoiseModel=2;
-        string model=Field<string>(f.Session,"_modelPath");
+        string model=Models(f.Session).CurrentFile;
         Assert.DoesNotContain("denoiser",f.Session.GetSettingsImpact(f.Session.Settings with{CtfMax=f.Session.Settings.CtfMax+1}));
         f.Session.Apply(f.Session.Settings with{CtfMax=f.Session.Settings.CtfMax+1});
-        Assert.Equal(2,f.Session.Model);Assert.Equal(model,Field<string>(f.Session,"_modelPath"));
+        Assert.Equal(2,f.Session.Model);Assert.Equal(model,Models(f.Session).CurrentFile);
         Assert.True(movie.Stale.HasFlag(WarpStage.Ctf));Assert.True(movie.Stale.HasFlag(WarpStage.Enhance));
     }
     [Fact]
@@ -814,7 +814,7 @@ public sealed partial class SessionServiceTests
         f.Dispatch();
         var train=Assert.Single(f.PendingTasks(),t=>t.Stage=="train");
         string previous=(string)train.Main.Single(c=>c.Name==WorkerCommandNames.TrainMovieDenoiser).Content[2];
-        Assert.Equal(expected switch{"start"=>start,"current"=>Field<string>(f.Session,"_modelPath"),"pretrained"=>Noise2MicTorch.PretrainedModel,_=>""},previous);
+        Assert.Equal(expected switch{"start"=>start,"current"=>Models(f.Session).CurrentFile,"pretrained"=>Noise2MicTorch.PretrainedModel,_=>""},previous);
     }
     [Fact]
     public void TurningObjectErasureOffRedoesDenoisingAndTrainsANewModel()
@@ -1054,6 +1054,7 @@ public sealed partial class SessionServiceTests
         Assert.IsType<InvalidDataException>(error);Assert.Contains("cannot be read",error!.Message);
     }
     /// <summary>The tasks the session has in flight, by task id, each with its record.</summary>
+    private static ModelVersions Models(WarpSession session)=>Field<ModelVersions>(session,"_models");
     private static System.Collections.IDictionary InFlight(WarpSession session)=>Field<System.Collections.IDictionary>(Field<object>(session,"_dispatcher"),"_inflight");
     private static T Field<T>(object obj,string name)=>(T)obj.GetType().GetField(name,BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(obj)!;
     private static void SetField(object obj,string name,object value)=>obj.GetType().GetField(name,BindingFlags.Instance|BindingFlags.NonPublic)!.SetValue(obj,value);

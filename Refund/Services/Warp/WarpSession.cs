@@ -9,12 +9,7 @@ namespace Refund.Services.Warp;
 internal sealed record WarpCheckpoint(int Schema,WarpSettings Settings,IReadOnlyList<WarpMovie> Movies,
     string ModelPath,int Model,int LastTrainingCount,DateTime? LastInputAt,DateTime? LastResultAt,
     WarpFilters Filters,WarpHistogramCheckpoint Histogram,ulong ModelPreparationKey,int MinDenoiseModel,
-    WarpSession.ReferenceRevision GainRevision,WarpSession.ReferenceRevision DefectsRevision,WarpPendingTraining PendingTraining);
-/// <summary>
-/// A dispatched denoiser training: its model file and key, the model it fine-tunes (BaseModel, 0 for none) or the starting
-/// model it trains from, the prepared-movie count the fine-tuning schedule moves to, and whether it was requested.
-/// </summary>
-internal sealed record WarpPendingTraining(string OutputModel,ulong Fingerprint,int BaseModel,string Start,int Prepared,bool Requested);
+    WarpSession.ReferenceRevision GainRevision,WarpSession.ReferenceRevision DefectsRevision,PendingTraining PendingTraining);
 /// <summary>
 /// The histogram and the movies it counts, with the picking revision of each and the length and write time of the pick
 /// list counted, so a histogram still being built is kept too and a movie that left can still be subtracted.
@@ -49,10 +44,7 @@ public sealed partial class WarpSession : IDisposable
     private readonly Dictionary<string,WarpMovie> _byInput=new(StringComparer.Ordinal);
     private CancellationTokenSource _runCancellation;
     private bool _disposed,_plotDirty;
-    private string _modelPath="";
     private int _lastTrainingCount;
-    /// <summary>Denoising from a model older than this is outdated; set by <see cref="RedoDenoising"/>.</summary>
-    private int _minDenoiseModel;
     private ulong _modelPreparationKey;
     private WarpFilters _filters=new();
     private WarpParticleHistogram _histogram;
@@ -74,9 +66,9 @@ public sealed partial class WarpSession : IDisposable
     /// <summary>The running training's last reported step, from the progress file its worker writes; null until the first report.</summary>
     public global::Warp.Tools.TrainingProgress TrainingProgress {get;private set;}
     /// <summary>Version of the newest denoiser; it keeps counting when a model file goes missing.</summary>
-    public int Model {get;private set;}
+    public int Model=>_models.Version;
     /// <summary>A trained model is on disk, so movies can be denoised.</summary>
-    public bool HasModel=>Model>0&&_modelPath.Length>0;
+    public bool HasModel=>_models.HasModel;
     private int _exportOperations;
     /// <summary>An export job is writing this session's selection.</summary>
     public bool Exporting {get{lock(_sync)return _exportOperations>0;}}
@@ -158,6 +150,8 @@ public sealed partial class WarpSession : IDisposable
         Directory.CreateDirectory(identity.SessionDirectory);
         _stateFile=new(Path.Combine(identity.SessionDirectory,"warp-mini.json"),_sync,JsonOptions,logger);
         _dispatcher=new(identity.QueueDirectory,Path.Combine(identity.SessionDirectory,"logs"),identity.Key,logger);
+        _models=new(Path.Combine(identity.SessionDirectory,"models"),_stateFile,()=>_dispatcher.InFlight.Keys,logger,identity.Key);
+        _stages=new(["motion","average","junk","ctf","denoise","pick","extract"],StageInputs);
         // Before Settings is first set: setting it points the listing at the settings' folder.
         _listing=new(_sync,_movies,_byInput,Listed,Acquired,SourceChanged,InputSettled,()=>_ids=_movies.Select(m=>m.Id).ToHashSet(StringComparer.Ordinal));
         // Only a checkpoint that is not there makes a new session: File.Exists says false on any error (a stat that failed
@@ -174,14 +168,14 @@ public sealed partial class WarpSession : IDisposable
                 string Restore(string path)=>WarpPaths.Resolve(root,path);
                 Settings=NormalizeSettings(saved.Settings) with{OutputPath=Path.Combine(root,"processing")};
                 _movies.AddRange(saved.Movies.Select(m=>MapPaths(m,Restore)));
-                _modelPreparationKey=saved.ModelPreparationKey;Model=saved.Model;_modelPath=Restore(saved.ModelPath);_lastTrainingCount=saved.LastTrainingCount;_minDenoiseModel=saved.MinDenoiseModel;
+                _modelPreparationKey=saved.ModelPreparationKey;_models.Version=saved.Model;_models.CurrentFile=Restore(saved.ModelPath);_lastTrainingCount=saved.LastTrainingCount;_models.RedoFloor=saved.MinDenoiseModel;
                 _gainRevision=saved.GainRevision;_defectsRevision=saved.DefectsRevision;
-                _pendingTraining=saved.PendingTraining is {} pending?pending with{OutputModel=Restore(pending.OutputModel)}:null;
+                _models.Pending=saved.PendingTraining is {} pending?pending with{OutputModel=Restore(pending.OutputModel)}:null;
                 LastInputAt=saved.LastInputAt;LastResultAt=saved.LastResultAt;_filters=saved.Filters;
                 foreach(var m in _movies){m.ActiveStage="";_byInput[m.InputPath]=m;}
                 foreach(var m in _movies)_changedRows.Add(m.Index);PublishRows();
                 // A missing model file only stops new denoising until the next model; existing results stay valid.
-                if(_modelPath.Length>0&&!File.Exists(_modelPath))_modelPath="";
+                if(_models.CurrentFile.Length>0&&!File.Exists(_models.CurrentFile))_models.CurrentFile="";
                 // A model trained on differently prepared input is not used.
                 RecomputeStageKeys();
                 if(Model>0&&_modelPreparationKey!=ModelKey)ForgetModel();
@@ -219,7 +213,7 @@ public sealed partial class WarpSession : IDisposable
             var error=ValidateSettings(settings);if(error!=null)throw new ArgumentException(error);
             var next=NormalizeSettings(settings) with{OutputPath=Path.Combine(Identity.SessionDirectory,"processing")};
             var nextKeys=KeysFor(next);
-            bool processingChanged=StageOrder.Any(stage=>_stageKeys[stage]!=nextKeys[stage]);
+            bool processingChanged=_stages.Order.Any(stage=>_stageKeys[stage]!=nextKeys[stage]);
             // The histogram shows every pick's scores, so only new picks make it start over (not new score bounds).
             bool picksChanged=_stageKeys["pick"]!=nextKeys["pick"];
             bool modelChanged=Model>0&&RetrainsModel(Settings,next);
@@ -256,9 +250,9 @@ public sealed partial class WarpSession : IDisposable
         var after=StageKeys(normalized,gain?.Token,defects?.Token);
         var kinds=_view.Select(m=>KindPattern(m.InputPath)).Distinct().Select(kind=>KindKeys(normalized,gain?.Token,defects?.Token,kind).Append(after).ToArray()).DefaultIfEmpty([after]).ToArray();
         // With junk detection turned off there is no junk to detect again, and with picking off nothing is picked again.
-        string[] changed=StageOrder.Where(k=>kinds.Any(accepted=>accepted.All(keys=>keys[k]!=before[k]))&&(k!="junk"||next.DetectJunk)&&(k is not ("pick" or "extract")||next.PickingEnabled)).ToArray();
+        string[] changed=_stages.Order.Where(k=>kinds.Any(accepted=>accepted.All(keys=>keys[k]!=before[k]))&&(k!="junk"||next.DetectJunk)&&(k is not ("pick" or "extract")||next.PickingEnabled)).ToArray();
         // Apply forgets any model whose results are still current, also one whose file went missing.
-        string retrain=Model>0&&_minDenoiseModel<=Model&&RetrainsModel(Settings,normalized)?" Train a new denoiser.":"";
+        string retrain=Model>0&&_models.RedoFloor<=Model&&RetrainsModel(Settings,normalized)?" Train a new denoiser.":"";
         // Picking is in no key: turned on, it picks the movies without current picks and extracts them from the raw movies.
         int picking=next.PickingEnabled&&!Settings.PickingEnabled&&!changed.Contains("pick")
             ?_view.Count(m=>!m.Failed&&!(m.Completed.TryGetValue("pick",out ulong p)&&p==before["pick"]&&m.Completed.TryGetValue("extract",out ulong e)&&e==before["extract"])):0;
@@ -302,7 +296,7 @@ public sealed partial class WarpSession : IDisposable
     public void Retry(IEnumerable<int> indices)
     {
         int[] chosen=indices.Distinct().ToArray();WarpMovie[] failed;string model;
-        lock(_sync){failed=chosen.Where(i=>i>=0&&i<_movies.Count&&_movies[i].Failed).Select(i=>_movies[i] with{}).ToArray();model=_modelPath;}
+        lock(_sync){failed=chosen.Where(i=>i>=0&&i<_movies.Count&&_movies[i].Failed).Select(i=>_movies[i] with{}).ToArray();model=_models.CurrentFile;}
         var missing=failed.ToDictionary(m=>m.Index,m=>(m.ProcessingPath,Stages:MissingResults(m)));
         // As on load, a model that is gone stops denoising until the next one is trained; one whose folder cannot be reached
         // just now (a mount down) is kept.
@@ -315,15 +309,14 @@ public sealed partial class WarpSession : IDisposable
                 if(m.Failed&&m.ActiveStage.Length==0&&missing.TryGetValue(i,out var gone)&&gone.ProcessingPath==m.ProcessingPath)RedoMissingResults(m,gone.Stages);
                 m.Failed=false;m.Error="";_changedRows.Add(i);
             }
-            if(modelGone&&_modelPath==model&&Settings.Denoise&&failed.Any(m=>!Current(_movies[m.Index],"denoise")))_modelPath="";
+            if(modelGone&&_models.CurrentFile==model&&Settings.Denoise&&failed.Any(m=>!Current(_movies[m.Index],"denoise")))_models.CurrentFile="";
         });
     }
     /// <summary>
-    /// A model trained on other inputs, or from another starting model, is dropped, so training starts over from the
-    /// starting model. The version count goes on: whatever was denoised with a dropped model is redone once the next one
-    /// exists, rather than passing as that model's work.
+    /// A model trained on other inputs, or from another starting model, is dropped (see <see cref="ModelVersions.Forget"/>),
+    /// so training starts over from the starting model.
     /// </summary>
-    private void ForgetModel(){if(Model==0)return;RetireModel(_modelPath);_modelPath="";_lastTrainingCount=0;_minDenoiseModel=Model+1;}
+    private void ForgetModel(){if(_models.Forget())_lastTrainingCount=0;}
     /// <summary>Whether going from one set of settings to the other makes the session's model unfit: other inputs, or another starting model.</summary>
     private static bool RetrainsModel(WarpSettings before,WarpSettings after)=>ModelKeyFor(after)!=ModelKeyFor(before)||StartingModel(after)!=StartingModel(before);
     /// <summary>
@@ -348,7 +341,7 @@ public sealed partial class WarpSession : IDisposable
     public void RedoDenoising()=>Mutate(()=>
     {
         if(!Settings.Denoise||!HasModel)throw new InvalidOperationException("There is no denoiser model to redo with.");
-        _minDenoiseModel=Model;
+        _models.RedoOlder();
     });
     public void Train()=>Mutate(()=>{if(!Running)throw new InvalidOperationException("Start processing before training.");_trainRequested=true;_trainingFailed=false;_trainingProblem="";});
     private void Mutate(Action action){lock(_sync){action();_plotDirty=true;RefreshStates();Save();}Publish();}
@@ -372,7 +365,7 @@ public sealed partial class WarpSession : IDisposable
         foreach(var m in _movies)
         {
             var priorStale=m.Stale;m.Stale=0;
-            foreach(string stage in StageOrder)if(m.Completed.TryGetValue(stage,out ulong completed)&&(completed!=_stageKeys[stage]||RedoneByModel(m,stage)))m.Stale|=StaleFlag(stage);
+            foreach(string stage in _stages.Order)if(m.Completed.TryGetValue(stage,out ulong completed)&&(completed!=_stageKeys[stage]||RedoneByModel(m,stage)))m.Stale|=StaleFlag(stage);
             if(priorStale!=m.Stale)_changedRows.Add(m.Index);
             // Processed, and so accepted, means current results from every stage the settings require. A failed movie
             // waits for nothing (processing skips it until it is retried), so it counts as failed only.
@@ -422,7 +415,7 @@ public sealed partial class WarpSession : IDisposable
         var (outcome,error)=await _stateFile.SaveAsync(()=>
         {
             CountChangedRows();PublishRows();GetParticleHistogram();
-            return new WarpCheckpoint(1,Settings,_view,_modelPath,Model,_lastTrainingCount,LastInputAt,LastResultAt,_filters,HistogramCheckpoint(),_modelPreparationKey,_minDenoiseModel,_gainRevision,_defectsRevision,_pendingTraining);
+            return new WarpCheckpoint(1,Settings,_view,_models.CurrentFile,Model,_lastTrainingCount,LastInputAt,LastResultAt,_filters,HistogramCheckpoint(),_modelPreparationKey,_models.RedoFloor,_gainRevision,_defectsRevision,_models.Pending);
         },saved=>
         {
             // The session's own files are saved relative to its folder, so the checkpoint holds when the space moves.

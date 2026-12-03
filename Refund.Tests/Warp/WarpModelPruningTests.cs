@@ -1,4 +1,4 @@
-using Refund.Services.Warp;
+using Refund.Services.LiveSession;
 
 namespace Refund.Tests.Warp;
 
@@ -30,10 +30,8 @@ public sealed partial class SessionServiceTests
         string current=Path.Combine(models,"model-current.pt"),old=Path.Combine(models,"model-old.pt"),oldProgress=old+".progress.json",
             owed=Path.Combine(models,"model-owed.pt"),owedProgress=owed+".progress.json",other=Path.Combine(models,"notes.txt"),outside=Path.Combine(f.Root,"model-outside.pt");
         foreach(string file in new[]{current,old,oldProgress,owedProgress,other,outside})File.WriteAllText(file,"x");
-        SetField(f.Session,"_modelPath",current);SetField(f.Session,"<Model>k__BackingField",3);
-        var pending=typeof(WarpSession).Assembly.GetType("Refund.Services.Warp.WarpPendingTraining")!;
-        SetField(f.Session,"_pendingTraining",Activator.CreateInstance(pending,owed,1UL,3,"",10,false)!);
-        Invoke(f.Session,"PruneModels");
+        var versions=Models(f.Session);versions.CurrentFile=current;versions.Version=3;versions.Pending=new(owed,1UL,3,"",10,false);
+        versions.Prune();
         Assert.True(File.Exists(current));Assert.True(File.Exists(owedProgress));Assert.True(File.Exists(other));Assert.True(File.Exists(outside));
         Assert.False(File.Exists(old));Assert.False(File.Exists(oldProgress));
     }

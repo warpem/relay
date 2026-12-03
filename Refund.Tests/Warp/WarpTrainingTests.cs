@@ -198,7 +198,7 @@ public sealed partial class SessionServiceTests
         File.WriteAllText(output,"model");Directory.Delete(f.Identity.QueueDirectory,true);
         var restored=f.Manager.GetOrCreate(f.Identity);
         await f.StartAndStop(restored);
-        Assert.True(restored.HasModel);Assert.Equal(1,restored.Model);Assert.Equal(output,Field<string>(restored,"_modelPath"));
+        Assert.True(restored.HasModel);Assert.Equal(1,restored.Model);Assert.Equal(output,Models(restored).CurrentFile);
         layout.EnsureDirectories();SetField(restored,"<Running>k__BackingField",true);
         f.Dispatch(restored);
         Assert.DoesNotContain(f.PendingTasks(),t=>t.Stage=="train");
@@ -425,7 +425,7 @@ public sealed partial class SessionServiceTests
     {
         using var f=new Fixture();f.Session.Apply(f.Session.Settings with{PretrainedDenoiser=false});InstallModel(f.Session,f.Root,1);
         var movie=f.AddMovie();movie.DenoiseModel=1;
-        SetField(f.Session,"_modelPath","");Assert.False(f.Session.HasModel); // As a checkpoint loads when the model file is gone.
+        Models(f.Session).CurrentFile="";Assert.False(f.Session.HasModel); // As a checkpoint loads when the model file is gone.
         var next=f.Session.Settings with{PretrainedDenoiser=true};
         Assert.Contains("denoiser",f.Session.GetSettingsImpact(next));
         f.Session.Apply(next);

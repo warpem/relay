@@ -15,6 +15,7 @@ using Refund.Jobs.Fs.Warp;
 using Refund.Services;
 using Refund.Services.Core.DataManager;
 using Refund.Services.Core.Session;
+using Refund.Services.LiveSession;
 using Refund.Services.Warp;
 using Refund.Tests.JobExecution;
 using Refund.UIFields;
@@ -146,7 +147,7 @@ public sealed class WarpExpandedViewTests
         Assert.Contains("The first model is", html);
 
         // As ForgetModel leaves it: the version stays, the model is gone.
-        typeof(WarpSession).GetProperty(nameof(WarpSession.Model))!.SetValue(session, 2);
+        Field<ModelVersions>(session, "_models").Version = 2;
         Assert.False(session.HasModel);
         await h.CallAsync(h.View, "StateHasChanged");
         html = await h.HtmlAsync();
