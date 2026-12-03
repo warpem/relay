@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text.Json.Nodes;
 using Refund.Jobs.Fs.Warp;
+using Refund.Services.LiveSession;
 using Refund.Services.Warp;
 using static Refund.Tests.Warp.WarpReflection;
 
@@ -139,11 +140,11 @@ public sealed class WarpCurationTests
     public void ACheckpointIsDueOnlyOnceItsIntervalHasPassed()
     {
         using var f=new WarpSessionFixture();Hold(f.Session);f.AddMovie();
-        bool Due()=>(bool)Invoke(f.Session,"CheckpointDue")!;
-        SetField(f.Session,"_checkpointInterval",TimeSpan.FromMinutes(1));SetField(f.Session,"_lastSave",(long?)Environment.TickCount64);
-        SetField(f.Session,"_dirty",true);Assert.False(Due());
-        SetField(f.Session,"_lastSave",(long?)(Environment.TickCount64-61_000));SetField(f.Session,"_dirty",true);Assert.True(Due());
-        SetField(f.Session,"_dirty",false);Assert.False(Due());
+        var state=Field<SessionStateFile>(f.Session,"_stateFile");
+        SetField(state,"_interval",TimeSpan.FromMinutes(1));SetField(state,"_lastSave",(long?)Environment.TickCount64);
+        state.MarkChanged();Assert.False(state.Due);
+        SetField(state,"_lastSave",(long?)(Environment.TickCount64-61_000));state.MarkChanged();Assert.True(state.Due);
+        SetField(state,"_dirty",false);Assert.False(state.Due);
     }
     [Fact]
     public async Task AHistogramRebuiltWhileStoppedRendersAtMostOnceASecond()
@@ -167,7 +168,7 @@ public sealed class WarpCurationTests
         void Discover(){lock(Field<object>(f.Session,"_sync")){var movies=Field<List<WarpMovie>>(f.Session,"_movies");int i=movies.Count;
             movies.Add(new WarpMovie{Index=i,Id=i.ToString(),Name=i.ToString(),InputPath=Path.Combine(f.Root,$"{i}.eer")});Field<HashSet<int>>(f.Session,"_changedRows").Add(i);}}
         // The checkpoint loop saves between discovery and the coordinator's refresh, which then finds no changed rows.
-        Discover();SetField(f.Session,"_dirty",true);await (Task)Invoke(f.Session,"SaveAsync")!;
+        Discover();Field<SessionStateFile>(f.Session,"_stateFile").MarkChanged();await (Task)Invoke(f.Session,"SaveAsync")!;
         Assert.Equal(1,f.Session.Pending);Assert.Equal(1,f.Session.Summary.StatusCounts[0]);
         // So does a view's publish.
         Discover();Invoke(f.Session,"Publish");
@@ -198,7 +199,7 @@ public sealed class WarpCurationTests
     [Fact]
     public void LargeCheckpointsAreWrittenLessOften()
     {
-        static TimeSpan Of(long bytes,double seconds)=>WarpSession.CheckpointInterval(bytes,TimeSpan.FromSeconds(seconds));
+        static TimeSpan Of(long bytes,double seconds)=>SessionStateFile.SaveInterval(bytes,TimeSpan.FromSeconds(seconds));
         Assert.Equal(TimeSpan.FromSeconds(5),Of(100_000,.01));
         Assert.Equal(TimeSpan.FromSeconds(10),Of(20_000_000,.2));
         Assert.Equal(TimeSpan.FromSeconds(30),Of(1_000_000,3));

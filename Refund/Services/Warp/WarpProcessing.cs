@@ -8,6 +8,7 @@ using Warp.Tools;
 using Warp.Workers;
 using Warp.Workers.Queue;
 using Warp.Workers.Scheduling;
+using Refund.Services.LiveSession;
 
 namespace Refund.Services.Warp;
 public sealed partial class WarpSession
@@ -114,26 +115,26 @@ public sealed partial class WarpSession
     {
         // EER movies are rendered without the defect map, and only EER movies have frame groups; patterns that may match
         // either kind keep both. Other patterns take the default groups, so that with those a pattern change redoes nothing.
-        ulong raw=Fingerprint(new{s.Pixel,s.TargetPixelSize,EerGrouping=IsNotEer(s)?Defaults.EerGrouping:s.EerGrouping,Gain=s.CorrectGain?gain??"":"",
+        ulong raw=StageKey.Fingerprint(new{s.Pixel,s.TargetPixelSize,EerGrouping=IsNotEer(s)?Defaults.EerGrouping:s.EerGrouping,Gain=s.CorrectGain?gain??"":"",
             Defects=s.CorrectDefects&&!IsEer(s)?defects??"":"",s.GainFlipX,s.GainFlipY,s.GainTranspose});
-        ulong motion=Fingerprint(new{raw,AutoDose=s.MotionGridAuto?s.TotalDose:0,s.MotionMin,s.MotionMax,s.MotionBfactor,s.MotionGridAuto,X=s.MotionGridAuto?0:s.MotionGrid,Y=s.MotionGridAuto?0:s.MotionGridY,Z=s.MotionGridAuto?0:s.MotionGridZ});
-        ulong average=Fingerprint(new{motion,s.TotalDose,s.SkipFirst,s.SkipLast});
+        ulong motion=StageKey.Fingerprint(new{raw,AutoDose=s.MotionGridAuto?s.TotalDose:0,s.MotionMin,s.MotionMax,s.MotionBfactor,s.MotionGridAuto,X=s.MotionGridAuto?0:s.MotionGrid,Y=s.MotionGridAuto?0:s.MotionGridY,Z=s.MotionGridAuto?0:s.MotionGridZ});
+        ulong average=StageKey.Fingerprint(new{motion,s.TotalDose,s.SkipFirst,s.SkipLast});
         // Spectra come from aligned exposure groups, so CTF follows the motion fit and the dose that sizes the groups.
         // Warp's CTF fit takes no chromatic aberration.
-        ulong fit=Fingerprint(new{raw,motion,s.TotalDose,global::Warp.Tools.CtfExposureGroups.DefaultExposure,s.CtfMin,s.CtfMax,s.CtfWindow,s.Voltage,s.Cs,s.Amplitude,s.DefocusMin,s.DefocusMax,s.FitPhase,s.FitThickness,s.CtfGridAuto,X=s.CtfGridAuto?0:s.CtfGridX,Y=s.CtfGridAuto?0:s.CtfGridY});
+        ulong fit=StageKey.Fingerprint(new{raw,motion,s.TotalDose,global::Warp.Tools.CtfExposureGroups.DefaultExposure,s.CtfMin,s.CtfMax,s.CtfWindow,s.Voltage,s.Cs,s.Amplitude,s.DefocusMin,s.DefocusMax,s.FitPhase,s.FitThickness,s.CtfGridAuto,X=s.CtfGridAuto?0:s.CtfGridX,Y=s.CtfGridAuto?0:s.CtfGridY});
         // The CTF stage also scores its signal; a new score revision redoes CTF alone, since later stages use only the fit.
-        ulong ctf=Fingerprint(new{fit,global::Warp.Tools.CtfSignal.Revision});
+        ulong ctf=StageKey.Fingerprint(new{fit,global::Warp.Tools.CtfSignal.Revision});
         // JunkNet reads only the average.
-        ulong junk=Fingerprint(new{average,s.DetectJunk,Revision=s.DetectJunk?global::Warp.JunkNetTorch.Revision:0});
+        ulong junk=StageKey.Fingerprint(new{average,s.DetectJunk,Revision=s.DetectJunk?global::Warp.JunkNetTorch.Revision:0});
         // The denoiser deconvolves each average on the fly with the movie's current CTF; without denoising, picking uses the average.
         // Erasing junk follows its mask and how junk is erased and restored.
-        ulong denoise=!s.Denoise?Fingerprint(new{average,s.Denoise})
-            :Fingerprint(new{average,ctf=fit,s.Denoise,DeconvolutionStrength,DeconvolutionFalloff,global::Warp.MovieDenoising.PreparationRevision,
-                Erasure=ErasesJunk(s)?Fingerprint(new{junk,global::Warp.MovieDenoising.JunkRevision}):0UL});
+        ulong denoise=!s.Denoise?StageKey.Fingerprint(new{average,s.Denoise})
+            :StageKey.Fingerprint(new{average,ctf=fit,s.Denoise,DeconvolutionStrength,DeconvolutionFalloff,global::Warp.MovieDenoising.PreparationRevision,
+                Erasure=ErasesJunk(s)?StageKey.Fingerprint(new{junk,global::Warp.MovieDenoising.JunkRevision}):0UL});
         // Picks near junk are dropped.
-        ulong pick=Fingerprint(new{denoise,s.Diameter,s.MinSeparation,global::Warp.Tools.BlobPicker.Revision,junk,JunkDistance=s.DetectJunk?s.JunkDistance:0});
+        ulong pick=StageKey.Fingerprint(new{denoise,s.Diameter,s.MinSeparation,global::Warp.Tools.BlobPicker.Revision,junk,JunkDistance=s.DetectJunk?s.JunkDistance:0});
         // Extraction keeps only the picks within the score bounds, so new bounds redo extraction but not picking.
-        ulong extract=Fingerprint(new{raw,motion,ctf=fit,pick,s.Box,s.TotalDose,s.SkipFirst,s.SkipLast,s.ParticleBounds,global::Warp.Tools.PickSelection.Revision,
+        ulong extract=StageKey.Fingerprint(new{raw,motion,ctf=fit,pick,s.Box,s.TotalDose,s.SkipFirst,s.SkipLast,s.ParticleBounds,global::Warp.Tools.PickSelection.Revision,
             s.RescaleParticles,RescaledBox=s.RescaleParticles?s.RescaledBox:0});
         return new(){["motion"]=motion,["average"]=average,["junk"]=junk,["ctf"]=ctf,["denoise"]=denoise,["pick"]=pick,["extract"]=extract};
     }
@@ -935,7 +936,7 @@ public sealed partial class WarpSession
                 catch(Exception ex) when(ex is not OperationCanceledException){failed=true;FailTask(pair.Value,ex.Message);_logger.Warning(ex,"Warp task {Task} failed",pair.Key);}
                 // A finished task's log is not needed any more; a failed one's tells why.
                 // The checkpoint writer prunes compiled terminal records (and models no task in flight may use) after its next flush.
-                finally{_inflight.Remove(pair.Key);_terminalFiles.Enqueue(success?done:poison);if(success&&!failed)_terminalFiles.Enqueue(Path.Combine(Identity.SessionDirectory,"logs",pair.Key+".log"));ReleaseRetiredModels();_processingChanged=true;}
+                finally{_inflight.Remove(pair.Key);_stateFile.DeleteAfterSave(success?done:poison);if(success&&!failed)_stateFile.DeleteAfterSave(Path.Combine(Identity.SessionDirectory,"logs",pair.Key+".log"));ReleaseRetiredModels();_processingChanged=true;}
             }
         }
         // After the lock: a new model changes what waiting tasks should do (see WithdrawWaitingTasks).
@@ -983,7 +984,7 @@ public sealed partial class WarpSession
     private void ReleaseRetiredModels()
     {
         for(int i=_retiredModels.Count-1;i>=0;i--)
-            if(!_retiredModels[i].Tasks.Any(_inflight.ContainsKey)){if(_retiredModels[i].Path!=_modelPath)_terminalFiles.Enqueue(_retiredModels[i].Path);_retiredModels.RemoveAt(i);}
+            if(!_retiredModels[i].Tasks.Any(_inflight.ContainsKey)){if(_retiredModels[i].Path!=_modelPath)_stateFile.DeleteAfterSave(_retiredModels[i].Path);_retiredModels.RemoveAt(i);}
     }
     /// <summary>
     /// At the start, with no task of an earlier run left: removes the session's model files that are neither its model nor

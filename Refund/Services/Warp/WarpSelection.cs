@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using Warp.Tools;
 using Warp;
+using Refund.Services.LiveSession;
 using PickStamp=(long Length,long WriteTicks);
 
 namespace Refund.Services.Warp;
@@ -218,7 +219,7 @@ public sealed partial class WarpSession
     public string GetPicksWithinStar(int movieIndex,WarpParticleBounds bounds,double? displayPixelSize=null,bool? onEnhanced=null)
     {
         if(CurrentRow(movieIndex,HistogramEligible) is not {} m||!File.Exists(m.ParticleStarPath))return null;
-        try{return WriteOverlay(m,"picks",Fingerprint(new{m.PickingRevision,bounds}).ToString("x16"),()=>GetParticles(m).Where(bounds.Contains),displayPixelSize,onEnhanced);}
+        try{return WriteOverlay(m,"picks",StageKey.Fingerprint(new{m.PickingRevision,bounds}).ToString("x16"),()=>GetParticles(m).Where(bounds.Contains),displayPixelSize,onEnhanced);}
         catch(Exception ex) when(IsOverlayFailure(ex)){_logger.Warning(ex,"Cannot show picks for {Movie}",m.Name);return null;}
     }
     // Overlays are made while the view renders: a list that cannot be read or an overlay that cannot be written (NFS, a
@@ -239,7 +240,7 @@ public sealed partial class WarpSession
     public string GetExtractedParticleStar(int movieIndex,double? displayPixelSize=null,bool? onEnhanced=null)
     {
         if(CurrentRow(movieIndex,r=>HasCurrentExtraction(r)&&r.Particles!=0) is not {} m||!File.Exists(m.ExtractedStarPath))return null;
-        try{return WriteOverlay(m,"extracted",Fingerprint(new{m.ExtractionRevision,m.Particles}).ToString("x16"),()=>ReadParticles(m.ExtractedStarPath),displayPixelSize,onEnhanced);}
+        try{return WriteOverlay(m,"extracted",StageKey.Fingerprint(new{m.ExtractionRevision,m.Particles}).ToString("x16"),()=>ReadParticles(m.ExtractedStarPath),displayPixelSize,onEnhanced);}
         catch(Exception ex) when(IsOverlayFailure(ex)){_logger.Warning(ex,"Cannot show extracted particles for {Movie}",m.Name);return null;}
     }
     /// <summary>The overlay of <paramref name="particles"/>, read only when it is not written yet: its key names their revision.</summary>
@@ -251,7 +252,7 @@ public sealed partial class WarpSession
         // A new pixel size comes with new picks, whose revision is in the key. The average can share the micrograph's X size
         // (6 Å or more, an even side), so a view that knows which image it shows says so.
         bool own=onEnhanced??pixel==m.EnhancedPixelSize;double scaleX=own?1:m.EnhancedPixelSize/pixel,scaleY=own?1:m.EnhancedPixelSizeY/pixel;
-        key=Fingerprint(new{key,pixel,own}).ToString("x16");
+        key=StageKey.Fingerprint(new{key,pixel,own}).ToString("x16");
         string directory=Path.Combine(Identity.SessionDirectory,"overlays");Directory.CreateDirectory(directory);
         string path=Path.Combine(directory,$"{m.Id}-{kind}-{key}.star");if(File.Exists(path))return path;
         var rows=particles();

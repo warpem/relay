@@ -1,10 +1,8 @@
 using System.Text.Json;
 using System.Collections.Immutable;
 using System.Text.Json.Serialization;
-using System.Security.Cryptography;
-using System.Text;
-using System.Diagnostics;
 using Refund.Components.ThumbnailPanel;
+using Refund.Services.LiveSession;
 
 namespace Refund.Services.Warp;
 
@@ -45,14 +43,12 @@ public sealed partial class WarpSession : IDisposable
     private readonly List<WarpMovie> _movies=[];
     private ImmutableList<WarpMovie> _view=ImmutableList<WarpMovie>.Empty;
     private readonly HashSet<int> _changedRows=[];
-    private readonly Queue<string> _terminalFiles=[];
-    private readonly SemaphoreSlim _saveGate=new(1,1);
+    private readonly SessionStateFile _stateFile;
     private readonly CancellationTokenSource _lifetime=new();
     private Task _checkpointLoop;
-    private long _mutationVersion;
     private readonly Dictionary<string,WarpMovie> _byInput=new(StringComparer.Ordinal);
     private CancellationTokenSource _runCancellation;
-    private bool _disposed,_dirty,_plotDirty;
+    private bool _disposed,_plotDirty;
     private string _modelPath="";
     private int _lastTrainingCount;
     /// <summary>Denoising from a model older than this is outdated; set by <see cref="RedoDenoising"/>.</summary>
@@ -84,14 +80,14 @@ public sealed partial class WarpSession : IDisposable
     /// <summary>An export job is writing this session's selection.</summary>
     public bool Exporting {get{lock(_sync)return _exportOperations>0;}}
     /// <summary>The latest problem that needs attention (a failed run, training or checkpoint), or "".</summary>
-    public string Problem=>_checkpointProblem.Length>0?_checkpointProblem:_runProblem.Length>0?_runProblem:_trainingProblem.Length>0?_trainingProblem:_discoveryProblem.Length>0?_discoveryProblem:_halvesProblem;
-    private string _runProblem="",_checkpointProblem="",_discoveryProblem="";
+    public string Problem=>_stateFile.Failure is {} failure?"Checkpoint could not be saved: "+failure:_runProblem.Length>0?_runProblem:_trainingProblem.Length>0?_trainingProblem:_discoveryProblem.Length>0?_discoveryProblem:_halvesProblem;
+    private string _runProblem="",_discoveryProblem="";
     /// <summary>The last checkpoint save failed; what changed since <see cref="SavedAt"/> exists only in memory.</summary>
-    internal bool CheckpointFailing=>_checkpointProblem.Length>0;
+    internal bool CheckpointFailing=>_stateFile.Failure!=null;
     public DateTime? StartedAt {get;private set;}
     public DateTime? LastInputAt {get;private set;}
     public DateTime? LastResultAt {get;private set;}
-    public DateTime SavedAt {get;private set;}
+    public DateTime SavedAt=>_stateFile.SavedAt;
     public int CatalogVersion {get;private set;}
     public int PlotVersion {get;private set;}
     private volatile WarpCounts _counts=WarpCounts.Empty;
@@ -129,7 +125,6 @@ public sealed partial class WarpSession : IDisposable
     public int TrainingMoviesReady=>_counts.TrainingReady;
     public string DenoiserStatus=>!Settings.Denoise?"Off":Training?"Training denoiser":HasModel?$"Model v{Model}":$"Collecting movies to train the denoiser: {Math.Min(TrainingMoviesReady,Settings.TrainAfter):N0} of {Settings.TrainAfter:N0}";
     public static readonly string[] StatusNames=["Unprocessed","Partial","Ready","Outdated","Filtered","Kept","Excluded","Failed"];
-    private string CheckpointPath=>Path.Combine(Identity.SessionDirectory,"warp-mini.json");
     /// <summary>The session's <see cref="WarpSessionSummary"/>, saved beside its checkpoint for cards of unloaded sessions.</summary>
     public const string SummaryFile="warp-summary.json";
     /// <summary>What the card and header show, as of now.</summary>
@@ -160,14 +155,15 @@ public sealed partial class WarpSession : IDisposable
     {
         Identity=identity;_logger=logger;
         Directory.CreateDirectory(identity.SessionDirectory);
+        _stateFile=new(Path.Combine(identity.SessionDirectory,"warp-mini.json"),_sync,JsonOptions,logger);
         // Only a checkpoint that is not there makes a new session: File.Exists says false on any error (a stat that failed
         // just now), and the empty session's first save would replace the real checkpoint.
-        bool restore=true;try{File.GetAttributes(CheckpointPath);}catch(Exception ex) when(ex is FileNotFoundException or DirectoryNotFoundException){restore=false;}
+        bool restore=true;try{File.GetAttributes(_stateFile.Path);}catch(Exception ex) when(ex is FileNotFoundException or DirectoryNotFoundException){restore=false;}
         if(restore)
         {
             try
             {
-                var saved=JsonSerializer.Deserialize<WarpCheckpoint>(File.ReadAllText(CheckpointPath),JsonOptions);
+                var saved=JsonSerializer.Deserialize<WarpCheckpoint>(File.ReadAllText(_stateFile.Path),JsonOptions);
                 if(saved?.Schema!=1)throw new InvalidDataException("Unsupported Warp session checkpoint schema.");
                 // Paths are saved relative to the session's folder, so they move with it.
                 string root=identity.SessionDirectory;
@@ -189,7 +185,7 @@ public sealed partial class WarpSession : IDisposable
                 RefreshStates();
                 RestoreHistogram(saved.Histogram);
                 PublishRows();
-                SavedAt=File.GetLastWriteTimeUtc(CheckpointPath);
+                _stateFile.SavedAt=File.GetLastWriteTimeUtc(_stateFile.Path);
             }
             catch(Exception ex) when(ex is IOException or JsonException or InvalidDataException)
             { _logger.Error(ex,"Cannot restore Warp session {Session}",identity.Key);throw new InvalidDataException("Warp session checkpoint could not be restored; original file has been retained.",ex); }
@@ -201,11 +197,11 @@ public sealed partial class WarpSession : IDisposable
             _filters=ReadSavedFilters(identity.SessionDirectory)??new();
         }
         // While stopped, a histogram being built goes on without waiting, and the views it changes render at most once a
-        // second until it is done; saves follow CheckpointInterval either way.
+        // second until it is done; saves follow SessionStateFile.SaveInterval either way.
         _checkpointLoop=Task.Run(async()=>{try{bool more=false,unpublished=false;long published=Environment.TickCount64-1000;while(!_lifetime.IsCancellationRequested){if(!more)await Task.Delay(5000,_lifetime.Token);more=false;
             if(!Running){var pass=UpdateHistogramBatch();more=pass.More;unpublished|=pass.Changed;
                 if(unpublished&&(!more||Environment.TickCount64-published>=1000)){Publish();published=Environment.TickCount64;unpublished=false;}}
-            if(CheckpointDue())await SaveAsync();}}catch(OperationCanceledException){}catch(Exception ex){_logger.Error(ex,"Warp session checkpoint loop failed");}});
+            if(_stateFile.Due)await SaveAsync();}}catch(OperationCanceledException){}catch(Exception ex){_logger.Error(ex,"Warp session checkpoint loop failed");}});
     }
 
     /// <param name="save">Write the checkpoint before returning; DataManager passes false and calls <see cref="FlushAsync"/>
@@ -215,7 +211,7 @@ public sealed partial class WarpSession : IDisposable
         lock(_sync)
         {
             if(Running)throw new InvalidOperationException("Stop processing before changing settings.");
-            var (settingsBefore,gainBefore,defectsBefore,versionBefore)=(Settings,_gainRevision,_defectsRevision,_mutationVersion);
+            var (settingsBefore,gainBefore,defectsBefore,versionBefore)=(Settings,_gainRevision,_defectsRevision,_stateFile.Version);
             var error=ValidateSettings(settings);if(error!=null)throw new ArgumentException(error);
             var next=NormalizeSettings(settings) with{OutputPath=Path.Combine(Identity.SessionDirectory,"processing")};
             var nextKeys=KeysFor(next);
@@ -240,7 +236,7 @@ public sealed partial class WarpSession : IDisposable
             RefreshStates();
             // The same settings applied again (every Start does) leave nothing to write, unless something else is unsaved:
             // a save writes the whole catalog.
-            if(Settings!=settingsBefore||_gainRevision!=gainBefore||_defectsRevision!=defectsBefore||_mutationVersion!=versionBefore||_changedRows.Count>0)Save();
+            if(Settings!=settingsBefore||_gainRevision!=gainBefore||_defectsRevision!=defectsBefore||_stateFile.Version!=versionBefore||_changedRows.Count>0)Save();
         }
         if(save)SaveAsync().GetAwaiter().GetResult();
         Publish();
@@ -340,8 +336,8 @@ public sealed partial class WarpSession : IDisposable
     private ulong ModelKey=>ModelKeyFor(Settings);
     // Models trained before junk came from JunkNet erased objects found another way; they are retrained. Phase-plate inputs
     // are deconvolved with the fitted phase shift, so fitting it trains another model.
-    private static ulong ModelKeyFor(WarpSettings s)=>Fingerprint(new{DeconvolutionStrength,DeconvolutionFalloff,global::Warp.MovieDenoising.PreparationRevision,s.FitPhase,
-        Erasure=ErasesJunk(s)?Fingerprint(new{global::Warp.JunkNetTorch.Revision,global::Warp.MovieDenoising.JunkRevision}):0UL});
+    private static ulong ModelKeyFor(WarpSettings s)=>StageKey.Fingerprint(new{DeconvolutionStrength,DeconvolutionFalloff,global::Warp.MovieDenoising.PreparationRevision,s.FitPhase,
+        Erasure=ErasesJunk(s)?StageKey.Fingerprint(new{global::Warp.JunkNetTorch.Revision,global::Warp.MovieDenoising.JunkRevision}):0UL});
     /// <summary>Denoised movies whose model is older than the current one.</summary>
     public int OlderModelMovies=>_counts.OlderModel;
     /// <summary>Outdates denoising, picking and extraction for every movie denoised with an older model.</summary>
@@ -410,7 +406,7 @@ public sealed partial class WarpSession : IDisposable
         }
         _changedRows.Clear();
     }
-    private void Save(){PublishRows();_dirty=true;_mutationVersion++;}
+    private void Save(){PublishRows();_stateFile.MarkChanged();}
     /// <summary>The row with the session's files for it mapped; its raw movie (<see cref="WarpMovie.InputPath"/>) stays as it is.</summary>
     private static WarpMovie MapPaths(WarpMovie m,Func<string,string> map)=>m with
     {
@@ -419,61 +415,28 @@ public sealed partial class WarpSession : IDisposable
     };
     private async Task SaveAsync()
     {
-        await _saveGate.WaitAsync().ConfigureAwait(false);
-        try
+        var (outcome,error)=await _stateFile.SaveAsync(()=>
         {
-            WarpCheckpoint saved;long version;string[] terminalFiles;
-            lock(_sync)
-            {
-                if(!_dirty)return;
-                CountChangedRows();PublishRows();GetParticleHistogram();version=_mutationVersion;terminalFiles=_terminalFiles.ToArray();
-                saved=new(1,Settings,_view,_modelPath,Model,_lastTrainingCount,LastInputAt,LastResultAt,_filters,HistogramCheckpoint(),_modelPreparationKey,_minDenoiseModel,_gainRevision,_defectsRevision,_pendingTraining);
-            }
+            CountChangedRows();PublishRows();GetParticleHistogram();
+            return new WarpCheckpoint(1,Settings,_view,_modelPath,Model,_lastTrainingCount,LastInputAt,LastResultAt,_filters,HistogramCheckpoint(),_modelPreparationKey,_minDenoiseModel,_gainRevision,_defectsRevision,_pendingTraining);
+        },saved=>
+        {
             // The session's own files are saved relative to its folder, so the checkpoint holds when the space moves.
             // The rows are the published view's copies, so they map outside the lock.
             string root=Identity.SessionDirectory;
             string Relative(string path)=>WarpPaths.Relative(root,path);
-            saved=saved with
+            return saved with
             {
                 Settings=saved.Settings with{OutputPath=Relative(saved.Settings.OutputPath)},
                 Movies=saved.Movies.Select(m=>MapPaths(m,Relative)).ToArray(),
                 ModelPath=Relative(saved.ModelPath),
                 PendingTraining=saved.PendingTraining is {} pending?pending with{OutputModel=Relative(pending.OutputModel)}:null
             };
-            string temporary=CheckpointPath+".writing";var time=Stopwatch.StartNew();long bytes;
-            using(var stream=new FileStream(temporary,FileMode.Create,FileAccess.Write,FileShare.None,65536,true))
-            {await JsonSerializer.SerializeAsync(stream,saved,JsonOptions).ConfigureAwait(false);bytes=stream.Position;}
-            File.Move(temporary,CheckpointPath,true);
-            WriteSummary();
-            // A file that cannot be pruned is no reason to call the saved checkpoint failed.
-            foreach(string terminal in terminalFiles)try{File.Delete(terminal);}catch(Exception ex) when(ex is IOException or UnauthorizedAccessException){_logger.Warning(ex,"Could not prune compiled worker result {Path}",terminal);}
-            bool recovered;
-            lock(_sync){for(int i=0;i<terminalFiles.Length;i++)_terminalFiles.Dequeue();SavedAt=DateTime.UtcNow;_lastSave=Environment.TickCount64;recovered=_checkpointProblem.Length>0;_checkpointProblem="";if(version==_mutationVersion)_dirty=false;_checkpointInterval=CheckpointInterval(bytes,time.Elapsed);}
-            if(recovered)_logger.Information("Warp session {Session} checkpoint saved again",Identity.Key);
-        }
+        },WriteSummary).ConfigureAwait(false);
+        if(outcome==SaveOutcome.Recovered)_logger.Information("Warp session {Session} checkpoint saved again",Identity.Key);
         // Saves are retried every few seconds: only the first failure in a row is an error, so a folder gone for good does not flood the log.
-        catch(Exception ex) when(ex is IOException or UnauthorizedAccessException)
-        {
-            bool first;lock(_sync){first=_checkpointProblem.Length==0;_checkpointProblem="Checkpoint could not be saved: "+ex.Message;}
-            if(first)_logger.Error(ex,"Warp session {Session} checkpoint failed",Identity.Key);else _logger.Debug(ex,"Warp session {Session} checkpoint still failing",Identity.Key);
-        }
-        finally{_saveGate.Release();}
-    }
-    private TimeSpan _checkpointInterval=MinimumCheckpointInterval;
-    /// <summary>When this session last saved, by the local monotonic clock; null before its first save. <see cref="SavedAt"/>
-    /// can come from the shared filesystem's clock (a load), which may run ahead.</summary>
-    private long? _lastSave;
-    private bool CheckpointDue()=>_dirty&&(_lastSave is not {} saved||Environment.TickCount64-saved>=(long)_checkpointInterval.TotalMilliseconds);
-    internal static readonly TimeSpan MinimumCheckpointInterval=TimeSpan.FromSeconds(5),MaximumCheckpointInterval=TimeSpan.FromMinutes(1);
-    /// <summary>
-    /// How long the checkpoint loop waits after a save before the next: every save rewrites the whole catalog, so a large
-    /// one is written less often (about 2 MB/s on average at most, or a tenth of the time). Stopping, unloading and
-    /// applying settings still save at once; a crash loses at most this much, and processing redoes it.
-    /// </summary>
-    internal static TimeSpan CheckpointInterval(long bytes,TimeSpan duration)
-    {
-        var wait=TimeSpan.FromSeconds(bytes/2e6);if(wait<duration*10)wait=duration*10;
-        return wait<MinimumCheckpointInterval?MinimumCheckpointInterval:wait>MaximumCheckpointInterval?MaximumCheckpointInterval:wait;
+        else if(outcome==SaveOutcome.Failed)_logger.Error(error,"Warp session {Session} checkpoint failed",Identity.Key);
+        else if(outcome==SaveOutcome.StillFailing)_logger.Debug(error,"Warp session {Session} checkpoint still failing",Identity.Key);
     }
     private const string KeptFiltersFile="warp-filters.json";
     /// <summary>
@@ -504,15 +467,6 @@ public sealed partial class WarpSession : IDisposable
     {
         Directory.CreateDirectory(sessionDirectory);
         File.WriteAllText(Path.Combine(sessionDirectory,KeptFiltersFile),JsonSerializer.Serialize(filters,JsonOptions));
-    }
-    // Decimals are hashed by value: 2.7 and 2.70 are the same setting, as ChangedSettings compares them.
-    internal static ulong Fingerprint(object value)=>BitConverter.ToUInt64(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(value,FingerprintOptions))),0);
-    private static readonly JsonSerializerOptions FingerprintOptions=new(JsonOptions){Converters={new DecimalByValue()}};
-    private sealed class DecimalByValue:JsonConverter<decimal>
-    {
-        public override decimal Read(ref Utf8JsonReader reader,Type type,JsonSerializerOptions options)=>reader.GetDecimal();
-        // Division by one with the most decimal places drops trailing zeros.
-        public override void Write(Utf8JsonWriter writer,decimal value,JsonSerializerOptions options)=>writer.WriteNumberValue(value/1.0000000000000000000000000000m);
     }
     public void Dispose(){lock(_sync){if(_disposed)return;_disposed=true;_runCancellation?.Cancel();Save();}_lifetime.Cancel();_checkpointLoop.GetAwaiter().GetResult();SaveAsync().GetAwaiter().GetResult();}
 }

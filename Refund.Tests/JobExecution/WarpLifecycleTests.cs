@@ -8,6 +8,7 @@ using Refund.Jobs.Common.Notes.Note;
 using Refund.Jobs.Fs.Warp;
 using Refund.Services.Core.DataManager;
 using Refund.Services.Core.Repositories;
+using Refund.Services.LiveSession;
 using Refund.Services.Warp;
 using Warp;
 using Warp.Tools;
@@ -309,7 +310,7 @@ public sealed class WarpLifecycleTests
         var session = f.Manager.WarpSessions.GetOrCreate(f.Job.Identity, f.Job.Settings);
         AddExportableMovie(f, session, 0);
         session.Apply(session.Settings);
-        var gate = Field<SemaphoreSlim>(session, "_saveGate"); gate.Wait();
+        var gate = Field<SemaphoreSlim>(Field<SessionStateFile>(session, "_stateFile"), "_gate"); gate.Wait();
         Task clear;
         try
         {
@@ -471,7 +472,7 @@ public sealed class WarpLifecycleTests
         await using var f = await Fixture.Create();
         await f.Manager.ApplyWarpSettings(f.User, f.Job, new() { InputPath = f.Root });
         var session = f.Manager.WarpSessions.GetOrCreate(f.Job.Identity, f.Job.Settings);
-        var saving = Field<SemaphoreSlim>(session, "_saveGate");
+        var saving = Field<SemaphoreSlim>(Field<SessionStateFile>(session, "_stateFile"), "_gate");
         await saving.WaitAsync();
         Task applying;
         try
@@ -496,14 +497,15 @@ public sealed class WarpLifecycleTests
         await f.Manager.ApplyWarpSettings(f.User, f.Job, new() { InputPath = f.Root });
         var session = f.Manager.WarpSessions.GetOrCreate(f.Job.Identity, f.Job.Settings);
         // A save failing in a way the checkpoint does not catch itself: the job is queued by then, so the start succeeded.
-        var saving = Field<SemaphoreSlim>(session, "_saveGate");
+        var stateFile = Field<SessionStateFile>(session, "_stateFile");
+        var saving = Field<SemaphoreSlim>(stateFile, "_gate");
         var broken = new SemaphoreSlim(1, 1);
         broken.Dispose();
         int queued = 0;
         var subscription = f.Manager.JobQueued.Add(GroupName.Job(null, null, null), _ => { Interlocked.Increment(ref queued); return Task.CompletedTask; });
-        SetField(session, "_saveGate", broken);
+        SetField(stateFile, "_gate", broken);
         try { await f.Manager.StartWarpJob(f.User, f.Job, f.Queue.Id, 2); }
-        finally { SetField(session, "_saveGate", saving); }
+        finally { SetField(stateFile, "_gate", saving); }
         // Notifications reach observers on their own queue.
         WaitUntil(() => Volatile.Read(ref queued) == 1, "the start was announced");
         subscription.Unsubscribe();

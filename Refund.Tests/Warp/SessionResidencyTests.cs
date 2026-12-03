@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Refund.Jobs.Fs.Warp;
+using Refund.Services.LiveSession;
 using Refund.Services.Warp;
 using static Refund.Tests.Warp.WarpReflection;
 
@@ -129,7 +130,7 @@ public sealed class SessionResidencyTests : IDisposable
         Assert.Empty(_manager.LoadedSessions); // Reading the summary loaded nothing.
     }
 
-    private static SemaphoreSlim SaveGate(WarpSession session) => Field<SemaphoreSlim>(session, "_saveGate");
+    private static SemaphoreSlim SaveGate(WarpSession session) => Field<SemaphoreSlim>(Field<SessionStateFile>(session, "_stateFile"), "_gate");
     private static string Checkpoint(WarpSessionIdentity identity) => Path.Combine(identity.SessionDirectory, "warp-mini.json");
     // What clearing does to the folder once the session is gone (WarpJob.Clear).
     private static void ClearFolder(WarpSessionIdentity identity)

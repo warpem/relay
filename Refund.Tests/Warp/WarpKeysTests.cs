@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Reflection;
+using Refund.Services.LiveSession;
 using Refund.Services.Warp;
 using Warp;
 using Warp.Tools;
@@ -58,12 +59,12 @@ public sealed partial class SessionServiceTests
         try
         {
             if(new DirectoryInfo(held).UnixFileMode.HasFlag(UnixFileMode.UserWrite))return;
-            Field<Queue<string>>(f.Session,"_terminalFiles").Enqueue(result);
+            Field<SessionStateFile>(f.Session,"_stateFile").DeleteAfterSave(result);
             // Unlinking a file from a folder that is not writable is refused (UnauthorizedAccessException), not an I/O error.
             f.Session.Apply(f.Session.Settings with{CtfMax=f.Session.Settings.CtfMax+1});
             if(!File.Exists(result))return; // permissions are not enforced (running as root)
             Assert.False(f.Session.CheckpointFailing,f.Session.Problem);
-            Assert.Empty(Field<Queue<string>>(f.Session,"_terminalFiles"));
+            Assert.Empty(Field<Queue<string>>(Field<SessionStateFile>(f.Session,"_stateFile"),"_deleteAfterSave"));
         }
         finally{File.SetUnixFileMode(held,mode);}
     }

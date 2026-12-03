@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Reflection;
+using Refund.Services.LiveSession;
 using Refund.Services.Warp;
 using Warp.Workers.Queue;
 using Warp.Workers;
@@ -198,9 +199,9 @@ public sealed partial class SessionServiceTests
         using var f=new Fixture();
         await (Task)Invoke(f.Session,"SaveAsync")!;DateTime saved=f.Session.SavedAt;int plot=f.Session.PlotVersion;
         Invoke(f.Session,"RefreshStates");Invoke(f.Session,"Publish");
-        Assert.False(Field<bool>(f.Session,"_dirty"));Assert.Equal(plot,f.Session.PlotVersion);
+        Assert.False(Field<bool>(Field<SessionStateFile>(f.Session,"_stateFile"),"_dirty"));Assert.Equal(plot,f.Session.PlotVersion);
         await (Task)Invoke(f.Session,"SaveAsync")!;Assert.Equal(saved,f.Session.SavedAt);
-        f.Session.FilterMetric("motion-max",3);Assert.True(Field<bool>(f.Session,"_dirty"));Assert.True(f.Session.PlotVersion>plot);
+        f.Session.FilterMetric("motion-max",3);Assert.True(Field<bool>(Field<SessionStateFile>(f.Session,"_stateFile"),"_dirty"));Assert.True(f.Session.PlotVersion>plot);
     }
     [Fact]
     public void TenThousandRowsReuseUnchangedSnapshotsAcrossConsumers()
@@ -296,7 +297,7 @@ public sealed partial class SessionServiceTests
     public async Task ForcedCheckpointDoesNotCaptureTheCallingCircuitContext()
     {
         using var f = new Fixture();
-        var gate = Field<SemaphoreSlim>(f.Session, "_saveGate");
+        var gate = Field<SemaphoreSlim>(Field<SessionStateFile>(f.Session, "_stateFile"), "_gate");
         await gate.WaitAsync();
         var callbacks = new System.Collections.Concurrent.ConcurrentQueue<Action>();
         var originalContext = SynchronizationContext.Current;
@@ -872,7 +873,7 @@ public sealed partial class SessionServiceTests
     {
         using var f=new Fixture();InstallModel(f.Session,f.Root,2);var movie=f.AddMovie();movie.DenoiseModel=2;
         // The key a model trained with the earlier detector's erasure recorded.
-        SetField(f.Session,"_modelPreparationKey",WarpSession.Fingerprint(new{WarpSession.DeconvolutionStrength,WarpSession.DeconvolutionFalloff}));
+        SetField(f.Session,"_modelPreparationKey",StageKey.Fingerprint(new{WarpSession.DeconvolutionStrength,WarpSession.DeconvolutionFalloff}));
         f.Session.Apply(f.Session.Settings with{CtfMax=f.Session.Settings.CtfMax+1});
         f.Manager.Remove(f.Identity);var restored=f.Manager.GetOrCreate(f.Identity);
         Assert.False(restored.HasModel);
