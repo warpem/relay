@@ -12,6 +12,7 @@ using Microsoft.JSInterop;
 using Refund.DataModel;
 using Refund.DataModel.ReadOnly;
 using Refund.Jobs.Fs.Warp;
+using Refund.Jobs.LiveSession;
 using Refund.Services;
 using Refund.Services.Core.DataManager;
 using Refund.Services.Core.Session;
@@ -176,7 +177,7 @@ public sealed class WarpExpandedViewTests
         string card = await h.RenderAsync<WarpCardContent>(new() { [nameof(WarpCardContent.Job)] = h.Job });
         Assert.DoesNotContain("of 4 running", card);
         job.Status = JobStatus.Clearing;
-        Assert.Null(WarpSessionText.Workers(h.Job));
+        Assert.Null(SessionText.Workers(h.Job));
     }
 
     // The service reports the job now open; another Warp job's view replaces this one, which must not take that job.
@@ -190,7 +191,7 @@ public sealed class WarpExpandedViewTests
         Assert.Equal(other.Id, h.Relay.Job?.Id);
 
         await h.CallAsync(h.View, "JobUpdated");
-        Assert.Equal(h.Job.Id, Field<ReadOnlyWarpJob>(h.View, "_job").Id);
+        Assert.Equal(h.Job.Id, Property<ReadOnlyWarpJob>(h.View, "Job").Id);
     }
 
     [Fact]
@@ -254,7 +255,7 @@ public sealed class WarpExpandedViewTests
         await using var h = await Harness.CreateAsync();
         await h.OpenAsync();
         var view = h.View;
-        var jobUpdated = typeof(WarpExpandedView).GetMethod("JobUpdated", BindingFlags.Instance | BindingFlags.NonPublic)!.CreateDelegate<Func<Task>>(view);
+        var jobUpdated = Method(typeof(WarpExpandedView), "JobUpdated", 0).CreateDelegate<Func<Task>>(view);
         // As a clear does: the next session for the job is a new one.
         h.Manager.WarpSessions.Remove(h.Job.Identity);
         await h.Dispatch(() => view.DisposeAsync().AsTask());
@@ -272,7 +273,7 @@ public sealed class WarpExpandedViewTests
         await using var h = await Harness.CreateAsync();
         await h.OpenAsync();
         var old = h.Session;
-        var jobUpdated = typeof(WarpExpandedView).GetMethod("JobUpdated", BindingFlags.Instance | BindingFlags.NonPublic)!.CreateDelegate<Func<Task>>(h.View);
+        var jobUpdated = Method(typeof(WarpExpandedView), "JobUpdated", 0).CreateDelegate<Func<Task>>(h.View);
         h.Manager.WarpSessions.Remove(h.Job.Identity);
 
         using var entered = new ManualResetEventSlim();
@@ -534,7 +535,7 @@ public sealed class WarpExpandedViewTests
         }
         finally { removal.Dispose(); }
         await h.CallAsync(h.View, "JobUpdated");
-        Assert.NotNull(Field<WarpSession>(h.View, "Session"));
+        Assert.NotNull(Property<WarpSession>(h.View, "Session"));
         Assert.DoesNotContain("The session is being removed.", await h.HtmlAsync());
 
         // An open view whose session is removed keeps showing it until it can lease the next one.
@@ -558,12 +559,12 @@ public sealed class WarpExpandedViewTests
         Directory.CreateDirectory(h.Job.Identity.SessionDirectory);
         await File.WriteAllTextAsync(checkpoint, "{ not json");
         await h.OpenAsync();
-        Assert.Null(Field<WarpSession>(h.View, "Session"));
+        Assert.Null(Property<WarpSession>(h.View, "Session"));
         Assert.Contains("The session could not be loaded: ", await h.HtmlAsync());
 
         File.Delete(checkpoint);
         await h.CallAsync(h.View, "JobUpdated");
-        Assert.NotNull(Field<WarpSession>(h.View, "Session"));
+        Assert.NotNull(Property<WarpSession>(h.View, "Session"));
         Assert.DoesNotContain("The session could not be loaded", await h.HtmlAsync());
     }
 
@@ -587,6 +588,19 @@ public sealed class WarpExpandedViewTests
         return (Regex.IsMatch(match.Value, "\\sdisabled[\\s>=]"), title.Success ? System.Net.WebUtility.HtmlDecode(title.Groups[1].Value) : "");
     }
 
+    /// <summary>A property of <paramref name="target"/>'s type or one it inherits, public or not (not private to a base type).</summary>
+    private static T Property<T>(object target, string name) =>
+        (T)target.GetType().GetProperty(name, BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)!.GetValue(target)!;
+
+    /// <summary>The instance method of <paramref name="type"/> or the nearest base type that declares it, public or not.</summary>
+    private static MethodInfo Method(Type type, string name, int parameters)
+    {
+        for (var t = type; t != null; t = t.BaseType)
+            if (t.GetMethods(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.DeclaredOnly)
+                    .SingleOrDefault(m => m.Name == name && m.GetParameters().Length == parameters) is { } method) return method;
+        throw new MissingMethodException(type.Name, name);
+    }
+
     private static Delegate[] ChangedHandlers(WarpSession session) =>
         typeof(WarpSession).GetField(nameof(WarpSession.Changed), BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(session) is Delegate d ? d.GetInvocationList() : [];
 
@@ -608,7 +622,7 @@ public sealed class WarpExpandedViewTests
         public List<IComponent> Created => _activator.Created;
         public RelaySession Relay { get; private set; } = null!;
         /// <summary>The session the view shows.</summary>
-        public WarpSession Session => Field<WarpSession>(View, "Session");
+        public WarpSession Session => Property<WarpSession>(View, "Session");
 
         /// <param name="execute">Keep the execution daemon, so queued jobs run; otherwise the tests drive the session themselves.</param>
         public static async Task<Harness> CreateAsync(bool execute = false)
@@ -659,8 +673,7 @@ public sealed class WarpExpandedViewTests
         {
             await _renderer.Dispatcher.InvokeAsync(async () =>
             {
-                var result = component.GetType().GetMethods(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)
-                    .Single(m => m.Name == method && m.GetParameters().Length == args.Length).Invoke(component, args);
+                var result = Method(component.GetType(), method, args.Length).Invoke(component, args);
                 if (result is Task task) await task;
             });
             await _renderer.Dispatcher.InvokeAsync(() => _root!.Value.QuiescenceTask);

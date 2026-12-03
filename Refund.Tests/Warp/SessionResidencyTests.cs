@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Refund.Jobs.Fs.Warp;
+using Refund.Jobs.LiveSession;
 using Refund.Services.LiveSession;
 using Refund.Services.Warp;
 using static Refund.Tests.Warp.WarpReflection;
@@ -254,7 +255,7 @@ public sealed class SessionResidencyTests : IDisposable
         Assert.False(summary.Running);
         Assert.False(summary.Training);
         Assert.Null(summary.ProcessingRate);
-        Assert.Null(WarpSessionText.Rate(summary));
+        Assert.Null(SessionText.Rate(summary.ProcessingRate));
         Assert.DoesNotContain("Training", WarpSessionText.Denoiser(summary));
         Assert.Equal(2, summary.Received);
         Assert.Empty(_manager.LoadedSessions);

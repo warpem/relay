@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text.Json.Nodes;
 using Refund.Jobs.Fs.Warp;
+using Refund.Jobs.LiveSession;
 using Refund.Services.LiveSession;
 using Refund.Services.Warp;
 using static Refund.Tests.Warp.WarpReflection;
@@ -255,7 +256,7 @@ public sealed class WarpCurationTests
         Assert.Equal("Failed",f.Session.Status(failed));
         var summary=f.Session.Summary;
         Assert.Equal((1,0,0),(summary.Failed,summary.Outdated,summary.Pending));
-        Assert.Equal("caught up",WarpSessionText.Queue(summary with{Running=true}));
+        Assert.Equal("caught up",SessionText.Queue(true,summary.Pending,summary.Outdated));
     }
     [Fact]
     public void ParticlesOfOutdatedExtractionsAreNotCounted()

@@ -2,6 +2,7 @@
 @using Refund.Services.Core.DataManager
 @using Refund.DataModel
 @using Refund.DataModel.ReadOnly
+@using Refund.Jobs.LiveSession
 @inject DataManager DataManager
 @implements IDisposable
 
@@ -38,16 +39,16 @@ else if (_summary is { } summary)
             }
         </ul>
         <dl class="card-stats">
-            <div><dt>Last input</dt><dd>@WarpSessionText.Age(summary.LastInputAt)</dd></div>
-            <div><dt>Queue</dt><dd>@WarpSessionText.Queue(summary)</dd></div>
+            <div><dt>Last input</dt><dd>@SessionText.Age(summary.LastInputAt)</dd></div>
+            <div><dt>Queue</dt><dd>@SessionText.Queue(summary.Running, summary.Pending, summary.Outdated)</dd></div>
             <div><dt>Denoiser</dt><dd>@WarpSessionText.Denoiser(summary)</dd></div>
             @* The pie's centre already counts the movies received; while processing owns workers, their health is shown here instead. *@
-            @if (WarpSessionText.Workers(_job) is { } workers)
+            @if (SessionText.Workers(_job) is { } workers)
             {
-                <div class="@(WarpSessionText.WorkersShort(_job) ? "warning" : null)" title="@WorkersTitle"><dt>Workers</dt><dd>@workers</dd></div>
+                <div class="@(SessionText.WorkersShort(_job) ? "warning" : null)" title="@WorkersTitle"><dt>Workers</dt><dd>@workers</dd></div>
             }
             else { <div><dt>Received</dt><dd>@summary.Received.ToString("N0")</dd></div> }
-            <div><dt>Processed</dt><dd>@summary.Complete.ToString("N0")@if (WarpSessionText.Rate(summary) is { } rate) { <small>@rate</small> }</dd></div>
+            <div><dt>Processed</dt><dd>@summary.Complete.ToString("N0")@if (SessionText.Rate(summary.ProcessingRate) is { } rate) { <small>@rate</small> }</dd></div>
             <div><dt>Accepted</dt><dd>@summary.Accepted.ToString("N0")</dd></div>
             <div><dt>Particles</dt><dd>@summary.ParticleCount.ToString("N0")</dd></div>
             @if (summary.Failed > 0) { <div class="danger"><dt>Failed</dt><dd>@summary.Failed.ToString("N0")</dd></div> }
@@ -78,7 +79,7 @@ else
     }
 
     // The rest of the pool and, when execution reports one, its problem.
-    private string WorkersTitle => string.IsNullOrWhiteSpace(_job.ExecutionWarning) ? WarpSessionText.WorkerDetail(_job) : $"{WarpSessionText.WorkerDetail(_job)}. {_job.ExecutionWarning}";
+    private string WorkersTitle => string.IsNullOrWhiteSpace(_job.ExecutionWarning) ? SessionText.WorkerDetail(_job) : $"{SessionText.WorkerDetail(_job)}. {_job.ExecutionWarning}";
 
     // A cleared or deleted session has no data to show; a new one exists once processing starts again.
     private void Load() => _summary = _job == null || _job.Status is JobStatus.Clearing or JobStatus.Deleted ? null : DataManager.WarpSessions.GetSummary(_job.Identity);

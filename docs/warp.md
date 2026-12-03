@@ -4,7 +4,7 @@ Create **Frame-series → Motion & CTF → Warp**, then open its expanded view. 
 
 ## Execution and persistence
 
-`DataManager.WarpSessions` owns one central session per project/space/job. Browser circuits keep only their view, selection, and draft settings. The session publishes compact movie records, not retained `Warp.Movie` objects. Full metadata and particle coordinates are loaded for the selected item or export as needed.
+`DataManager.WarpSessions` owns one central session per project/space/job. The parts a live session needs regardless of its data — session manager and leases, file listing, task dispatch, stage-key chaining, saved state file, model versions — live in `Refund/Services/LiveSession`, with the job base and view plumbing in `Refund/Jobs/LiveSession`; `WarpSession` composes them under its own lock. Browser circuits keep only their view, selection, and draft settings. The session publishes compact movie records, not retained `Warp.Movie` objects. Full metadata and particle coordinates are loaded for the selected item or export as needed.
 
 Each Start creates a normal Relay local execution attempt. Its `IPooledJob` worker group uses the existing scheduler submission, cancellation, and resizing machinery. The local manager dispatches typed `WorkerCommands` through `Warp.Workers.Queue.TaskQueue` and keeps `Scheduler.Tick()` running during acquisition gaps. The asynchronous manager does not occupy a local processing slot, so export jobs can run even when Relay has one local slot. There is no second cluster-side manager or copied desktop queue.
 
