@@ -276,6 +276,23 @@ public class FileService
 }
 ```
 
+## Building and Deploying
+
+### Submodules
+
+`Warp/`, `ElkSharp/` and `Emoji/fluentui-emoji` are git submodules. A fresh `git worktree` does not
+check them out, so run `git submodule update --init` in the worktree before building.
+
+- **Emoji**: `Emoji/Emoji.csproj` generates `EmojiLibrary.ByGlyph` at build time from the
+  `fluentui-emoji/assets/**/metadata.json` files. With the submodule missing the build still
+  succeeds but produces an empty table (`Emoji.dll` is tiny). The app then starts
+  normally but opening the "new project" dialog crashes: `EmojiLibrary.GetRandom()` throws
+  `ArgumentOutOfRangeException` on the empty list.
+- **Warp**: after pulling, run `git submodule update` so `Warp/` matches the commit `main` records.
+  A stale checkout fails to compile with API errors in `Refund/Services/Warp/`.
+
+Before deploying a build, check that `Emoji.dll` in the publish output isn't suspiciously small.
+
 ## Domain-Specific Terms
 
 | Term | Description |

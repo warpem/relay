@@ -90,6 +90,7 @@ public class JobTaxonomyTests
         ["ThresholdStatistics"]    = "Common.Tools.Threshold statistics",
         ["ExpandSymmetry"]         = "Common.Tools.Expand symmetry",
         ["DeduplicateParticles"]   = "Common.Tools.Deduplicate particles",
+        ["RelayDeduplicateParticles"] = "Common.Tools.Deduplicate particles (Relay)",
         ["Note"]                   = "Common.Notes.Note",
         ["Vibe"]                   = "Common.Notes.Vibe",
     };
