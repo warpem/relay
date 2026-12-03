@@ -55,9 +55,9 @@ public sealed partial class SessionServiceTests
     {
         using var f=new Fixture();InstallModel(f.Session,f.Root,1);var movies=new[]{f.Unprocessed(),f.Unprocessed()};
         var layout=f.Layout;Directory.Delete(layout.Pending);
-        var error=Assert.Throws<System.Reflection.TargetInvocationException>(()=>Invoke(f.Session,"Dispatch",new TaskQueue(layout),CancellationToken.None));
+        var error=Assert.Throws<System.Reflection.TargetInvocationException>(()=>Invoke(f.Session,"Dispatch",CancellationToken.None));
         Assert.IsAssignableFrom<IOException>(error.InnerException);
-        Assert.Empty(Field<IDictionary>(f.Session,"_inflight"));Assert.All(movies,m=>Assert.Equal("",m.ActiveStage));
+        Assert.Empty(InFlight(f.Session));Assert.All(movies,m=>Assert.Equal("",m.ActiveStage));
         // Written next time.
         Directory.CreateDirectory(layout.Pending);f.Dispatch();
         Assert.Equal(2,f.PendingTasks().Length);Assert.All(movies,m=>Assert.NotEqual("",m.ActiveStage));
@@ -82,7 +82,7 @@ public sealed partial class SessionServiceTests
         using var f=new Fixture();var movie=f.AddMovie();File.WriteAllText(movie.InputPath,"raw");var source=new FileInfo(movie.InputPath);
         movie.SourceLength=source.Length;movie.SourceWriteTicks=source.LastWriteTimeUtc.Ticks;movie.Completed.Clear();movie.Done=0;
         var layout=f.Layout;f.Dispatch();
-        string task=(string)Field<IDictionary>(f.Session,"_inflight").Keys.Cast<object>().Single();
+        string task=(string)InFlight(f.Session).Keys.Cast<object>().Single();
         File.AppendAllText(movie.InputPath,"changed");File.WriteAllText(Path.Combine(layout.Poisoned,task+".json"),"{ cut short");
         f.Collect();
         Assert.False(movie.Failed);Assert.False(movie.InputReady);Assert.Empty(movie.Completed);Assert.Equal("",movie.ActiveStage);
@@ -93,8 +93,8 @@ public sealed partial class SessionServiceTests
         using var f=new Fixture();f.Session.Apply(f.Session.Settings with{TrainCount=1});var movie=f.AddMovie();movie.TrainingPairReady=true;
         SetField(f.Session,"_trainRequested",true);
         var layout=f.Layout;Directory.Delete(layout.Pending);
-        Assert.Throws<System.Reflection.TargetInvocationException>(()=>Invoke(f.Session,"Dispatch",new TaskQueue(layout),CancellationToken.None));
-        Assert.False(f.Session.Training);Assert.Empty(Field<IDictionary>(f.Session,"_inflight"));
+        Assert.Throws<System.Reflection.TargetInvocationException>(()=>Invoke(f.Session,"Dispatch",CancellationToken.None));
+        Assert.False(f.Session.Training);Assert.Empty(InFlight(f.Session));
         Assert.Null(typeof(WarpSession).GetField("_pendingTraining",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!.GetValue(f.Session));
         Assert.True(Field<bool>(f.Session,"_trainRequested"));
         Directory.CreateDirectory(layout.Pending);f.Dispatch();

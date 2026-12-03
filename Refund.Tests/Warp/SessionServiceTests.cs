@@ -157,7 +157,7 @@ public sealed partial class SessionServiceTests
         movie.SourceLength=source.Length;movie.SourceWriteTicks=source.LastWriteTimeUtc.Ticks;
         movie.Completed.Clear();movie.Done=0;
         f.Dispatch();
-        var pending=Field<System.Collections.IDictionary>(f.Session,"_inflight");string task=(string)pending.Keys.Cast<object>().Single();
+        var pending=InFlight(f.Session);string task=(string)pending.Keys.Cast<object>().Single();
         if(sourceChanged){File.AppendAllText(movie.InputPath,"changed");f.Finished(task);}
         else f.Finished(task,"GPU worker failed");
         f.Collect();
@@ -771,7 +771,7 @@ public sealed partial class SessionServiceTests
         var layout=f.Layout;var queue=new TaskQueue(layout);
         // A movie task already waiting when training is queued is taken back; none are issued while it trains.
         var earlier=new TaskItem{TaskId="earlier-movie",Stage="motion"};queue.Enqueue(earlier);
-        var inflight=Field<System.Collections.IDictionary>(f.Session,"_inflight");var type=inflight.GetType().GetGenericArguments()[1];
+        var inflight=InFlight(f.Session);var type=inflight.GetType().GetGenericArguments()[1];
         inflight["earlier-movie"]=Activator.CreateInstance(type,waiting.Index,"motion",0UL,"",0L,0L,null,0,false)!;waiting.ActiveStage="motion";
         f.Dispatch();
         Assert.Equal("train",Assert.Single(f.PendingTasks()).Stage);Assert.Equal("",waiting.ActiveStage);
@@ -847,7 +847,7 @@ public sealed partial class SessionServiceTests
         var train=Assert.Single(f.PendingTasks(),t=>t.Stage=="train");
         Assert.Equal(Noise2MicTorch.PretrainedModel,train.Main.Single(c=>c.Name==WorkerCommandNames.TrainMovieDenoiser).Content[2]);
         string model=Path.Combine(f.Root,"trained.pt");File.WriteAllText(model,"model");
-        var inflight=Field<System.Collections.IDictionary>(f.Session,"_inflight");
+        var inflight=InFlight(f.Session);
         object pendingTrain=Activator.CreateInstance(inflight.GetType().GetGenericArguments()[1],-1,"train",ModelKeyOf(f.Session),model,0L,0L,null,0,false)!;
         inflight.Clear();inflight["train-task"]=pendingTrain;f.Finished("train-task");
         f.Collect();Invoke(f.Session,"RefreshStates");
@@ -1032,7 +1032,7 @@ public sealed partial class SessionServiceTests
         f.Dispatch();
         Assert.DoesNotContain(Assert.Single(f.PendingTasks()).Main,c=>c.Name==WorkerCommandNames.MovieDenoise);
         string model=Path.Combine(f.Root,"trained.pt");File.WriteAllText(model,"model");
-        var inflight=Field<System.Collections.IDictionary>(f.Session,"_inflight");
+        var inflight=InFlight(f.Session);
         var trainType=inflight.GetType().GetGenericArguments()[1];
         object pendingTrain=Activator.CreateInstance(trainType,-1,"train",ModelKeyOf(f.Session),model,0L,0L,null,0,false)!;
         inflight["train-task"]=pendingTrain;f.Finished("train-task");
@@ -1053,6 +1053,8 @@ public sealed partial class SessionServiceTests
         var error=Assert.Throws<TargetInvocationException>(()=>Invoke(f.Session,"ReadResult",movie,"junk")).InnerException;
         Assert.IsType<InvalidDataException>(error);Assert.Contains("cannot be read",error!.Message);
     }
+    /// <summary>The tasks the session has in flight, by task id, each with its record.</summary>
+    private static System.Collections.IDictionary InFlight(WarpSession session)=>Field<System.Collections.IDictionary>(Field<object>(session,"_dispatcher"),"_inflight");
     private static T Field<T>(object obj,string name)=>(T)obj.GetType().GetField(name,BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(obj)!;
     private static void SetField(object obj,string name,object value)=>obj.GetType().GetField(name,BindingFlags.Instance|BindingFlags.NonPublic)!.SetValue(obj,value);
     private static object? Invoke(object obj,string name,params object[] args)=>obj.GetType().GetMethod(name,BindingFlags.Instance|BindingFlags.NonPublic)!.Invoke(obj,args);
@@ -1096,8 +1098,8 @@ public sealed partial class SessionServiceTests
         /// <summary>The task queue, its folders made at first use.</summary>
         public QueueLayout Layout{get{if(_layout==null){_layout=new(Identity.QueueDirectory);_layout.EnsureDirectories();}return _layout;}}
         private QueueLayout? _layout;
-        public void Dispatch(WarpSession? session=null)=>Invoke(session??Session,"Dispatch",new TaskQueue(Layout),CancellationToken.None);
-        public void Collect()=>Invoke(Session,"CollectCompletions",Layout,CancellationToken.None);
+        public void Dispatch(WarpSession? session=null){_=Layout;Invoke(session??Session,"Dispatch",CancellationToken.None);}
+        public void Collect(){_=Layout;Invoke(Session,"CollectCompletions",CancellationToken.None);}
         public string[] PendingStages(WarpMovie movie)=>(string[])Invoke(Session,"PendingStages",movie)!;
         public TaskItem Task()=>(TaskItem)Invoke(Session,"MakeTask","motion",0,Array.Empty<global::Warp.Tools.NamedSerializableObject>())!;
         public void OutputFolders()=>Directory.CreateDirectory(Path.Combine(Session.Settings.OutputPath,"input"));

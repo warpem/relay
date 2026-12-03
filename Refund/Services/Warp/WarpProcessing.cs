@@ -7,7 +7,6 @@ using Warp;
 using Warp.Tools;
 using Warp.Workers;
 using Warp.Workers.Queue;
-using Warp.Workers.Scheduling;
 using Refund.Services.LiveSession;
 
 namespace Refund.Services.Warp;
@@ -15,7 +14,7 @@ public sealed partial class WarpSession
 {
     private static readonly string[] StageOrder=["motion","average","junk","ctf","denoise","pick","extract"];
     private Dictionary<string,ulong> _stageKeys=[];
-    private readonly Dictionary<string,PendingTask> _inflight=[];
+    private readonly TaskDispatcher<PendingTask> _dispatcher;
     private readonly Dictionary<string,(long Length,long WriteTicks,DateTime Observed)> _candidates=new(StringComparer.Ordinal);
     private IEnumerator<string> _discovery;
     private DateTime _nextDiscovery;
@@ -43,8 +42,6 @@ public sealed partial class WarpSession
     /// records results (the revision moves on), a movie that gave none for that key is not asked again.
     /// </summary>
     private readonly Dictionary<int,(ulong Key,long Revision)> _halvesTried=[];
-    /// <summary>Tasks that could not be taken back, logged once each: a withdrawal is tried again every tick.</summary>
-    private readonly HashSet<string> _unwithdrawn=[];
     private string _trainingProblem="",_halvesProblem="";
     /// <summary>The training in flight, saved so a later start can settle it (see <see cref="ResumeTraining"/>).</summary>
     private WarpPendingTraining _pendingTraining;
@@ -185,10 +182,6 @@ public sealed partial class WarpSession
     /// installation), the chosen file, or null to train from scratch.
     /// </summary>
     internal static string StartingModel(WarpSettings s)=>s.PretrainedDenoiser?Noise2MicTorch.PretrainedModel:string.IsNullOrWhiteSpace(s.DenoiserStart)?null:s.DenoiserStart;
-    /// <summary>How long the task queue may stay unreadable before processing stops; workers give up on a silent coordinator after 2 minutes.</summary>
-    internal static readonly TimeSpan QueueFailureTolerance=TimeSpan.FromMinutes(5);
-    /// <summary>How long a stop waits for the manager heartbeat's current queue call; one hung on the filesystem is left behind.</summary>
-    internal static readonly TimeSpan HeartbeatStopTimeout=TimeSpan.FromSeconds(10);
     internal async Task RunAsync(WarpSettings settings,CancellationToken cancellationToken)
     {
         lock(_sync)
@@ -200,104 +193,62 @@ public sealed partial class WarpSession
             // Folders first: settings taken without their stage keys would compare results against the old settings' keys.
             Directory.CreateDirectory(next.OutputPath);Directory.CreateDirectory(Path.Combine(next.OutputPath,"input"));
             Settings=next;RecomputeStageKeys();AdoptKeysOfLinkedFiles();StartedAt=DateTime.UtcNow;_completions.Clear();Training=false;_trainingFailed=false;
-            _runId=Guid.NewGuid().ToString("N");_inflight.Clear();ResumeTraining();PruneModels();RefreshStates();_runCancellation=CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            _runId=Guid.NewGuid().ToString("N");_dispatcher.Clear();ResumeTraining();PruneModels();RefreshStates();_runCancellation=CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             // Running last: whatever fails after it goes through the cleanup below.
             _nextDiscovery=DateTime.MinValue;_runProblem=_discoveryProblem=_trainingProblem=_halvesProblem="";Running=true;Save();
         }
         Publish();
-        var token=_runCancellation.Token;Exception tickFailure=null;Scheduler scheduler=null;Thread ticker=null;TaskQueue queue=null;string[] unclaimed;
-        var stopTicking=CancellationTokenSource.CreateLinkedTokenSource(token);var stop=stopTicking.Token;
+        var token=_runCancellation.Token;string[] unclaimed;
         try
         {
             // A queue that cannot be made (permissions, NFS, a file in its place) must not leave the session running.
-            var layout=new QueueLayout(Identity.QueueDirectory);layout.EnsureDirectories();
-            queue=new TaskQueue(layout);
-            // Relay's scheduler places the workers, and replacements land on the same nodes again: excluding a node only
-            // makes its workers quit while the pool's submissions run out. A failing task still gives up after its retries.
-            scheduler=new Scheduler(layout,queue,new ExternalProvisioner(),1,logDir:Path.Combine(Identity.SessionDirectory,"logs"),hostBlacklistEnabled:false);
-            // The manager heartbeat ticks on its own thread: the loop below can block on the movie folder (a hung mount), and
-            // workers give up on a silent manager after 2 minutes. Only that thread uses the scheduler until it is joined.
-            var run=_runCancellation;
-            ticker=new Thread(()=>
-            {
-                DateTime? failingSince=null,lastWarning=null;
-                while(!stop.IsCancellationRequested)
-                {
-                    // A queue call that fails while the run stops is no failure of the run: the stop was asked for.
-                    try{scheduler.Tick();failingSince=lastWarning=null;}
-                    catch(Exception ex)
-                    {
-                        if(stop.IsCancellationRequested)return;
-                        if(ex is not IOException io||QueueFailedTooLong(io,ref failingSince,ref lastWarning)){Volatile.Write(ref tickFailure,ex);run.Cancel();return;}
-                    }
-                    stop.WaitHandle.WaitOne(1000);
-                }
-            }){IsBackground=true,Name="Warp manager heartbeat"};
-            ticker.Start();
-            DateTime? queueFailingSince=null,lastQueueWarning=null;
+            _dispatcher.Start(_runCancellation);
+            var queueFailures=new QueueFailures(Identity.Key,_logger);
             while(true)
             {
                 token.ThrowIfCancellationRequested();
                 try
                 {
                     DiscoverBatch(token);
-                    CollectCompletions(layout,token);
-                    Dispatch(queue,token);
+                    CollectCompletions(token);
+                    Dispatch(token);
                     lock(_sync)
                     {
                         token.ThrowIfCancellationRequested();
                         UpdateTrainingProgress();
                         if(_changedRows.Count>0||_processingChanged){RefreshStates();Save();_processingChanged=false;}
                     }
-                    if(queueFailingSince is {} since)_logger.Information("Warp session {Session}: the task queue is readable again after {Seconds:N0} s",Identity.Key,(DateTime.UtcNow-since).TotalSeconds);
-                    queueFailingSince=lastQueueWarning=null;
+                    queueFailures.Reached(true);
                 }
                 // The queue lives on a shared filesystem that workers on other hosts change all the time; over NFS, reading a
                 // folder while it changes can fail ("Stale file handle"). Every step above can be repeated, so the next tick
                 // tries again; only a queue that stays unreadable stops processing.
-                catch(IOException ex) when(!token.IsCancellationRequested){if(QueueFailedTooLong(ex,ref queueFailingSince,ref lastQueueWarning))throw;}
+                catch(IOException ex) when(!token.IsCancellationRequested){if(queueFailures.TooLong(ex))throw;}
                 UpdateHistogramBatch();
                 Publish();
                 await Task.Delay(1000,token);
             }
         }
-        catch(OperationCanceledException) when(token.IsCancellationRequested&&Volatile.Read(ref tickFailure)==null) { }
+        catch(OperationCanceledException) when(token.IsCancellationRequested&&_dispatcher.HeartbeatFailure==null) { }
         catch(Exception caught)
         {
             // A queue the heartbeat could not reach for too long cancels the run; it is the reason processing stopped.
-            var ex=Volatile.Read(ref tickFailure)??caught;
+            var ex=_dispatcher.HeartbeatFailure??caught;
             lock(_sync)_runProblem="Processing stopped: "+ex.Message;_logger.Error(ex,"Warp session coordinator failed for {Session}",Identity.Key);
             ExceptionDispatchInfo.Throw(ex);
         }
         finally
         {
-            // A heartbeat hung in a queue call must not hold up the stop. It returns as soon as that call does, so its token is
-            // kept for it. The scheduler is released anyway: that only frees its queue lock, which Tick never uses, and the
-            // next start needs it.
-            stopTicking.Cancel();
-            if(ticker==null||ticker.Join(HeartbeatStopTimeout))stopTicking.Dispose();
-            else _logger.Warning("Warp session {Session}: the manager heartbeat is still in a task queue call; processing stops without it",Identity.Key);
-            scheduler?.Dispose();
+            _dispatcher.Stop();
             lock(_sync)
             {
                 Running=false;Training=false;_discovery?.Dispose();_discovery=null;_discoveryProgress=WarpDiscoveryProgress.None;
-                foreach(var item in _inflight.Values)if(item.MovieIndex>=0){_movies[item.MovieIndex].ActiveStage="";_changedRows.Add(item.MovieIndex);}
-                unclaimed=_inflight.Keys.ToArray();_inflight.Clear();_runCancellation.Dispose();_runCancellation=null;RefreshStates();Save();
+                foreach(var item in _dispatcher.InFlight.Values)if(item.MovieIndex>=0){_movies[item.MovieIndex].ActiveStage="";_changedRows.Add(item.MovieIndex);}
+                unclaimed=_dispatcher.Clear();_runCancellation.Dispose();_runCancellation=null;RefreshStates();Save();
             }
-            // Tasks no worker has claimed would run with nobody to collect them; those a worker holds finish as issued.
-            int kept=0;
-            if(queue!=null)foreach(string id in unclaimed)try{queue.TryWithdraw(id);}catch(Exception ex) when(ex is IOException or UnauthorizedAccessException){kept++;}
-            if(kept>0)_logger.Warning("Warp session {Session}: {Count} waiting tasks could not be taken back at the stop",Identity.Key,kept);
+            _dispatcher.WithdrawUnclaimed(unclaimed);
             await SaveAsync();Publish();
         }
-    }
-    /// <summary>Warns of a failed queue access every 30 s at most; true once the queue has failed for longer than <see cref="QueueFailureTolerance"/>.</summary>
-    private bool QueueFailedTooLong(IOException ex,ref DateTime? since,ref DateTime? warned)
-    {
-        var now=DateTime.UtcNow;since??=now;
-        if(now-since>QueueFailureTolerance)return true;
-        if(warned==null||now-warned>TimeSpan.FromSeconds(30)){_logger.Warning(ex,"Warp session {Session}: task queue access failed, trying again: {Message}",Identity.Key,ex.Message);warned=now;}
-        return false;
     }
 
     private void DiscoverBatch(CancellationToken token)
@@ -622,12 +573,12 @@ public sealed partial class WarpSession
         catch(Exception ex) when(ex is IOException or UnauthorizedAccessException){return null;}
     }
 
-    private void Dispatch(TaskQueue queue,CancellationToken token)
+    private void Dispatch(CancellationToken token)
     {
-        lock(_sync){token.ThrowIfCancellationRequested();IssueTasks(queue,token);}
+        lock(_sync){token.ThrowIfCancellationRequested();IssueTasks(token);}
     }
     /// <summary>Each task is written before anything is marked for it, so one that cannot be written leaves its movie waiting.</summary>
-    private void IssueTasks(TaskQueue queue,CancellationToken token)
+    private void IssueTasks(CancellationToken token)
     {
         int pairs=_movies.Count(TrainingReady);
         if(Settings.Denoise&&!Training&&!_trainingFailed&&pairs>=Settings.TrainAfter)
@@ -642,26 +593,26 @@ public sealed partial class WarpSession
                 var task=MakeTask("train",-1,[WorkerCommands.TrainMovieDenoiser(sample,_trainingOutput,previous,Settings.TrainingEpochs,Noise2MicTorch.DeconvolutionStrength,Noise2MicTorch.DeconvolutionFalloff,(float)Settings.TargetPixelSize,ErasesJunk(Settings))]);
                 // Training shares a GPU badly (about 3x slower beside three processing workers), so it takes its GPU alone.
                 task.Priority=true;task.Exclusive=true;task.MaxRuntimeSeconds=TrainingTaskSeconds(sample.Length,Settings.TrainingEpochs);
-                queue.Enqueue(task);
+                _dispatcher.Enqueue(task,new(-1,"train",ModelKey,_trainingOutput));
                 // The fine-tuning schedule and a request are settled only by the model: a training that fails or is cut short
                 // is still owed, and one that finishes while Relay is away is taken up at the next start (ResumeTraining).
                 _pendingTraining=new(_trainingOutput,ModelKey,HasModel?Model:0,HasModel?"":previous??"",prepared,_trainRequested);
-                _inflight[task.TaskId]=new(-1,"train",ModelKey,_trainingOutput);Training=true;TrainingPercent=0;TrainingProgress=null;_trainRequested=false;_processingChanged=true;
+                Training=true;TrainingPercent=0;TrainingProgress=null;_trainRequested=false;_processingChanged=true;
             }
         }
         // Before the first model, movies can only reach CTF estimation and would read their raw stacks again for
         // extraction, so the first training gets the GPU: waiting movie tasks are taken back and none are issued.
-        if(Training&&!HasModel){_halvesProblem="";WithdrawWaitingTasks(queue);return;}
+        if(Training&&!HasModel){_halvesProblem="";WithdrawWaitingTasks();return;}
         // Each worker holds one task: twice as many keep its read-ahead busy, and one more slot is for a training.
         int window=Math.Max(64,2*(WorkerProcesses?.Invoke()??0)+1),perTick=Math.Max(16,window/4);
-        if(_inflight.Count>=window)return;
+        if(_dispatcher.InFlight.Count>=window)return;
         // Halves count once: for a movie whose average is current, or for the task exporting them. The flag of an average
         // being made again counts for nothing; its new average decides.
-        int plannedPairs=_movies.Count(m=>!m.Failed&&m.TrainingPairReady&&Current(m,"average"))+_inflight.Values.Count(p=>p.TrainingPair);
+        int plannedPairs=_movies.Count(m=>!m.Failed&&m.TrainingPairReady&&Current(m,"average"))+_dispatcher.InFlight.Values.Count(p=>p.TrainingPair);
         int submitted=0,inline=0;var clock=Stopwatch.StartNew();bool reachedEnd=true;
         foreach(var m in _movies)
         {
-            if(_inflight.Count>=window||submitted>=perTick||inline>=InlineExtractionsPerTick||inline>0&&clock.ElapsedMilliseconds>=200){reachedEnd=false;break;}
+            if(_dispatcher.InFlight.Count>=window||submitted>=perTick||inline>=InlineExtractionsPerTick||inline>0&&clock.ElapsedMilliseconds>=200){reachedEnd=false;break;}
             token.ThrowIfCancellationRequested();
             if(m.Failed||!m.InputReady||m.ActiveStage.Length>0)continue;
             string[] stages=PendingStages(m);if(stages.Length==0)continue;
@@ -681,7 +632,7 @@ public sealed partial class WarpSession
         if(reachedEnd&&Settings.Denoise&&!HasModel&&!_trainingFailed)
             for(int i=_movies.Count-1;i>=0&&plannedPairs<Settings.TrainCount;i--)
             {
-                if(_inflight.Count>=window||submitted>=perTick){scanned=false;break;}
+                if(_dispatcher.InFlight.Count>=window||submitted>=perTick){scanned=false;break;}
                 var m=_movies[i];
                 if(m.Failed||!m.InputReady||m.ActiveStage.Length>0||m.TrainingPairReady||!Current(m,"average")||Tried(m))continue;
                 var pending=PendingStages(m);
@@ -689,7 +640,7 @@ public sealed partial class WarpSession
             }
         // A movie asked for halves whose average came back without them has fewer than two frames to split. That blocks
         // the first training only once no more halves can come: none are being exported, and no movie is left to ask.
-        if(_inflight.Values.Any(p=>p.TrainingPair))_halvesProblem="";
+        if(_dispatcher.InFlight.Values.Any(p=>p.TrainingPair))_halvesProblem="";
         else if(reachedEnd&&scanned)
         {
             int halvesless=Settings.Denoise&&!HasModel&&plannedPairs<Settings.TrainAfter?_movies.Count(m=>!m.Failed&&m.ActiveStage.Length==0&&!m.TrainingPairReady&&Current(m,"average")&&Tried(m)):0;
@@ -712,7 +663,8 @@ public sealed partial class WarpSession
             // movies exporting half-averages now, and those that have them and need their CTF (or average) again.
             task.Priority=Settings.Denoise&&!HasModel&&(pair||m.TrainingPairReady&&(stages.Contains("ctf")||stages.Contains("average")));
             task.MaxRuntimeSeconds=MovieTaskSeconds(stages.Length);
-            queue.Enqueue(task);
+            _dispatcher.Enqueue(task,new(m.Index,stages[0],_stageKeys[stages[0]],SourceLength:m.SourceLength,SourceWriteTicks:m.SourceWriteTicks,
+                Completions:stages.Select((value,i)=>new StageCompletion(value,_stageKeys[value],ends[i])).ToArray(),Model:Model,TrainingPair:pair));
             if(pair){plannedPairs++;_halvesTried[m.Index]=(_stageKeys["average"],m.ResultRevision);}
             // A movie asked for halves whose task recorded nothing (cut short by a stop, taken back, failed first) was not asked.
             else if(_halvesTried.TryGetValue(m.Index,out var asked)&&asked.Revision==m.ResultRevision)_halvesTried.Remove(m.Index);
@@ -720,8 +672,6 @@ public sealed partial class WarpSession
             // outdated from now on, so a task that fails after that stage, or stops before picking, leaves them to be redone.
             foreach(string later in stages.Contains("denoise")?["pick","extract"]:stages.Contains("pick")?new[]{"extract"}:[])
                 if(m.Completed.ContainsKey(later))m.Completed[later]=0;
-            _inflight[task.TaskId]=new(m.Index,stages[0],_stageKeys[stages[0]],SourceLength:m.SourceLength,SourceWriteTicks:m.SourceWriteTicks,
-                Completions:stages.Select((value,i)=>new StageCompletion(value,_stageKeys[value],ends[i])).ToArray(),Model:Model,TrainingPair:pair);
             m.ActiveStage=string.Join(" → ",stages.Select(StageLabel));_changedRows.Add(m.Index);return true;
         }
     }
@@ -864,45 +814,39 @@ public sealed partial class WarpSession
         return o;
     }
 
-    private void CollectCompletions(QueueLayout layout,CancellationToken token)
+    private void CollectCompletions(CancellationToken token)
     {
-        KeyValuePair<string,PendingTask>[] pending;string[] inputs;
-        lock(_sync){pending=_inflight.ToArray();inputs=pending.Select(p=>p.Value.MovieIndex>=0?_movies[p.Value.MovieIndex].InputPath:null).ToArray();}
-        int count=0;bool adopted=false;
-        for(int n=0;n<pending.Length;n++)
+        KeyValuePair<string,PendingTask>[] pending;Dictionary<string,string> inputs;
+        lock(_sync){pending=_dispatcher.InFlight.ToArray();inputs=pending.ToDictionary(p=>p.Key,p=>p.Value.MovieIndex>=0?_movies[p.Value.MovieIndex].InputPath:null);}
+        bool adopted=false;
+        // Read before taking the lock: a failed task's record (read by the dispatcher), the raw movie's size and time
+        // (discovery, which alone moves a row to another path, runs on this thread), and a training's model.
+        foreach(var (id,task,success,record,unreadable,recordFile) in _dispatcher.Collect(pending,16,token))
         {
-            var pair=pending[n];
-            token.ThrowIfCancellationRequested();if(count>=16)break;
-            string done=Path.Combine(layout.Done,pair.Key+".json"),poison=Path.Combine(layout.Poisoned,pair.Key+".json");
-            bool success=File.Exists(done);if(!success&&!File.Exists(poison))continue;count++;
-            // Read before taking the lock: a failed task's record, the raw movie's size and time (discovery, which alone moves
-            // a row to another path, runs on this thread), and a training's model.
-            TaskItem record=null;Exception unreadable=null;
-            if(!success)try{record=TaskItem.FromJson(File.ReadAllText(poison));}catch(Exception ex) when(ex is not OperationCanceledException){unreadable=ex;}
-            var found=inputs[n] is {} input?SourceStats(new FileInfo(input)):null;
+            var found=inputs[id] is {} input?SourceStats(new FileInfo(input)):null;
             long? modelLength=null;
-            if(pair.Value.MovieIndex<0&&success)try{var model=new FileInfo(pair.Value.OutputModel);if(model.Exists)modelLength=model.Length;}catch(IOException){}
+            if(task.MovieIndex<0&&success)try{var model=new FileInfo(task.OutputModel);if(model.Exists)modelLength=model.Length;}catch(IOException){}
             lock(_sync)
             {
-                if(!_inflight.ContainsKey(pair.Key))continue;
+                if(!_dispatcher.InFlight.ContainsKey(id))continue;
                 bool failed=false;
                 try
                 {
-                    if(pair.Value.MovieIndex<0)
+                    if(task.MovieIndex<0)
                     {
                         if(unreadable!=null)ExceptionDispatchInfo.Throw(unreadable);
                         if(!success)throw new IOException(record?.Error??"Worker task exhausted retries.");
                         if(modelLength is not {} length)throw new IOException("Training finished without its model file.");
                         // A model whose write failed late (a full or failing share) can be left empty; workers could not load it.
                         if(length==0)throw new IOException("Training finished with an empty model file.");
-                        AdoptModel(pair.Value.OutputModel,pair.Value.Fingerprint);adopted=true;
+                        AdoptModel(task.OutputModel,task.Fingerprint);adopted=true;
                     }
                     else
                     {
-                        var m=_movies[pair.Value.MovieIndex];
+                        var m=_movies[task.MovieIndex];
                         // Only a movie that is there with other contents outdates what the task made. One that cannot be found or
                         // read just now (an NFS hiccup, a file being moved back) keeps it; discovery notices if it returns changed.
-                        if(found is {} source&&(source.Length!=pair.Value.SourceLength||source.WriteTicks!=pair.Value.SourceWriteTicks)||m.SourceLength!=pair.Value.SourceLength||m.SourceWriteTicks!=pair.Value.SourceWriteTicks)
+                        if(found is {} source&&(source.Length!=task.SourceLength||source.WriteTicks!=task.SourceWriteTicks)||m.SourceLength!=task.SourceLength||m.SourceWriteTicks!=task.SourceWriteTicks)
                         {
                             RemoveHistogramMovie(m);m.Completed.Clear();m.Done=0;m.InputReady=false;m.ActiveStage="";
                             if(found is {} now){m.SourceLength=now.Length;m.SourceWriteTicks=now.WriteTicks;_candidates[m.InputPath]=(now.Length,now.WriteTicks,DateTime.UtcNow);}
@@ -913,12 +857,12 @@ public sealed partial class WarpSession
                         int finished=int.MaxValue;string error=null;
                         if(!success){finished=record?.CompletedCommands??0;error=record?.Error??"Worker task exhausted retries.";}
                         int recorded=0;bool averaged=false;
-                        foreach(var completion in pair.Value.Completions??[])
+                        foreach(var completion in task.Completions??[])
                         {
                             if(completion.End>finished)break;
                             ReadResult(m,completion.Stage);
                             m.Completed[completion.Stage]=completion.Fingerprint;m.Done|=StageFlag(completion.Stage);recorded++;
-                            if(completion.Stage=="denoise"){m.DenoiseModel=Settings.Denoise?pair.Value.Model:0;m.DenoiseRevision++;}
+                            if(completion.Stage=="denoise"){m.DenoiseModel=Settings.Denoise?task.Model:0;m.DenoiseRevision++;}
                             // The average's views go by MotionRevision: averaging again (other frame skips) and junk detection
                             // (which draws its preview again) make it anew without motion.
                             averaged|=completion.Stage is "motion" or "average" or "junk";
@@ -933,14 +877,14 @@ public sealed partial class WarpSession
                     }
                     LastResultAt=DateTime.UtcNow;
                 }
-                catch(Exception ex) when(ex is not OperationCanceledException){failed=true;FailTask(pair.Value,ex.Message);_logger.Warning(ex,"Warp task {Task} failed",pair.Key);}
+                catch(Exception ex) when(ex is not OperationCanceledException){failed=true;FailTask(task,ex.Message);_logger.Warning(ex,"Warp task {Task} failed",id);}
                 // A finished task's log is not needed any more; a failed one's tells why.
                 // The checkpoint writer prunes compiled terminal records (and models no task in flight may use) after its next flush.
-                finally{_inflight.Remove(pair.Key);_stateFile.DeleteAfterSave(success?done:poison);if(success&&!failed)_stateFile.DeleteAfterSave(Path.Combine(Identity.SessionDirectory,"logs",pair.Key+".log"));ReleaseRetiredModels();_processingChanged=true;}
+                finally{_dispatcher.Remove(id);_stateFile.DeleteAfterSave(recordFile);if(success&&!failed)_stateFile.DeleteAfterSave(_dispatcher.LogFile(id));ReleaseRetiredModels();_processingChanged=true;}
             }
         }
         // After the lock: a new model changes what waiting tasks should do (see WithdrawWaitingTasks).
-        if(adopted)WithdrawWaitingTasks(new TaskQueue(layout));
+        if(adopted)WithdrawWaitingTasks();
     }
     private void UpdateTrainingProgress()
     {
@@ -953,17 +897,10 @@ public sealed partial class WarpSession
     /// A new model changes what waiting tasks should do: before the first model they stop after CTF estimation,
     /// afterwards they should denoise with the newest one. Tasks a worker already holds finish as issued.
     /// </summary>
-    private void WithdrawWaitingTasks(TaskQueue queue)
+    private void WithdrawWaitingTasks()
     {
-        lock(_sync)foreach(var (id,task) in _inflight.ToArray())
-        {
-            if(task.MovieIndex<0)continue;
-            // A task that cannot be taken back (a filesystem error) runs as issued; the others still are, and an adopted
-            // model is not mistaken for a failed training.
-            try{if(!queue.TryWithdraw(id))continue;}
-            catch(Exception ex) when(ex is IOException or UnauthorizedAccessException){if(_unwithdrawn.Add(id))_logger.Warning(ex,"Warp task {Task} could not be taken back",id);continue;}
-            _inflight.Remove(id);var m=_movies[task.MovieIndex];m.ActiveStage="";_changedRows.Add(m.Index);
-        }
+        // A movie task that cannot be taken back runs as issued, and an adopted model is not mistaken for a failed training.
+        lock(_sync)foreach(var task in _dispatcher.Withdraw(task=>task.MovieIndex>=0)){var m=_movies[task.MovieIndex];m.ActiveStage="";_changedRows.Add(m.Index);}
     }
     /// <summary>Fails a task's movie, or the training.</summary>
     private void FailTask(PendingTask task,string error)
@@ -980,11 +917,11 @@ public sealed partial class WarpSession
     private string ModelsDirectory=>Path.Combine(Identity.SessionDirectory,"models");
     /// <summary>Only the session's own trained models are deleted, never a starting model or one from elsewhere.</summary>
     private bool IsOwnModel(string path)=>path.Length>0&&string.Equals(Path.GetDirectoryName(Path.GetFullPath(path)),Path.GetFullPath(ModelsDirectory),StringComparison.Ordinal);
-    private void RetireModel(string path){if(IsOwnModel(path))_retiredModels.Add((path,_inflight.Keys.ToHashSet(StringComparer.Ordinal)));}
+    private void RetireModel(string path){if(IsOwnModel(path))_retiredModels.Add((path,_dispatcher.InFlight.Keys.ToHashSet(StringComparer.Ordinal)));}
     private void ReleaseRetiredModels()
     {
         for(int i=_retiredModels.Count-1;i>=0;i--)
-            if(!_retiredModels[i].Tasks.Any(_inflight.ContainsKey)){if(_retiredModels[i].Path!=_modelPath)_stateFile.DeleteAfterSave(_retiredModels[i].Path);_retiredModels.RemoveAt(i);}
+            if(!_retiredModels[i].Tasks.Any(_dispatcher.InFlight.ContainsKey)){if(_retiredModels[i].Path!=_modelPath)_stateFile.DeleteAfterSave(_retiredModels[i].Path);_retiredModels.RemoveAt(i);}
     }
     /// <summary>
     /// At the start, with no task of an earlier run left: removes the session's model files that are neither its model nor

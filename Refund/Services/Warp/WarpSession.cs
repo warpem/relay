@@ -156,6 +156,7 @@ public sealed partial class WarpSession : IDisposable
         Identity=identity;_logger=logger;
         Directory.CreateDirectory(identity.SessionDirectory);
         _stateFile=new(Path.Combine(identity.SessionDirectory,"warp-mini.json"),_sync,JsonOptions,logger);
+        _dispatcher=new(identity.QueueDirectory,Path.Combine(identity.SessionDirectory,"logs"),identity.Key,logger);
         // Only a checkpoint that is not there makes a new session: File.Exists says false on any error (a stat that failed
         // just now), and the empty session's first save would replace the real checkpoint.
         bool restore=true;try{File.GetAttributes(_stateFile.Path);}catch(Exception ex) when(ex is FileNotFoundException or DirectoryNotFoundException){restore=false;}

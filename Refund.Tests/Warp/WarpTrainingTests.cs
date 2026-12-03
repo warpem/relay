@@ -18,7 +18,7 @@ public sealed partial class SessionServiceTests
     /// <summary>What CollectCompletions records for a task that finished these stages.</summary>
     private static void Finish(WarpSession session,WarpMovie movie,params string[] stages)
     {
-        var keys=Field<Dictionary<string,ulong>>(session,"_stageKeys");var inflight=Field<IDictionary>(session,"_inflight");
+        var keys=Field<Dictionary<string,ulong>>(session,"_stageKeys");var inflight=InFlight(session);
         foreach(string stage in stages)movie.Completed[stage]=keys[stage];
         foreach(object id in inflight.Keys.Cast<object>().ToArray())
             if(Equals(inflight[id]!.GetType().GetProperty("MovieIndex")!.GetValue(inflight[id]),movie.Index))inflight.Remove(id);
@@ -92,7 +92,7 @@ public sealed partial class SessionServiceTests
     {
         using var f=new Fixture();f.Session.Apply(f.Session.Settings with{Denoise=false});
         for(int i=0;i<300;i++)f.Unprocessed();
-        var inflight=Field<IDictionary>(f.Session,"_inflight");
+        var inflight=InFlight(f.Session);
         SetWorkers(f.Session,100);
         for(int i=0;i<10;i++)f.Dispatch();
         Assert.Equal(201,inflight.Count);Assert.Equal(201,f.PendingTasks().Length);
@@ -245,7 +245,7 @@ public sealed partial class SessionServiceTests
         f.Dispatch();
         var waiting=Assert.Single(f.PendingTasks());
         string model=Path.Combine(f.Root,"trained.pt");File.WriteAllText(model,"model");
-        var inflight=Field<IDictionary>(f.Session,"_inflight");
+        var inflight=InFlight(f.Session);
         inflight["train-task"]=Activator.CreateInstance(inflight.GetType().GetGenericArguments()[1],-1,"train",ModelKeyOf(f.Session),model,0L,0L,null,0,false)!;
         f.Finished("train-task");
         // Taking the task back fails on the shared filesystem: here pending/ cannot be changed.
