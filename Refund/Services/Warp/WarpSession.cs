@@ -60,7 +60,8 @@ public sealed partial class WarpSession : IDisposable
     private readonly Queue<int> _particleCacheOrder=[];
     private static readonly JsonSerializerOptions JsonOptions=new(){NumberHandling=JsonNumberHandling.AllowNamedFloatingPointLiterals};
     public event Action Changed;
-    public WarpSettings Settings {get;private set;}=new();
+    /// <summary>The settings processing runs with. Discovery looks where they say: any new settings count as a new folder (see <see cref="FileListing{TRow}.FolderChanged"/>).</summary>
+    public WarpSettings Settings {get;private set{field=value;_listing.Folder=DiscoveryFolder(value);}}=new();
     public IReadOnlyList<WarpMovie> Movies=>_view;
     /// <summary>
     /// One past the last movie with any result, partial or outdated; 0 before the first. Movies discovered after it
@@ -157,6 +158,8 @@ public sealed partial class WarpSession : IDisposable
         Directory.CreateDirectory(identity.SessionDirectory);
         _stateFile=new(Path.Combine(identity.SessionDirectory,"warp-mini.json"),_sync,JsonOptions,logger);
         _dispatcher=new(identity.QueueDirectory,Path.Combine(identity.SessionDirectory,"logs"),identity.Key,logger);
+        // Before Settings is first set: setting it points the listing at the settings' folder.
+        _listing=new(_sync,_movies,_byInput,Listed,Acquired,SourceChanged,InputSettled,()=>_ids=_movies.Select(m=>m.Id).ToHashSet(StringComparer.Ordinal));
         // Only a checkpoint that is not there makes a new session: File.Exists says false on any error (a stat that failed
         // just now), and the empty session's first save would replace the real checkpoint.
         bool restore=true;try{File.GetAttributes(_stateFile.Path);}catch(Exception ex) when(ex is FileNotFoundException or DirectoryNotFoundException){restore=false;}

@@ -273,7 +273,7 @@ public sealed partial class SessionServiceTests
     {
         // A hung input mount blocks discovery; workers that stop hearing the manager quit after 2 minutes.
         using var f=new Fixture();using var entered=new ManualResetEventSlim();using var release=new ManualResetEventSlim();
-        SetField(f.Session,"_discovery",new Hanging(entered,release));
+        SetField(Listing(f.Session),"_pass",new Hanging(entered,release));
         using var cancel=new CancellationTokenSource(TimeSpan.FromMinutes(2));
         var run=Task.Run(()=>f.Manager.RunAsync(f.Identity,f.Session.Settings,cancel.Token));
         try
@@ -368,7 +368,7 @@ public sealed partial class SessionServiceTests
         using var f=new Fixture();var layout=f.Layout;
         string pipe=Path.Combine(layout.Failed,"hung.json");MakePipe(pipe);bool released=false;
         using var entered=new ManualResetEventSlim();using var release=new ManualResetEventSlim();
-        SetField(f.Session,"_discovery",new Hanging(entered,release));
+        SetField(Listing(f.Session),"_pass",new Hanging(entered,release));
         using var cancel=new CancellationTokenSource();
         var run=Task.Run(()=>f.Manager.RunAsync(f.Identity,f.Session.Settings,cancel.Token));
         try

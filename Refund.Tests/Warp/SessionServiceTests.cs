@@ -81,12 +81,12 @@ public sealed partial class SessionServiceTests
         File.WriteAllText(Path.Combine(f.Root,"a","same.mrc"),"movie");File.WriteAllText(Path.Combine(f.Root,"b","same.mrc"),"movie");
         f.Session.Apply(f.Session.Settings with{Recursive=true,InputPattern="*.mrc",MinimumFileSizeMb=.001m});
         Invoke(f.Session,"DiscoverBatch",CancellationToken.None);Assert.Empty(f.Session.Movies);
-        f.Session.Apply(f.Session.Settings with{MinimumFileSizeMb=0});SetField(f.Session,"_nextDiscovery",DateTime.MinValue);
+        f.Session.Apply(f.Session.Settings with{MinimumFileSizeMb=0});Listing(f.Session).NextPass=DateTime.MinValue;
         Invoke(f.Session,"DiscoverBatch",CancellationToken.None);Assert.Empty(f.Session.Movies);
-        var candidates=Field<Dictionary<string,(long Length,long WriteTicks,DateTime Observed)>>(f.Session,"_candidates");
+        var candidates=Field<Dictionary<string,(long Length,long WriteTicks,DateTime Observed)>>(Listing(f.Session),"_candidates");
         foreach(string key in candidates.Keys.ToArray()){var c=candidates[key];candidates[key]=(c.Length,c.WriteTicks,DateTime.UtcNow.AddSeconds(-5));}
         f.OutputFolders();
-        SetField(f.Session,"_nextDiscovery",DateTime.MinValue);Invoke(f.Session,"DiscoverBatch",CancellationToken.None);
+        Listing(f.Session).NextPass=DateTime.MinValue;Invoke(f.Session,"DiscoverBatch",CancellationToken.None);
         Invoke(f.Session,"Publish");Assert.Equal(2,f.Session.Movies.Count);Assert.Equal(2,f.Session.Movies.Select(m=>m.ProcessingPath).Distinct().Count());
     }
     [Fact]
@@ -1061,10 +1061,12 @@ public sealed partial class SessionServiceTests
     /// <summary>A discovery pass; <paramref name="settled"/> first ages what earlier passes saw past the 2 s a movie must stay unchanged.</summary>
     private static void Discover(WarpSession session,bool settled=true)
     {
-        var candidates=Field<Dictionary<string,(long Length,long WriteTicks,DateTime Observed)>>(session,"_candidates");
+        var listing=Listing(session);var candidates=Field<Dictionary<string,(long Length,long WriteTicks,DateTime Observed)>>(listing,"_candidates");
         if(settled)foreach(string key in candidates.Keys.ToArray()){var c=candidates[key];candidates[key]=(c.Length,c.WriteTicks,DateTime.UtcNow.AddSeconds(-5));}
-        SetField(session,"_nextDiscovery",DateTime.MinValue);SetField(session,"_nextVerification",DateTime.MinValue);Invoke(session,"DiscoverBatch",CancellationToken.None);Invoke(session,"Publish");
+        listing.NextPass=DateTime.MinValue;SetField(listing,"_nextVerification",DateTime.MinValue);Invoke(session,"DiscoverBatch",CancellationToken.None);Invoke(session,"Publish");
     }
+    /// <summary>The session's discovery of new movies.</summary>
+    private static FileListing<WarpMovie> Listing(WarpSession session)=>Field<FileListing<WarpMovie>>(session,"_listing");
     private sealed class Fixture:IDisposable
     {
         public string Root{get;}=Path.Combine(Path.GetTempPath(),"warp-service-"+Guid.NewGuid().ToString("N"));

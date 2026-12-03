@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
+using Refund.Services.LiveSession;
 using Refund.Services.Warp;
 using Warp;
 
@@ -20,7 +21,7 @@ public sealed partial class SessionServiceTests
         Discover(f.Session);Discover(f.Session);
         Assert.Equal(epu,f.Session.Movies.OrderBy(m=>m.Index).Select(m=>m.Name));
         // A small tree is listed again soon, so new movies are found promptly.
-        Assert.InRange(Field<DateTime>(f.Session,"_nextDiscovery")-DateTime.UtcNow,TimeSpan.FromSeconds(2),TimeSpan.FromSeconds(3));
+        Assert.InRange(Listing(f.Session).NextPass-DateTime.UtcNow,TimeSpan.FromSeconds(2),TimeSpan.FromSeconds(3));
         // A movie recorded earlier but found later comes last: rows already in the catalog keep their indices.
         var before=f.Session.Movies.Select(m=>(m.Index,m.Id)).ToArray();
         Write(f,"FoilHole_1_Data_1_2_20240101_120000_Fractions.tiff",copied);Discover(f.Session);Discover(f.Session);
@@ -44,22 +45,22 @@ public sealed partial class SessionServiceTests
     [Fact]
     public void ALongerListingWaitsLongerBeforeTheNext()
     {
-        Assert.Equal(TimeSpan.FromSeconds(3),WarpSession.RescanInterval(TimeSpan.FromMilliseconds(100)));
-        Assert.Equal(TimeSpan.FromSeconds(12),WarpSession.RescanInterval(TimeSpan.FromSeconds(1.2)));
-        Assert.Equal(TimeSpan.FromSeconds(60),WarpSession.RescanInterval(TimeSpan.FromMinutes(5)));
+        Assert.Equal(TimeSpan.FromSeconds(3),FileListing<WarpMovie>.RescanInterval(TimeSpan.FromMilliseconds(100)));
+        Assert.Equal(TimeSpan.FromSeconds(12),FileListing<WarpMovie>.RescanInterval(TimeSpan.FromSeconds(1.2)));
+        Assert.Equal(TimeSpan.FromSeconds(60),FileListing<WarpMovie>.RescanInterval(TimeSpan.FromMinutes(5)));
         // More files than one tick looks at: the pass takes several ticks, and only their own time counts.
         using var f=new Fixture();Discoverable(f);
-        for(int i=0;i<WarpSession.ListingEntriesPerTick+100;i++)File.WriteAllBytes(Path.Combine(f.Root,$"{i}.tiff"),[]);
-        Discover(f.Session);Assert.NotNull(Field<object?>(f.Session,"_discovery"));
+        for(int i=0;i<FileListing<WarpMovie>.EntriesPerTick+100;i++)File.WriteAllBytes(Path.Combine(f.Root,$"{i}.tiff"),[]);
+        Discover(f.Session);Assert.True(Listing(f.Session).Listing);
         // Known movies are looked at again once a minute after a quick listing...
-        Assert.InRange(Field<DateTime>(f.Session,"_nextVerification")-DateTime.UtcNow,TimeSpan.FromSeconds(55),TimeSpan.FromSeconds(60));
-        SetField(f.Session,"_passTime",TimeSpan.FromSeconds(5));
-        for(int i=0;i<100&&Field<object?>(f.Session,"_discovery")!=null;i++)Discover(f.Session);
-        Assert.Null(Field<object?>(f.Session,"_discovery"));
-        Assert.InRange(Field<DateTime>(f.Session,"_nextDiscovery")-DateTime.UtcNow,TimeSpan.FromSeconds(49),TimeSpan.FromSeconds(60));
+        Assert.InRange(Field<DateTime>(Listing(f.Session),"_nextVerification")-DateTime.UtcNow,TimeSpan.FromSeconds(55),TimeSpan.FromSeconds(60));
+        SetField(Listing(f.Session),"_passTime",TimeSpan.FromSeconds(5));
+        for(int i=0;i<100&&Listing(f.Session).Listing;i++)Discover(f.Session);
+        Assert.False(Listing(f.Session).Listing);
+        Assert.InRange(Listing(f.Session).NextPass-DateTime.UtcNow,TimeSpan.FromSeconds(49),TimeSpan.FromSeconds(60));
         // ...and every other listing at most after a slow one, rather than at every listing.
         Discover(f.Session);
-        Assert.InRange(Field<DateTime>(f.Session,"_nextVerification")-DateTime.UtcNow,TimeSpan.FromSeconds(95),TimeSpan.FromSeconds(100));
+        Assert.InRange(Field<DateTime>(Listing(f.Session),"_nextVerification")-DateTime.UtcNow,TimeSpan.FromSeconds(95),TimeSpan.FromSeconds(100));
     }
     [Fact]
     public async Task ABacklogsFirstMoviesJoinWhileTheRestAreStillBeingAdded()
@@ -107,9 +108,9 @@ public sealed partial class SessionServiceTests
     /// <summary>The look at the files the last listing left waiting, once their 2 s are up, with no listing due.</summary>
     private static void Recheck(WarpSession session)
     {
-        var candidates=Field<Dictionary<string,(long Length,long WriteTicks,DateTime Observed)>>(session,"_candidates");
+        var listing=Listing(session);var candidates=Field<Dictionary<string,(long Length,long WriteTicks,DateTime Observed)>>(listing,"_candidates");
         foreach(string key in candidates.Keys.ToArray()){var c=candidates[key];candidates[key]=(c.Length,c.WriteTicks,DateTime.UtcNow.AddSeconds(-5));}
-        SetField(session,"_recheckAfter",DateTime.MinValue);SetField(session,"_nextDiscovery",DateTime.MaxValue);
+        SetField(listing,"_recheckAfter",DateTime.MinValue);listing.NextPass=DateTime.MaxValue;
         Invoke(session,"DiscoverBatch",CancellationToken.None);Invoke(session,"Publish");
     }
     [Fact]

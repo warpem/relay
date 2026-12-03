@@ -332,13 +332,13 @@ public sealed partial class SessionServiceTests
             var m=new WarpMovie{Index=i,Name=info.Name,InputPath=path,SourceLength=info.Length,SourceWriteTicks=info.LastWriteTimeUtc.Ticks};movies.Add(m);byInput[path]=m;
         }
         Discover(f.Session);// The first pass looks at every movie.
-        while(Field<IEnumerator<string>>(f.Session,"_discovery")!=null)Invoke(f.Session,"DiscoverBatch",CancellationToken.None);
+        while(Listing(f.Session).Listing)Invoke(f.Session,"DiscoverBatch",CancellationToken.None);
         // Later ones go by: a whole pass in one go.
-        SetField(f.Session,"_nextDiscovery",DateTime.MinValue);Invoke(f.Session,"DiscoverBatch",CancellationToken.None);
-        Assert.Null(Field<IEnumerator<string>>(f.Session,"_discovery"));
+        Listing(f.Session).NextPass=DateTime.MinValue;Invoke(f.Session,"DiscoverBatch",CancellationToken.None);
+        Assert.False(Listing(f.Session).Listing);
         // A movie made anew is noticed by the next pass that looks.
         File.AppendAllText(movies[7].InputPath,"more");movies[7].Completed["motion"]=1;
-        SetField(f.Session,"_nextDiscovery",DateTime.MinValue);Invoke(f.Session,"DiscoverBatch",CancellationToken.None);Assert.NotEmpty(movies[7].Completed);
+        Listing(f.Session).NextPass=DateTime.MinValue;Invoke(f.Session,"DiscoverBatch",CancellationToken.None);Assert.NotEmpty(movies[7].Completed);
         Discover(f.Session);Assert.Empty(movies[7].Completed);
     }
 }
