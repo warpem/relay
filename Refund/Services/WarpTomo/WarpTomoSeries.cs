@@ -173,6 +173,16 @@ public sealed record WarpTomoSeries
     /// <summary>The current tomogram and its slab thumbnail; "" before they are made.</summary>
     public string TomogramPath { get; set; } = "";
     public string ThumbnailPath { get; set; } = "";
+    /// <summary>What the current tomogram's half-tomograms were made from; null when it was made without them.</summary>
+    public WarpTomoHalves? Halves { get; set; }
+    /// <summary>
+    /// The denoised tomogram and its slab thumbnail, named by the denoiser version they were made with; "" before they are
+    /// made. They are kept while denoising is off, when its stage shows Off.
+    /// </summary>
+    public string DenoisedTomogramPath { get; set; } = "";
+    public string DenoisedThumbnailPath { get; set; } = "";
+    /// <summary>The denoiser version the denoised tomogram was made with; 0 before it is made.</summary>
+    public int DenoiseModel { get; set; }
 
     /// <summary>Where completion stands, as of the session's latest look.</summary>
     [JsonIgnore] public WarpTomoCompletionState Completion { get; set; } = WarpTomoCompletionState.Unknown;
@@ -184,7 +194,7 @@ public sealed record WarpTomoSeries
     /// depends on of a member.
     /// </summary>
     [JsonIgnore] public ulong? DataKey { get; set; }
-    /// <summary>Each series stage's status, from the stack to the thumbnail; empty before the series is imported.</summary>
+    /// <summary>Each series stage's status, from the stack to the denoising; empty before the series is imported.</summary>
     [JsonIgnore] public IReadOnlyDictionary<string, WarpTomoStageStatus> Stages { get; set; } = new Dictionary<string, WarpTomoStageStatus>();
     /// <summary>The stages a worker task is making now, e.g. "stack → align"; "" when none.</summary>
     [JsonIgnore] public string ActiveStage { get; set; } = "";
@@ -218,9 +228,10 @@ public enum WarpTomoStageStatus
 
 /// <summary>
 /// A series stage that failed under <see cref="Key"/>. A file-system error is tried again from <see cref="RetryAt"/>, on
-/// Relay's clock; any other failure holds until the stage's inputs change or it is retried.
+/// Relay's clock; any other failure holds until the stage's inputs change or it is retried. A denoising failed with the
+/// denoiser version <see cref="Model"/>, and is tried again with the next one.
 /// </summary>
-public sealed record WarpTomoStageFailure(string Stage, ulong Key, string Error, DateTime? RetryAt = null);
+public sealed record WarpTomoStageFailure(string Stage, ulong Key, string Error, DateTime? RetryAt = null, int Model = 0);
 
 /// <summary>
 /// What a MissAlignment run did to a series: its refinement steps, those that failed (1-based), and the median axis offset

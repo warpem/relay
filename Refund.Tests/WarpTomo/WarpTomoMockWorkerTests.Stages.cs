@@ -14,7 +14,8 @@ public sealed partial class WarpTomoMockWorkerTests
     static WarpTomoSettings SeriesSettings(WarpTomoSettings s) => s with
     {
         Completion = new() { MinimumTilts = SeriesAngles.Length, QuietFloorMinutes = .05m },
-        Import = new() { TomogramXAngstrom = 128, TomogramYAngstrom = 128, TomogramZAngstrom = 48, MinUsableTilts = 3 },
+        // 64 voxels along each axis: the denoiser's training window.
+        Import = new() { TomogramXAngstrom = 256, TomogramYAngstrom = 256, TomogramZAngstrom = 256, MinUsableTilts = 3 },
         Alignment = new() { AlignmentPixelSizeAngstrom = 4 },
         Checkpoint = new() { SeriesForEstimate = 2 },
         Reconstruction = new() { PixelSizeAngstrom = 4 }
@@ -22,8 +23,9 @@ public sealed partial class WarpTomoMockWorkerTests
     static WarpTomoSettings Known(WarpTomoSettings s, decimal axis, WarpTomoHandedness handedness) =>
         SeriesSettings(s) with { Checkpoint = new() { TiltAxis = WarpTomoAxisSource.Known, KnownAxisDegrees = axis, DefocusHandedness = handedness } };
 
+    /// <summary>Every stage up to the denoising is done; the denoising waits for the denoiser, which these tests leave untrained.</summary>
     static bool Finished(WarpTomoSeries s) => s.State == WarpTomoSeriesState.Imported && s.Stages.Count > 0 && s.ActiveStage.Length == 0 &&
-        s.Stages.Values.All(v => v is WarpTomoStageStatus.Done or WarpTomoStageStatus.DoneWithWarning or WarpTomoStageStatus.Off);
+        s.Stages.Where(x => x.Key != "denoise").All(x => x.Value is WarpTomoStageStatus.Done or WarpTomoStageStatus.DoneWithWarning or WarpTomoStageStatus.Off);
     static TiltSeries Metadata(Fixture f, string name) => new(Path.Combine(f.Session.SeriesDirectory, name + ".tomostar"));
     static TiltSeries Snapshot(Fixture f, string name, string stage) => new(Path.Combine(f.Session.SeriesDirectory, "stages", $"{name}.{stage}.tomostar"));
 
@@ -49,7 +51,9 @@ public sealed partial class WarpTomoMockWorkerTests
 
         foreach (var s in f.Session.Series)
         {
-            Assert.All(s.Stages, x => Assert.Equal(WarpTomoStageStatus.Done, x.Value));
+            Assert.All(s.Stages.Where(x => x.Key != "denoise"), x => Assert.Equal(WarpTomoStageStatus.Done, x.Value));
+            // Two tomograms are fewer than the denoiser's first training needs.
+            Assert.Equal(WarpTomoStageStatus.Waiting, s.Stages["denoise"]);
             Assert.Null(s.StageFailure);
             // Aligned again with the consensus axis fixed, which the mock keeps exactly.
             var metadata = Metadata(f, s.Name);
@@ -57,7 +61,7 @@ public sealed partial class WarpTomoMockWorkerTests
             Assert.Equal(axis, s.AlignedAxisDegrees!.Value, 1e-3);
             Assert.False(metadata.AreAnglesInverted);
             Assert.NotNull(metadata.OptionsCTF);
-            Assert.Equal(new float3(128, 128, 48), metadata.VolumeDimensionsPhysical);
+            Assert.Equal(new float3(256, 256, 256), metadata.VolumeDimensionsPhysical);
             Assert.Equal((8, 0, ""), (s.Miss!.StepsTotal, s.Miss.StepsFailed, s.Miss.Error));
             // The CTF was fitted on MissAlignment's result.
             Assert.Equal(Snapshot(f, s.Name, "miss").TiltAxisOffsetX, metadata.TiltAxisOffsetX);

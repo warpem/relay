@@ -72,9 +72,11 @@ public sealed partial class WarpTomoSession
                 _keyInputs[s] = x; s.StageKeys = SeriesStageKeys(settings, x);
             }
         }
-        bool CurrentStage(WarpTomoSeries s, string stage) => s.StageKeys.TryGetValue(stage, out ulong key) && StageChain.Current(s.Completed, stage, key);
+        bool CurrentStage(WarpTomoSeries s, string stage) => StageCurrent(s, stage, settings);
+        // A denoising that failed is tried again with the next version.
         WarpTomoStageFailure Failure(WarpTomoSeries s, string stage) =>
-            s.StageFailure is { } f && f.Stage == stage && s.StageKeys.TryGetValue(stage, out ulong key) && f.Key == key && !(f.RetryAt <= now) ? f : null;
+            s.StageFailure is { } f && f.Stage == stage && s.StageKeys.TryGetValue(stage, out ulong key) && f.Key == key && !(f.RetryAt <= now)
+            && (stage != "denoise" || f.Model == _models.Version) ? f : null;
         bool FailedStage(WarpTomoSeries s, string stage) => Failure(s, stage) != null;
         bool Lost(WarpTomoSeries s) => Failure(s, "stack") is { RetryAt: null } || Failure(s, "align") is { RetryAt: null };
         Key();
@@ -134,7 +136,7 @@ public sealed partial class WarpTomoSession
             if (s.State != WarpTomoSeriesState.Imported)
             {
                 _keyInputs.Remove(s); s.StageKeys = new Dictionary<string, ulong>(); s.PendingStages = [];
-                s.Stages = SeriesStageNames.ToDictionary(stage => stage, stage => stage == "miss" && !miss ? WarpTomoStageStatus.Off
+                s.Stages = SeriesStageNames.ToDictionary(stage => stage, stage => StageOff(settings, stage) ? WarpTomoStageStatus.Off
                     : s.Completed.ContainsKey(stage) ? WarpTomoStageStatus.Outdated : WarpTomoStageStatus.Waiting);
                 continue;
             }
@@ -142,13 +144,14 @@ public sealed partial class WarpTomoSession
             bool Held(string stage) => !s.StageKeys.ContainsKey(stage)
                 || Array.IndexOf(SeriesStageNames, stage) > alignIndex && holds
                 || stage == "align" && Axis() == null && !member;
-            s.PendingStages = chain.Pending(stage => CurrentStage(s, stage), stage => Held(stage) || FailedStage(s, stage));
+            // Denoising waits for the denoiser's first version.
+            s.PendingStages = chain.Pending(stage => CurrentStage(s, stage), stage => Held(stage) || FailedStage(s, stage) || stage == "denoise" && !_models.HasModel);
             var blocked = new HashSet<string>();
-            foreach (string stage in SeriesStageNames.Where(stage => stage != "miss" || miss))
+            foreach (string stage in SeriesStageNames.Where(stage => !StageOff(settings, stage)))
                 if (SeriesStageInputs(stage, miss).Any(input => FailedStage(s, input) || blocked.Contains(input))) blocked.Add(stage);
             queued.TryGetValue(s, out var active);
             s.Stages = SeriesStageNames.ToDictionary(stage => stage, stage =>
-                stage == "miss" && !miss ? WarpTomoStageStatus.Off
+                StageOff(settings, stage) ? WarpTomoStageStatus.Off
                 : active?.Contains(stage) == true ? WarpTomoStageStatus.Queued
                 : CurrentStage(s, stage) ? (stage == "miss" && s.Miss is { } m && (m.Error.Length > 0 || m.StepsFailed > 0) ? WarpTomoStageStatus.DoneWithWarning : WarpTomoStageStatus.Done)
                 : FailedStage(s, stage) ? WarpTomoStageStatus.Failed
@@ -159,6 +162,7 @@ public sealed partial class WarpTomoSession
         }
 
         _checkpointStatus = new(phase, Math.Min(collected, needed), needed, Axis(), flipped ?? (handStale ? c.Handedness.Flipped : null), handStale, holds, problem, c with { });
+        DecideDenoiser(settings, now);
         _seriesViewDirty = true;
     }
 

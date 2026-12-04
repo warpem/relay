@@ -156,10 +156,10 @@ public sealed partial class SessionServiceTests
     {
         using var f=new Fixture();f.Session.Apply(f.Session.Settings with{TrainCount=2,FineTune=true,FineTuneEvery=2});InstallModel(f.Session,f.Root,1);
         for(int i=0;i<3;i++){var m=f.AddMovie();m.TrainingPairReady=i<2;m.DenoiseModel=1;}
-        SetField(f.Session,"_lastTrainingCount",1);f.SetRunning(true);
+        Models(f.Session).LastTrainingCount=1;f.SetRunning(true);
         f.Dispatch();
         Assert.Equal("train",Assert.Single(f.PendingTasks()).Stage);
-        Assert.Equal(1,Field<int>(f.Session,"_lastTrainingCount"));
+        Assert.Equal(1,Models(f.Session).LastTrainingCount);
         // Stopped before the model came; the next run fine-tunes at once rather than another FineTuneEvery movies later.
         f.SetRunning(false);
         await f.StartAndStop();
@@ -207,7 +207,7 @@ public sealed partial class SessionServiceTests
     {
         f.Session.Apply(f.Session.Settings with{TrainCount=2,FineTune=true,FineTuneEvery=2});InstallModel(f.Session,f.Root,1);
         for(int i=0;i<3;i++){var m=f.AddMovie();m.TrainingPairReady=i<2;m.DenoiseModel=1;}
-        SetField(f.Session,"_lastTrainingCount",1);f.SetRunning(true);
+        Models(f.Session).LastTrainingCount=1;f.SetRunning(true);
         f.Dispatch();
         var train=Assert.Single(f.PendingTasks());f.ClearPending();
         f.Finished(train.TaskId,"CUDA out of memory");
@@ -218,7 +218,7 @@ public sealed partial class SessionServiceTests
     public async Task AFailedFineTuneIsOwedAtTheNextStart()
     {
         using var f=new Fixture();FailedFineTune(f);
-        Assert.Equal(1,Field<int>(f.Session,"_lastTrainingCount"));
+        Assert.Equal(1,Models(f.Session).LastTrainingCount);
         f.SetRunning(false);
         await f.StartAndStop();f.SetRunning(true);
         f.Dispatch();
@@ -233,7 +233,7 @@ public sealed partial class SessionServiceTests
         var retry=Assert.Single(f.PendingTasks());
         File.WriteAllText(Field<string>(f.Session,"_trainingOutput"),"model");f.Finished(retry.TaskId);
         f.Collect();
-        Assert.Equal(2,f.Session.Model);Assert.Equal("",f.Session.Problem);Assert.Equal(3,Field<int>(f.Session,"_lastTrainingCount"));
+        Assert.Equal(2,f.Session.Model);Assert.Equal("",f.Session.Problem);Assert.Equal(3,Models(f.Session).LastTrainingCount);
     }
     [Fact]
     public void AWaitingTaskThatCannotBeTakenBackDoesNotFailATrainedModel()
@@ -257,7 +257,7 @@ public sealed partial class SessionServiceTests
             f.Collect();
         }
         finally{File.SetUnixFileMode(layout.Pending,UnixFileMode.UserRead|UnixFileMode.UserWrite|UnixFileMode.UserExecute);}
-        Assert.Equal(1,f.Session.Model);Assert.False(Field<bool>(f.Session,"_trainingFailed"));Assert.DoesNotContain("training failed",f.Session.Problem);
+        Assert.Equal(1,f.Session.Model);Assert.False(Models(f.Session).TrainingHeld(DateTime.UtcNow));Assert.DoesNotContain("training failed",f.Session.Problem);
         Assert.True(inflight.Contains(waiting.TaskId));
     }
     [Fact]

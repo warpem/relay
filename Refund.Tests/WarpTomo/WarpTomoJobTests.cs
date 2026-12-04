@@ -147,6 +147,11 @@ public sealed class WarpTomoJobTests : IDisposable
         Assert.StartsWith("The tilt-series CTF high-resolution limit must be at least Nyquist", _job.ValidateInputs()[nameof(WarpTomoJob.Settings)]);
         _job.Settings = _job.Settings with { SeriesCtf = _job.Settings.SeriesCtf with { HighResolutionAngstrom = 8 } };
         Assert.False(_job.ValidateInputs().ContainsKey(nameof(WarpTomoJob.Settings)));
+        // 600 Å is 60 voxels at the default 10 Å/px reconstruction.
+        _job.Settings = _job.Settings with { Import = _job.Settings.Import with { TomogramXAngstrom = 4000, TomogramYAngstrom = 4000, TomogramZAngstrom = 600 } };
+        Assert.StartsWith("The denoiser trains on 64³-voxel windows", _job.ValidateInputs()[nameof(WarpTomoJob.Settings)]);
+        _job.Settings = _job.Settings with { Import = _job.Settings.Import with { TomogramZAngstrom = 640 } };
+        Assert.False(_job.ValidateInputs().ContainsKey(nameof(WarpTomoJob.Settings)));
     }
 
     // Through Relay's commands while stopped: each lane's setup changes alone.

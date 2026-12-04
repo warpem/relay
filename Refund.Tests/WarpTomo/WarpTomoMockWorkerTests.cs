@@ -107,7 +107,9 @@ public sealed partial class WarpTomoMockWorkerTests
         await using var fixture = new Fixture(s => s with
         {
             Completion = new() { MinimumTilts = 5, QuietFloorMinutes = .05m },
-            Import = new() { TomogramXAngstrom = 256, TomogramYAngstrom = 256, TomogramZAngstrom = 64, MinUsableTilts = 1 }
+            Import = new() { TomogramXAngstrom = 256, TomogramYAngstrom = 256, TomogramZAngstrom = 64, MinUsableTilts = 1 },
+            // Too thin at 10 Å/px for the denoiser's training window.
+            Denoising = new() { Enabled = false }
         });
         float[] acquired = [0, 3, -3, 6, -6];
         for (int t = 0; t < acquired.Length; t++) fixture.WriteMovie($"L03/L03_Pos12 tilt {t:D3}.mrc");
@@ -169,23 +171,28 @@ public sealed partial class WarpTomoMockWorkerTests
             using var image = new Image(slices, new int3(128, 128, 4)); image.WriteMRC(path, 1, true);
         }
         public void WriteFile(string relative) => File.WriteAllText(Path.Combine(Root, "input", relative), "[ZValue = 0]\n");
-        public Task StartAsync(string? failCommand = null, string? failPath = null, bool worker = true, bool heavy = false)
+        /// <param name="denoiserDelayMs">The Denoiser lane's worker pauses this long at each training progress report.</param>
+        /// <param name="denoiserArgs">The Denoiser lane's worker's other mock options.</param>
+        public Task StartAsync(string? failCommand = null, string? failPath = null, bool worker = true, bool heavy = false, bool denoiser = false, int denoiserDelayMs = 0,
+            string[]? denoiserArgs = null)
         {
             // Mirrors the job's Stage: only terminal attempts have their task directories cleared.
             if (Directory.Exists(Identity.QueueDirectory)) Directory.Delete(Identity.QueueDirectory, true);
             _cancel = new(); _run = Manager.RunAsync(Identity, Session.Settings, _cancel.Token);
             if (worker) StartWorker("live", failCommand, failPath);
             if (heavy) StartWorker("heavy", failCommand, failPath);
+            if (denoiser) StartWorker("denoiser", failCommand, failPath, denoiserDelayMs, denoiserArgs ?? []);
             return Task.CompletedTask;
         }
-        void StartWorker(string lane, string? failCommand, string? failPath)
+        void StartWorker(string lane, string? failCommand, string? failPath, int delayMs = 0, string[]? extra = null)
         {
             string path = typeof(WarpTomoMockWorkerTests).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>().Single(a => a.Key == "WarpWorkerAssemblyPath").Value!;
             Assert.True(File.Exists(path), "The build-only WarpWorker2 project dependency must produce " + path);
             // Workers run in the space, which the series' metadata names its folders relative to.
             var start = new ProcessStartInfo(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet") { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, WorkingDirectory = Root };
-            foreach (string arg in new[] { path, "--device", "0", "--queue-dir", Identity.LaneQueue(lane), "--persistent", "--mock", "--mock-delay-ms", "0" }) start.ArgumentList.Add(arg);
+            foreach (string arg in new[] { path, "--device", "0", "--queue-dir", Identity.LaneQueue(lane), "--persistent", "--mock", "--mock-delay-ms", delayMs.ToString() }) start.ArgumentList.Add(arg);
             if (failCommand != null) { start.ArgumentList.Add("--mock-fail-command"); start.ArgumentList.Add(failCommand); start.ArgumentList.Add("--mock-fail-path"); start.ArgumentList.Add(failPath!); }
+            foreach (string arg in extra ?? []) start.ArgumentList.Add(arg);
             var process = Process.Start(start)!;
             _workers.Add((process, process.StandardOutput.ReadToEndAsync(), process.StandardError.ReadToEndAsync()));
         }
@@ -204,7 +211,15 @@ public sealed partial class WarpTomoMockWorkerTests
                     $"{string.Join(",", s.Stages.Select(x => x.Key + "=" + x.Value))}/{s.ActiveStage}/{s.StageFailure?.Error}")) + "; " +
                 string.Join(" | ", Session.Tilts.Select(t => $"{t.Name}:{string.Join(",", t.Completed.Keys)}/{t.ActiveStage}/{t.Error}")));
         }
+        /// <summary>Waits for <paramref name="count"/> more processing passes: what one would issue or collect has been.</summary>
+        public Task PassesAsync(int count = 3) { int target = Session.ProcessingPasses + count; return UntilAsync(() => Session.ProcessingPasses >= target); }
         public void Reload() => Session = Manager.GetOrCreate(Identity);
+        /// <summary>Stops processing and leaves the workers running, as a Relay that stops while its workers' jobs go on.</summary>
+        public async Task StopRunAsync()
+        {
+            _cancel?.Cancel();
+            if (_run != null) await _run.WaitAsync(TimeSpan.FromSeconds(10));
+        }
         public async Task StopAsync()
         {
             _cancel?.Cancel();

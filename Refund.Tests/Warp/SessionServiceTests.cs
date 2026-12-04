@@ -574,7 +574,7 @@ public sealed partial class SessionServiceTests
     {
         string model=Path.Combine(root,$"model-{version}.pt");File.WriteAllText(model,"model "+version);
         Models(session).CurrentFile=model;Models(session).Version=version;
-        Invoke(session,"RecomputeStageKeys");SetField(session,"_modelPreparationKey",ModelKeyOf(session));
+        Invoke(session,"RecomputeStageKeys");Models(session).Key=ModelKeyOf(session);
         Invoke(session,"RefreshStates");Invoke(session,"Publish");
     }
     [Fact]
@@ -793,7 +793,7 @@ public sealed partial class SessionServiceTests
     {
         using var f=new Fixture();f.Session.Apply(f.Session.Settings with{TrainCount=2,FineTune=true,FineTuneEvery=2});InstallModel(f.Session,f.Root,1);
         for(int i=0;i<3;i++){var m=f.AddMovie();m.TrainingPairReady=i<2;m.DenoiseModel=1;}
-        SetField(f.Session,"_lastTrainingCount",1);f.SetRunning(true);
+        Models(f.Session).LastTrainingCount=1;f.SetRunning(true);
         f.Dispatch();
         var train=Assert.Single(f.PendingTasks());
         Assert.Equal("train",train.Stage);Assert.True(train.Priority);Assert.StartsWith(TaskQueue.PriorityPrefix,train.TaskId);Assert.True(train.Exclusive);
@@ -873,7 +873,7 @@ public sealed partial class SessionServiceTests
     {
         using var f=new Fixture();InstallModel(f.Session,f.Root,2);var movie=f.AddMovie();movie.DenoiseModel=2;
         // The key a model trained with the earlier detector's erasure recorded.
-        SetField(f.Session,"_modelPreparationKey",StageKey.Fingerprint(new{WarpSession.DeconvolutionStrength,WarpSession.DeconvolutionFalloff}));
+        Models(f.Session).Key=StageKey.Fingerprint(new{WarpSession.DeconvolutionStrength,WarpSession.DeconvolutionFalloff});
         f.Session.Apply(f.Session.Settings with{CtfMax=f.Session.Settings.CtfMax+1});
         f.Manager.Remove(f.Identity);var restored=f.Manager.GetOrCreate(f.Identity);
         Assert.False(restored.HasModel);

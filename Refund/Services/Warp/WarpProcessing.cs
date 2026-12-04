@@ -25,14 +25,14 @@ public sealed partial class WarpSession
     public WarpDiscoveryProgress DiscoveryProgress=>Volatile.Read(ref _discoveryProgress);
     private WarpDiscoveryProgress _discoveryProgress=WarpDiscoveryProgress.None;
     private string _runId="";
-    private bool _trainRequested,_trainingFailed,_processingChanged;
+    private bool _trainRequested,_processingChanged;
     private string _trainingOutput="";
     /// <summary>
     /// The average key each movie was last asked for training halves under, and its result revision then: once its task
     /// records results (the revision moves on), a movie that gave none for that key is not asked again.
     /// </summary>
     private readonly Dictionary<int,(ulong Key,long Revision)> _halvesTried=[];
-    private string _trainingProblem="",_halvesProblem="";
+    private string _halvesProblem="";
     /// <summary>Worker processes the pool runs; the task window grows with it so none of them waits for work.</summary>
     public Func<int> WorkerProcesses {get;set;}
     /// <summary>No-pick extractions finish without a worker; a tick does at most this many, so it never holds the lock long.</summary>
@@ -44,7 +44,7 @@ public sealed partial class WarpSession
     /// preparing its sample, and a second for each patch it trains on (4 per movie and epoch), far slower than any GPU.
     /// </summary>
     internal static int MovieTaskSeconds(int stages)=>1800+900*stages;
-    internal static int TrainingTaskSeconds(int movies,int epochs)=>(int)Math.Min(7*24*3600L,4*3600+4L*movies*epochs);
+    internal static int TrainingTaskSeconds(int movies,int epochs)=>ModelVersions.TrainingTaskSeconds(4L*movies*epochs);
     /// <summary>A stage in a movie's task; End is the number of task commands that finish it.</summary>
     private sealed record StageCompletion(string Stage,ulong Fingerprint,int End=int.MaxValue);
     /// <summary>Model is the denoiser version the task uses; TrainingPair marks tasks that export odd/even halves.</summary>
@@ -153,10 +153,10 @@ public sealed partial class WarpSession
             var next=NormalizeSettings(settings) with{OutputPath=Path.Combine(Identity.SessionDirectory,"processing")};
             // Folders first: settings taken without their stage keys would compare results against the old settings' keys.
             Directory.CreateDirectory(next.OutputPath);Directory.CreateDirectory(Path.Combine(next.OutputPath,"input"));
-            Settings=next;RecomputeStageKeys();AdoptKeysOfLinkedFiles();StartedAt=DateTime.UtcNow;_completions.Clear();Training=false;_trainingFailed=false;
+            Settings=next;RecomputeStageKeys();AdoptKeysOfLinkedFiles();StartedAt=DateTime.UtcNow;_completions.Clear();Training=false;_models.ClearTrainingFailure();
             _runId=Guid.NewGuid().ToString("N");_dispatcher.Clear();ResumeTraining();_models.Prune();RefreshStates();_runCancellation=CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             // Running last: whatever fails after it goes through the cleanup below.
-            _listing.NextPass=DateTime.MinValue;_runProblem=_discoveryProblem=_trainingProblem=_halvesProblem="";Running=true;Save();
+            _listing.NextPass=DateTime.MinValue;_runProblem=_discoveryProblem=_halvesProblem="";Running=true;Save();
         }
         Publish();
         var token=_runCancellation.Token;string[] unclaimed;
@@ -346,11 +346,11 @@ public sealed partial class WarpSession
     private void IssueTasks(CancellationToken token)
     {
         int pairs=_movies.Count(TrainingReady);
-        if(Settings.Denoise&&!Training&&!_trainingFailed&&pairs>=Settings.TrainAfter)
+        if(Settings.Denoise&&!Training&&!_models.TrainingHeld(DateTime.UtcNow)&&pairs>=Settings.TrainAfter)
         {
             // Fine-tuning follows processed movies: only a few of them export training halves.
             int prepared=_movies.Count(m=>!m.Failed&&Current(m,"average")&&Current(m,"ctf"));
-            if(_trainRequested||!HasModel||Settings.FineTune&&prepared-_lastTrainingCount>=Settings.FineTuneEvery)
+            if(_trainRequested||!HasModel||Settings.FineTune&&prepared-_models.LastTrainingCount>=Settings.FineTuneEvery)
             {
                 var sample=_movies.Where(TrainingReady).TakeLast(Settings.TrainCount).Select(m=>m.ProcessingPath).ToArray();
                 string previous=HasModel?_models.CurrentFile:StartingModel(Settings);
@@ -394,7 +394,7 @@ public sealed partial class WarpSession
         // whose average is current but has none (denoising turned on later, or a sample cut short) export it again with
         // them, latest first as the sample takes them. A movie that gave none for its average is not asked again.
         bool scanned=true;
-        if(reachedEnd&&Settings.Denoise&&!HasModel&&!_trainingFailed)
+        if(reachedEnd&&Settings.Denoise&&!HasModel&&!_models.TrainingHeld(DateTime.UtcNow))
             for(int i=_movies.Count-1;i>=0&&plannedPairs<Settings.TrainCount;i--)
             {
                 if(_dispatcher.InFlight.Count>=window||submitted>=perTick){scanned=false;break;}
@@ -644,15 +644,14 @@ public sealed partial class WarpSession
     /// <summary>Fails a task's movie, or the training.</summary>
     private void FailTask(PendingTask task,string error)
     {
-        if(task.MovieIndex<0){Training=false;_trainingFailed=true;_models.Pending=null;_trainingProblem="Denoiser training failed: "+error;}
+        if(task.MovieIndex<0){Training=false;_models.FailTraining(error);}
         else{var m=_movies[task.MovieIndex];m.ActiveStage="";m.Failed=true;m.Error=error;_changedRows.Add(m.Index);}
     }
     /// <summary>Takes a finished training's model; only now is the training it was dispatched for settled.</summary>
     private void AdoptModel(string path,ulong key)
     {
-        var settled=_models.Adopt(path);
-        _modelPreparationKey=key;Training=false;TrainingPercent=100;TrainingProgress=null;_trainingProblem="";
-        if(settled!=null)_lastTrainingCount=settled.Prepared;
+        _models.Adopt(path,key);
+        Training=false;TrainingPercent=100;TrainingProgress=null;
         RecomputeStageKeys();
     }
     /// <summary>

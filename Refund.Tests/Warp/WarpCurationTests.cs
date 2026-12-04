@@ -316,7 +316,7 @@ public sealed class WarpCurationTests
         string model=Path.Combine(root,$"model-{version}.pt");File.WriteAllText(model,"model "+version);
         var models=Field<ModelVersions>(session,"_models");models.CurrentFile=model;models.Version=version;
         Invoke(session,"RecomputeStageKeys");
-        SetField(session,"_modelPreparationKey",typeof(WarpSession).GetProperty("ModelKey",BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(session)!);
+        models.Key=(ulong)typeof(WarpSession).GetProperty("ModelKey",BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(session)!;
         Invoke(session,"RefreshStates");Invoke(session,"Publish");
     }
 }

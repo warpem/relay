@@ -87,7 +87,19 @@ public sealed record WarpTomoSessionSummary(int Tilts, int Processed, int Pendin
 internal sealed record WarpTomoState(int Schema, WarpTomoSettings Settings, IReadOnlyList<WarpTomoTilt> Tilts,
     IReadOnlyList<WarpTomoMdoc> Mdocs, ReferenceRevision GainRevision, ReferenceRevision DefectsRevision,
     DateTime? LastInputAt, DateTime? LastResultAt, string ModelPath, int Model, int ModelRedoFloor, PendingTraining PendingTraining,
-    IReadOnlyList<WarpTomoSeries> Series, WarpTomoCheckpointState Checkpoint);
+    ulong ModelKey, int LastTrainingCount, int ModelDroppedBelow, IReadOnlyList<WarpTomoSeries> Series, WarpTomoCheckpointState Checkpoint);
+
+/// <summary>
+/// The denoiser as published: its newest version (0 before the first) and whether its model file is there to denoise
+/// with, a training in flight and how far it is, the tomograms with half-tomograms it trains on, the count at which the
+/// next training starts (null when none is due), why the last training failed ("" when it did not), and the denoised
+/// tomograms made with an older version and with a dropped one.
+/// </summary>
+public sealed record WarpTomoDenoiserStatus(bool Enabled, int Version, bool HasModel, bool Training, int TrainingPercent, int Prepared, int? NextTrainingAt,
+    string Problem, int OlderModel, int DroppedModel)
+{
+    public static readonly WarpTomoDenoiserStatus Unknown = new(false, 0, false, false, 0, 0, null, "", 0, 0);
+}
 
 /// <summary>
 /// The tilt axis &amp; defocus handedness checkpoint as estimated so far. <see cref="Generation"/> counts its restarts: an

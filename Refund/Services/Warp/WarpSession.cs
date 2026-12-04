@@ -44,8 +44,6 @@ public sealed partial class WarpSession : ILiveSession<WarpSession,WarpSettings,
     private readonly Dictionary<string,WarpMovie> _byInput=new(StringComparer.Ordinal);
     private CancellationTokenSource _runCancellation;
     private bool _disposed,_plotDirty;
-    private int _lastTrainingCount;
-    private ulong _modelPreparationKey;
     private WarpFilters _filters=new();
     private WarpParticleHistogram _histogram;
     private readonly Dictionary<int,(long Revision,WarpParticle[] Particles)> _particleCache=[];
@@ -74,7 +72,7 @@ public sealed partial class WarpSession : ILiveSession<WarpSession,WarpSettings,
     /// <summary>An export job is writing this session's selection.</summary>
     public bool Exporting {get{lock(_sync)return _exportOperations>0;}}
     /// <summary>The latest problem that needs attention (a failed run, training or checkpoint), or "".</summary>
-    public string Problem=>_stateFile.Failure is {} failure?"Checkpoint could not be saved: "+failure:_runProblem.Length>0?_runProblem:_trainingProblem.Length>0?_trainingProblem:_discoveryProblem.Length>0?_discoveryProblem:_halvesProblem;
+    public string Problem=>_stateFile.Failure is {} failure?"Checkpoint could not be saved: "+failure:_runProblem.Length>0?_runProblem:_models.TrainingProblem.Length>0?_models.TrainingProblem:_discoveryProblem.Length>0?_discoveryProblem:_halvesProblem;
     private string _runProblem="",_discoveryProblem="";
     /// <summary>The last checkpoint save failed; what changed since <see cref="SavedAt"/> exists only in memory.</summary>
     public bool SavesFailing=>_stateFile.Failure!=null;
@@ -177,7 +175,7 @@ public sealed partial class WarpSession : ILiveSession<WarpSession,WarpSettings,
                 string Restore(string path)=>WarpPaths.Resolve(root,path);
                 Settings=NormalizeSettings(saved.Settings) with{OutputPath=Path.Combine(root,"processing")};
                 _movies.AddRange(saved.Movies.Select(m=>MapPaths(m,Restore)));
-                _modelPreparationKey=saved.ModelPreparationKey;_models.Version=saved.Model;_models.CurrentFile=Restore(saved.ModelPath);_lastTrainingCount=saved.LastTrainingCount;_models.RedoFloor=saved.MinDenoiseModel;
+                _models.Key=saved.ModelPreparationKey;_models.Version=saved.Model;_models.CurrentFile=Restore(saved.ModelPath);_models.LastTrainingCount=saved.LastTrainingCount;_models.RedoFloor=saved.MinDenoiseModel;
                 _gainRevision=saved.GainRevision;_defectsRevision=saved.DefectsRevision;
                 _models.Pending=saved.PendingTraining is {} pending?pending with{OutputModel=Restore(pending.OutputModel)}:null;
                 LastInputAt=saved.LastInputAt;LastResultAt=saved.LastResultAt;_filters=saved.Filters;
@@ -187,7 +185,7 @@ public sealed partial class WarpSession : ILiveSession<WarpSession,WarpSettings,
                 if(_models.CurrentFile.Length>0&&!File.Exists(_models.CurrentFile))_models.CurrentFile="";
                 // A model trained on differently prepared input is not used.
                 RecomputeStageKeys();
-                if(Model>0&&_modelPreparationKey!=ModelKey)ForgetModel();
+                if(Model>0&&_models.Key!=ModelKey)_models.Forget();
                 AdoptKeysOfLinkedFiles();
                 RefreshStates();
                 RestoreHistogram(saved.Histogram);
@@ -230,7 +228,7 @@ public sealed partial class WarpSession : ILiveSession<WarpSession,WarpSettings,
             Settings=next;RecomputeStageKeys();AdoptKeysOfLinkedFiles();
             // The model learned from inputs prepared the old way, or descends from another starting model; the next one
             // trains from the starting model now chosen (or from scratch).
-            if(modelChanged)ForgetModel();
+            if(modelChanged)_models.Forget();
             // Fewer required stages (picking turned off) also clear failures: a picking error no longer keeps a movie out.
             if (processingChanged||(required&~RequiredStages)!=0)
             {
@@ -321,11 +319,6 @@ public sealed partial class WarpSession : ILiveSession<WarpSession,WarpSettings,
             if(modelGone&&_models.CurrentFile==model&&Settings.Denoise&&failed.Any(m=>!Current(_movies[m.Index],"denoise")))_models.CurrentFile="";
         });
     }
-    /// <summary>
-    /// A model trained on other inputs, or from another starting model, is dropped (see <see cref="ModelVersions.Forget"/>),
-    /// so training starts over from the starting model.
-    /// </summary>
-    private void ForgetModel(){if(_models.Forget())_lastTrainingCount=0;}
     /// <summary>Whether going from one set of settings to the other makes the session's model unfit: other inputs, or another starting model.</summary>
     private static bool RetrainsModel(WarpSettings before,WarpSettings after)=>ModelKeyFor(after)!=ModelKeyFor(before)||StartingModel(after)!=StartingModel(before);
     /// <summary>
@@ -352,7 +345,7 @@ public sealed partial class WarpSession : ILiveSession<WarpSession,WarpSettings,
         if(!Settings.Denoise||!HasModel)throw new InvalidOperationException("There is no denoiser model to redo with.");
         _models.RedoOlder();
     });
-    public void Train()=>Mutate(()=>{if(!Running)throw new InvalidOperationException("Start processing before training.");_trainRequested=true;_trainingFailed=false;_trainingProblem="";});
+    public void Train()=>Mutate(()=>{if(!Running)throw new InvalidOperationException("Start processing before training.");_trainRequested=true;_models.ClearTrainingFailure();});
     private void Mutate(Action action){lock(_sync){action();_plotDirty=true;RefreshStates();Save();}Publish();}
     private void Publish()
     {
@@ -424,7 +417,7 @@ public sealed partial class WarpSession : ILiveSession<WarpSession,WarpSettings,
         var (outcome,error)=await _stateFile.SaveAsync(()=>
         {
             CountChangedRows();PublishRows();GetParticleHistogram();
-            return new WarpCheckpoint(1,Settings,_view,_models.CurrentFile,Model,_lastTrainingCount,LastInputAt,LastResultAt,_filters,HistogramCheckpoint(),_modelPreparationKey,_models.RedoFloor,_gainRevision,_defectsRevision,_models.Pending);
+            return new WarpCheckpoint(1,Settings,_view,_models.CurrentFile,Model,_models.LastTrainingCount,LastInputAt,LastResultAt,_filters,HistogramCheckpoint(),_models.Key,_models.RedoFloor,_gainRevision,_defectsRevision,_models.Pending);
         },saved=>
         {
             // The session's own files are saved relative to its folder, so the checkpoint holds when the space moves.

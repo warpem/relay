@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Refund.Services.LiveSession;
 using Refund.Services.Warp;
+using Warp;
 
 namespace Refund.Services.WarpTomo;
 
@@ -73,7 +74,7 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
     public (int Total, int Failed, int Processed) Progress { get { var c = _counts; return (_view.Count, c.Failed, c.Processed + c.Failed); } }
     /// <summary>The latest problem that needs attention, or "".</summary>
     public string Problem => _stateFile.Failure is { } failure ? "State could not be saved: " + failure
-        : _runProblem.Length > 0 ? _runProblem : _discoveryProblem.Length > 0 ? _discoveryProblem : _mdocProblem;
+        : _runProblem.Length > 0 ? _runProblem : _models.TrainingProblem.Length > 0 ? _models.TrainingProblem : _discoveryProblem.Length > 0 ? _discoveryProblem : _mdocProblem;
     private string _runProblem = "", _discoveryProblem = "", _mdocProblem = "";
 
     public WarpTomoSessionSummary Summary
@@ -128,6 +129,11 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
                 LastInputAt = saved.LastInputAt; LastResultAt = saved.LastResultAt;
                 _models.Version = saved.Model; _models.CurrentFile = Restore(saved.ModelPath ?? ""); _models.RedoFloor = saved.ModelRedoFloor;
                 _models.Pending = saved.PendingTraining is { } pending ? pending with { OutputModel = Restore(pending.OutputModel) } : null;
+                _models.Key = saved.ModelKey; _models.LastTrainingCount = saved.LastTrainingCount; _models.DroppedBelow = saved.ModelDroppedBelow;
+                // A model that is gone cannot denoise, though what it made stays valid; one trained on other tomograms than
+                // the settings make now is dropped.
+                if (_models.CurrentFile.Length > 0 && !File.Exists(_models.CurrentFile)) _models.CurrentFile = "";
+                if (_models.Version > 0 && _models.Key != ModelKey(Settings)) _models.Forget();
                 RecomputeStageKeys();
                 RefreshStates();
                 DecideSeries(Clock());
@@ -161,7 +167,9 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
             {
                 var before = _tilts.Select(t => (t.WidthPx, t.HeightPx)).Distinct().ToDictionary(d => d, d => KeysOf(d.WidthPx, d.HeightPx));
                 var (gainBefore, defectsBefore) = (_gainRevision, _defectsRevision);
+                bool retrains = RetrainsModel(Settings, settings);
                 Settings = settings; RecomputeStageKeys();
+                if (retrains) _models.Forget();
                 // Settings that change processing also clear failures: the tilts are tried again under them.
                 if (before.Any(b => !KeysEqual(b.Value, KeysOf(b.Key.WidthPx, b.Key.HeightPx))) || _gainRevision != gainBefore || _defectsRevision != defectsBefore)
                     foreach (var t in _tilts.Where(t => t.Failed)) { t.Failed = false; t.Error = ""; _changedRows.Add(t.Index); }
@@ -222,7 +230,8 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
     /// <summary>The series with the session's files for it mapped; its mdoc stays as it is.</summary>
     private static WarpTomoSeries MapPaths(WarpTomoSeries s, Func<string, string> map) => s with
     {
-        TomostarPath = map(s.TomostarPath), MetadataPath = map(s.MetadataPath), TomogramPath = map(s.TomogramPath), ThumbnailPath = map(s.ThumbnailPath)
+        TomostarPath = map(s.TomostarPath), MetadataPath = map(s.MetadataPath), TomogramPath = map(s.TomogramPath), ThumbnailPath = map(s.ThumbnailPath),
+        DenoisedTomogramPath = map(s.DenoisedTomogramPath), DenoisedThumbnailPath = map(s.DenoisedThumbnailPath)
     };
     private void WriteSummary()
     {
@@ -236,7 +245,7 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
         {
             CountChangedRows(); PublishRows();
             return new WarpTomoState(1, Settings, _view, _mdocView, _gainRevision, _defectsRevision, LastInputAt, LastResultAt,
-                _models.CurrentFile, _models.Version, _models.RedoFloor, _models.Pending, _seriesView, _checkpoint with { });
+                _models.CurrentFile, _models.Version, _models.RedoFloor, _models.Pending, _models.Key, _models.LastTrainingCount, _models.DroppedBelow, _seriesView, _checkpoint with { });
         }, saved =>
         {
             // The session's own files are saved relative to its folder, so the state holds when the space moves.
@@ -308,6 +317,16 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
         if (sc.DefocusMinMicrometer < 0 || sc.DefocusMaxMicrometer <= sc.DefocusMinMicrometer) return "The tilt-series defocus search range must be positive and increasing.";
         if (sc.WindowPx < 128) return "The tilt-series CTF window must be at least 128 px.";
         if (s.Reconstruction.PixelSizeAngstrom < target) return $"The reconstruction pixel size must be at least the binned pixel size, {target:0.###} Å.";
+        var d = s.Denoising;
+        if (d.Enabled)
+        {
+            if (d.Base == WarpTomoDenoiserBase.ModelFile && string.IsNullOrWhiteSpace(d.ModelFile)) return "Select the denoiser model to start from.";
+            if (d.FirstTrainingAfterTomograms < 1 || d.RetrainEveryTomograms < 1) return "The denoiser trains after at least one tomogram.";
+            if (d.TrainingIterations < 1) return "The denoiser trains for at least one iteration.";
+            if (d.TrainOnAtMostTomograms is < 1) return "The denoiser trains on at least one tomogram.";
+            if (ReconstructionVoxels(s) is { } voxels && Math.Min(voxels.X, Math.Min(voxels.Y, voxels.Z)) < TomoDenoising.WindowSize)
+                return $"The denoiser trains on {TomoDenoising.WindowSize}³-voxel windows: at {s.Reconstruction.PixelSizeAngstrom:0.###} Å/px the tomogram is {voxels.X}×{voxels.Y}×{voxels.Z} voxels.";
+        }
         return null;
     }
     private static string BeyondNyquist(string fit, decimal highResolutionAngstrom, decimal binnedPixelAngstrom) =>

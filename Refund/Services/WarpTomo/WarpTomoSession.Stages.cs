@@ -11,13 +11,14 @@ namespace Refund.Services.WarpTomo;
 /// <summary>
 /// The series stages after the import, each keyed by its own settings, the keys of its inputs and the checkpoint values
 /// it uses (<see cref="SeriesStageKeys"/>). Workers run them in batches on the Live lane (stack and alignment; CTF,
-/// reconstruction and thumbnail) and the Heavy lane (MissAlignment). After each stage the series' metadata is kept as a
-/// snapshot, and a batch starts from its input's snapshot, so a stage made anew never sees what a later stage wrote.
+/// reconstruction and thumbnail), the Heavy lane (MissAlignment) and the Denoiser lane (denoising, with the newest
+/// denoiser version, which is not part of its key). After each stage the series' metadata is kept as a snapshot, and a
+/// batch starts from its input's snapshot, so a stage made anew never sees what a later stage wrote.
 /// </summary>
 public sealed partial class WarpTomoSession
 {
-    /// <summary>The series stages in order; MissAlignment is left out while it is off.</summary>
-    internal static readonly string[] SeriesStageNames = ["stack", "align", "miss", "ctf", "reconstruct", "thumbnail"];
+    /// <summary>The series stages in order; MissAlignment and denoising are left out while they are off.</summary>
+    internal static readonly string[] SeriesStageNames = ["stack", "align", "miss", "ctf", "reconstruct", "thumbnail", "denoise"];
     /// <summary>The stages each series stage's results are made from; the CTF follows MissAlignment while it is on.</summary>
     internal static string[] SeriesStageInputs(string stage, bool miss) => stage switch
     {
@@ -28,15 +29,22 @@ public sealed partial class WarpTomoSession
         "ctf" => [miss ? "miss" : "align"],
         "reconstruct" => ["ctf"],
         "thumbnail" => ["reconstruct"],
+        "denoise" => ["reconstruct"],
         _ => throw new ArgumentOutOfRangeException(nameof(stage))
     };
+    private static bool StageOff(WarpTomoSettings s, string stage) => stage == "miss" && !s.MissAlignment.Enabled || stage == "denoise" && !s.Denoising.Enabled;
     private static StageChain SeriesChain(WarpTomoSettings s) =>
-        new(["import", .. SeriesStageNames.Where(stage => stage != "miss" || s.MissAlignment.Enabled)], stage => SeriesStageInputs(stage, s.MissAlignment.Enabled));
+        new(["import", .. SeriesStageNames.Where(stage => !StageOff(s, stage))], stage => SeriesStageInputs(stage, s.MissAlignment.Enabled));
 
-    /// <summary>A series' task, issued for the import made under <see cref="ImportKey"/> with the settings its stage keys were made under.</summary>
-    internal sealed record SeriesTask(WarpTomoSeries Series, TaskStage[] Stages, ulong ImportKey, SeriesOutputs Outputs, WarpTomoSettings Settings) : LaneTask;
-    /// <summary>The files a series task's stages leave, which the session checks for.</summary>
-    internal sealed record SeriesOutputs(string MissResult, string Tomogram, string[] Halves, string Thumbnail);
+    /// <summary>
+    /// A series' task, issued for the import made under <see cref="ImportKey"/> with the settings its stage keys were made
+    /// under. A denoising task denoises with denoiser version <see cref="Model"/>, loaded from <see cref="ModelFile"/>;
+    /// <see cref="Redenoise"/> marks one that replaces a denoised tomogram made with an older version.
+    /// </summary>
+    internal sealed record SeriesTask(WarpTomoSeries Series, TaskStage[] Stages, ulong ImportKey, SeriesOutputs Outputs, WarpTomoSettings Settings,
+        int Model = 0, string ModelFile = "", bool Redenoise = false) : LaneTask;
+    /// <summary>The files a series task's stages leave, which the session checks for; the denoised ones are its version's, "" without denoising.</summary>
+    internal sealed record SeriesOutputs(string MissResult, string Tomogram, string[] Halves, string Thumbnail, string DenoisedTomogram, string DenoisedThumbnail);
     /// <summary>The checkpoint's defocus handedness estimate, for one restart of it and its members' data.</summary>
     internal sealed record HandTask(int Generation, ulong Inputs, string Output) : LaneTask;
 
@@ -67,7 +75,7 @@ public sealed partial class WarpTomoSession
         var keys = new Dictionary<string, ulong> { ["import"] = x.Import };
         foreach (string stage in SeriesStageNames)
         {
-            if (stage == "miss" && !miss) continue;
+            if (StageOff(s, stage)) continue;
             if (x.Flipped is null && keys.ContainsKey("align")) break;
             keys[stage] = StageKey.Fingerprint(new { Own = OwnInputs(s, stage, x), Inputs = SeriesStageInputs(stage, miss).Select(input => keys[input]).ToArray() });
         }
@@ -90,8 +98,10 @@ public sealed partial class WarpTomoSession
                 s.SeriesCtf, m.VoltageKv, m.CsMillimeter, m.AmplitudeContrast, m.PhasePlate, x.Flipped,
                 MissApplied = s.MissAlignment.Enabled ? x.MissApplied : (bool?)null
             },
-            "reconstruct" => new { r.PixelSizeAngstrom, r.NormalizeTilts, r.InvertContrast, r.OnlyFullySampledVoxels, Halves = s.Denoising.Enabled ? r.HalvesFrom.ToString() : "" },
+            // The half-tomograms are an extra output, which StageCurrent asks for while denoising is on.
+            "reconstruct" => new { r.PixelSizeAngstrom, r.NormalizeTilts, r.InvertContrast, r.OnlyFullySampledVoxels },
             "thumbnail" => new { SlabThumbnailPx, SlabAngstrom },
+            "denoise" => new { TomoDenoising.WindowSize, Architecture = DenoiserArchitecture, SlabThumbnailPx, SlabAngstrom },
             _ => throw new ArgumentOutOfRangeException(nameof(stage))
         };
     }
@@ -198,11 +208,12 @@ public sealed partial class WarpTomoSession
     /// <summary>The worker lane each stage runs on, and the stages that share a task: a batch is the leading pending stages of one group.</summary>
     private static (string Lane, int Group) StageLane(string stage) => stage switch
     {
-        "stack" or "align" => (Live, 0), "miss" => (Heavy, 1), _ => (Live, 2)
+        "stack" or "align" => (Live, 0), "miss" => (Heavy, 1), "denoise" => (Denoiser, 3), _ => (Live, 2)
     };
     private static string SeriesStageLabel(string stage) => stage switch
     {
-        "stack" => "stack", "align" => "alignment", "miss" => "MissAlignment", "ctf" => "CTF", "reconstruct" => "reconstruction", "thumbnail" => "thumbnail", _ => stage
+        "stack" => "stack", "align" => "alignment", "miss" => "MissAlignment", "ctf" => "CTF", "reconstruct" => "reconstruction", "thumbnail" => "thumbnail",
+        "denoise" => "denoising", _ => stage
     };
     private string MissConfigDirectory => Path.Combine(Identity.SessionDirectory, "missalignment");
     /// <summary>One file per configuration, so a task waiting for a worker keeps the one it was issued with.</summary>
@@ -239,14 +250,21 @@ public sealed partial class WarpTomoSession
     }
     private static void DeleteFile(string path) { if (File.Exists(path)) File.Delete(path); }
 
-    private sealed record SeriesPlan(WarpTomoSeries Series, string Lane, string[] Stages, ulong ImportKey, IReadOnlyDictionary<string, ulong> Keys, SeriesKeyInputs Inputs);
+    /// <summary>
+    /// A batch to issue; one that denoises takes denoiser version <see cref="Model"/> from <see cref="ModelFile"/>.
+    /// <see cref="Discard"/> are the files no longer named by the series, deleted before it is issued.
+    /// </summary>
+    private sealed record SeriesPlan(WarpTomoSeries Series, string Lane, string[] Stages, ulong ImportKey, IReadOnlyDictionary<string, ulong> Keys, SeriesKeyInputs Inputs,
+        int Model, string ModelFile, bool Redenoise, string[] Discard);
 
     /// <summary>
     /// Issues the next batch of each imported series with pending stages, oldest import first, while its lane has room;
     /// and the checkpoint's defocus handedness estimate once it is due. A batch's stages and those made from them are
     /// forgotten as it is planned, since outside the lock its metadata is put back to its input's snapshot and the
     /// files its stages make are deleted, so that only the batch's own results are taken. A snapshot that is gone or
-    /// unreadable makes that stage and those after it anew; a file-system error is tried again later.
+    /// unreadable makes that stage and those after it anew; a file-system error is tried again later. Re-denoising with
+    /// a newer denoiser version comes last on its lane: it is issued only while no series waits for its first denoising,
+    /// one per Denoiser worker. A denoised tomogram is kept until one made with another version replaces it.
     /// </summary>
     private void IssueSeriesTasks(CancellationToken token)
     {
@@ -254,17 +272,37 @@ public sealed partial class WarpTomoSession
         lock (_sync)
         {
             settings = Settings; var chain = SeriesChain(settings);
+            decimal? pixel = null;
+            decimal Pixel() => pixel ??= ReconstructionOptions(SeriesOptions(settings)).BinnedPixelSizeMean;
             var room = Lanes.ToDictionary(l => l.Name, l => Math.Max(4, 2 * (WorkerProcesses?.Invoke(l.Name) ?? 0) + 1) - _dispatchers[l.Name].InFlight.Values.Count(t => t is SeriesTask));
-            foreach (var s in _series.Where(s => s.State == WarpTomoSeriesState.Imported && s.ActiveStage.Length == 0 && s.PendingStages.Length > 0).OrderBy(s => s.ImportedAt))
+            var candidates = _series.Where(s => s.State == WarpTomoSeriesState.Imported && s.ActiveStage.Length == 0 && s.PendingStages.Length > 0)
+                .Select(s => (Series: s, Redenoise: s.PendingStages[0] == "denoise" && Redenoising(s, settings))).OrderBy(c => c.Redenoise).ThenBy(c => c.Series.ImportedAt).ToArray();
+            var denoising = _dispatchers[Denoiser].InFlight.Values.OfType<SeriesTask>().Where(t => t.Model > 0).ToArray();
+            int redenoiseRoom = denoising.Any(t => !t.Redenoise) || candidates.Any(c => c.Series.PendingStages[0] == "denoise" && !c.Redenoise) ? 0
+                : Math.Max(1, WorkerProcesses?.Invoke(Denoiser) ?? 0) - denoising.Count(t => t.Redenoise);
+            foreach (var (s, redenoise) in candidates)
             {
                 var (lane, group) = StageLane(s.PendingStages[0]);
-                if (room[lane] <= 0) continue;
-                room[lane]--;
+                if (room[lane] <= 0 || redenoise && redenoiseRoom <= 0) continue;
+                room[lane]--; if (redenoise) redenoiseRoom--;
                 string[] stages = s.PendingStages.TakeWhile(stage => StageLane(stage).Group == group).ToArray();
-                plans.Add(new(s, lane, stages, s.Completed["import"], new Dictionary<string, ulong>(s.StageKeys), _keyInputs[s]));
-                var redo = chain.Redo(s.Completed, stages.ToHashSet());
+                bool denoise = stages.Contains("denoise");
+                var discard = new List<string>();
+                // A reconstruction made anew leaves the denoised tomogram of the old one behind; a denoising writes its
+                // version's files anew, which a stopped attempt may have left.
+                if (stages.Contains("reconstruct")) { discard.AddRange(new[] { s.DenoisedTomogramPath, s.DenoisedThumbnailPath }.Where(p => p.Length > 0)); ForgetDenoised(s); }
+                if (denoise)
+                {
+                    var (tomogram, thumbnail) = DenoisedPaths(s.Name, Pixel(), _models.Version);
+                    discard.AddRange([tomogram, thumbnail]);
+                    if (s.DenoisedTomogramPath == tomogram) ForgetDenoised(s);
+                }
+                plans.Add(new(s, lane, stages, s.Completed["import"], new Dictionary<string, ulong>(s.StageKeys), _keyInputs[s],
+                    denoise ? _models.Version : 0, denoise ? _models.CurrentFile : "", redenoise, [.. discard]));
+                // A re-denoising's result is current under its key meanwhile; only its denoiser version is older.
+                HashSet<string> redo = redenoise ? [] : chain.Redo(s.Completed, stages.ToHashSet());
                 if (redo.Count > 0) { s.Completed = s.Completed.Where(c => !redo.Contains(c.Key)).ToDictionary(c => c.Key, c => c.Value); _seriesChanged = true; }
-                if (stages.Contains("reconstruct")) s.TomogramPath = "";
+                if (stages.Contains("reconstruct")) { s.TomogramPath = ""; s.Halves = null; }
                 if (stages.Contains("reconstruct") || stages.Contains("thumbnail")) s.ThumbnailPath = "";
             }
             if (_handDue is { } due && !_dispatchers[Live].InFlight.Values.Any(t => t is HandTask))
@@ -301,14 +339,17 @@ public sealed partial class WarpTomoSession
                     }
                 }
                 var recon = ReconstructionOptions(options);
-                var outputs = new SeriesOutputs(MissResultPath(s.Name), Path.Combine(SeriesDirectory, TiltSeries.ToReconstructionTomogramPath(s.Name, recon.BinnedPixelSizeMean)),
-                    recon.PrepareDenoising ? [Path.Combine(SeriesDirectory, TiltSeries.ToReconstructionOddPath(s.Name, recon.BinnedPixelSizeMean)), Path.Combine(SeriesDirectory, TiltSeries.ToReconstructionEvenPath(s.Name, recon.BinnedPixelSizeMean))] : [],
-                    Path.Combine(SeriesDirectory, TiltSeries.ToReconstructionSlabThumbnailPath(s.Name, recon.BinnedPixelSizeMean)));
+                decimal pixel = recon.BinnedPixelSizeMean;
+                string[] halves = [Path.Combine(SeriesDirectory, TiltSeries.ToReconstructionOddPath(s.Name, pixel)), Path.Combine(SeriesDirectory, TiltSeries.ToReconstructionEvenPath(s.Name, pixel))];
+                var (denoised, denoisedThumbnail) = plan.Model > 0 ? DenoisedPaths(s.Name, pixel, plan.Model) : ("", "");
+                var outputs = new SeriesOutputs(MissResultPath(s.Name), Path.Combine(SeriesDirectory, TiltSeries.ToReconstructionTomogramPath(s.Name, pixel)),
+                    recon.PrepareDenoising ? halves : [], Path.Combine(SeriesDirectory, TiltSeries.ToReconstructionSlabThumbnailPath(s.Name, pixel)), denoised, denoisedThumbnail);
                 if (plan.Stages.Contains("stack")) { if (Directory.Exists(stackDirectory)) Directory.Delete(stackDirectory, true); }
                 else if (plan.Stages[0] == "align") DeleteAlignerFiles(s.Name);
                 if (plan.Stages.Contains("miss")) DeleteFile(outputs.MissResult);
-                if (plan.Stages.Contains("reconstruct")) foreach (string file in outputs.Halves.Append(outputs.Tomogram)) DeleteFile(file);
+                if (plan.Stages.Contains("reconstruct")) foreach (string file in halves.Append(outputs.Tomogram)) DeleteFile(file);
                 if (plan.Stages.Contains("reconstruct") || plan.Stages.Contains("thumbnail")) DeleteFile(outputs.Thumbnail);
+                foreach (string file in plan.Discard) DeleteFile(file);
                 string missConfig = "";
                 if (plan.Stages.Contains("miss"))
                 {
@@ -319,26 +360,34 @@ public sealed partial class WarpTomoSession
                         File.WriteAllText(missConfig + ".writing", config); File.Move(missConfig + ".writing", missConfig, true);
                     }
                 }
+                int slabVoxels = Math.Max(1, (int)Math.Round(SlabAngstrom / settings.Reconstruction.PixelSizeAngstrom));
                 var commands = new List<NamedSerializableObject>(); var stages = new List<TaskStage>();
                 foreach (string stage in plan.Stages)
                 {
-                    commands.Add(stage switch
+                    NamedSerializableObject[] made = stage switch
                     {
-                        "stack" => WorkerCommands.TomoStack(path, StackOptions(settings, options)),
-                        "align" => AlignCommand(path, settings, options, plan.Inputs),
-                        "miss" => WorkerCommands.TomoMissAlignment(path, MissAlignmentExecutable, missConfig, MissStackPixel(settings), ImportDimensions(settings), outputs.MissResult),
-                        "ctf" => WorkerCommands.TomoProcessCTF(path, options.GetProcessingMovieCTF()),
-                        "reconstruct" => WorkerCommands.TomoReconstruct(path, recon),
-                        "thumbnail" => WorkerCommands.TomoSlabThumbnails(path, recon.BinnedPixelSizeMean, SlabThumbnailPx,
-                            Math.Max(1, (int)Math.Round(SlabAngstrom / settings.Reconstruction.PixelSizeAngstrom))),
+                        "stack" => [WorkerCommands.TomoStack(path, StackOptions(settings, options))],
+                        "align" => [AlignCommand(path, settings, options, plan.Inputs)],
+                        "miss" => [WorkerCommands.TomoMissAlignment(path, MissAlignmentExecutable, missConfig, MissStackPixel(settings), ImportDimensions(settings), outputs.MissResult)],
+                        "ctf" => [WorkerCommands.TomoProcessCTF(path, options.GetProcessingMovieCTF())],
+                        "reconstruct" => [WorkerCommands.TomoReconstruct(path, recon)],
+                        "thumbnail" => [WorkerCommands.TomoSlabThumbnail(outputs.Tomogram, outputs.Thumbnail, SlabThumbnailPx, slabVoxels)],
+                        "denoise" => [WorkerCommands.TomoDenoise(path, new ProcessingOptionsTomoDenoise { PixelSize = pixel }, outputs.DenoisedTomogram),
+                                      WorkerCommands.TomoSlabThumbnail(outputs.DenoisedTomogram, outputs.DenoisedThumbnail, SlabThumbnailPx, slabVoxels)],
                         _ => throw new InvalidOperationException("Unknown series stage " + stage)
-                    });
+                    };
+                    commands.AddRange(made);
                     commands.Add(WorkerCommands.WaitAsyncTasks());
                     stages.Add(new(stage, plan.Keys[stage], commands.Count));
                 }
-                var item = new TaskItem { TaskId = $"{_runId}-{s.Name}-{plan.Stages[0]}-{Guid.NewGuid():N}", Stage = plan.Stages[0], RequiresGpu = true, Main = [.. commands], MaxRuntimeSeconds = SeriesTaskSeconds };
+                var item = new TaskItem
+                {
+                    TaskId = $"{_runId}-{s.Name}-{plan.Stages[0]}-{Guid.NewGuid():N}", Stage = plan.Stages[0], RequiresGpu = true, Main = [.. commands], MaxRuntimeSeconds = SeriesTaskSeconds,
+                    // Workers keep a loaded denoiser for the tasks after it that load the same one.
+                    Init = plan.Model > 0 ? [WorkerCommands.LoadTomoDenoiser(plan.ModelFile, new int3(TomoDenoising.WindowSize), TomoDenoising.BatchSize, DenoiserArchitecture)] : []
+                };
                 item.ComputeInitFingerprint();
-                ready.Add((plan, item, new(s, [.. stages], plan.ImportKey, outputs, settings)));
+                ready.Add((plan, item, new(s, [.. stages], plan.ImportKey, outputs, settings, plan.Model, plan.ModelFile, plan.Redenoise)));
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { failed.Add((plan, "The series' files could not be prepared: " + ex.Message, true)); }
             catch (Exception ex) when (ex is not OperationCanceledException) { failed.Add((plan, ex.Message, false)); }
@@ -389,14 +438,15 @@ public sealed partial class WarpTomoSession
             {
                 var s = plan.Series; string stage = plan.Stages[0];
                 if (!Current(s, plan.ImportKey) || !s.StageKeys.TryGetValue(stage, out ulong key) || key != plan.Keys[stage]) continue;
-                s.StageFailure = new(stage, key, error, transient ? now + StageRetryInterval : null);
+                s.StageFailure = new(stage, key, error, transient ? now + StageRetryInterval : null, stage == "denoise" ? plan.Model : 0);
                 _logger.Warning("Warp Tomo series {Series}: {Stage} could not be issued: {Error}", s.Name, stage, error);
                 _seriesChanged = true;
             }
             foreach (var (plan, item, task) in ready)
             {
                 var s = plan.Series;
-                if (!Current(s, plan.ImportKey) || s.ActiveStage.Length > 0 || !plan.Stages.All(stage => s.StageKeys.TryGetValue(stage, out ulong key) && key == plan.Keys[stage])) continue;
+                if (!Current(s, plan.ImportKey) || s.ActiveStage.Length > 0 || !plan.Stages.All(stage => s.StageKeys.TryGetValue(stage, out ulong key) && key == plan.Keys[stage])
+                    || plan.Model > 0 && (plan.Model != _models.Version || plan.ModelFile != _models.CurrentFile)) continue;
                 _dispatchers[plan.Lane].Enqueue(item, task);
                 s.ActiveStage = string.Join(" → ", plan.Stages.Select(SeriesStageLabel));
             }
@@ -408,9 +458,11 @@ public sealed partial class WarpTomoSession
 
     /// <summary>
     /// What the session read of one finished stage of a series task; a stage with <see cref="Error"/> failed, and a
-    /// <see cref="Transient"/> failure is made again after <see cref="StageRetryInterval"/>.
+    /// <see cref="Transient"/> failure is made again after <see cref="StageRetryInterval"/>. A denoising whose denoiser
+    /// version's file is gone (<see cref="ModelGone"/>) waits for the next version instead.
     /// </summary>
-    private sealed record StageOutcome(TaskStage Stage, string Error, bool Transient = false, double? AxisDegrees = null, string AxisProblem = "", WarpTomoMissOutcome Miss = null);
+    private sealed record StageOutcome(TaskStage Stage, string Error, bool Transient = false, double? AxisDegrees = null, string AxisProblem = "", WarpTomoMissOutcome Miss = null,
+        bool ModelGone = false);
 
     /// <summary>
     /// Collects the series and checkpoint tasks workers finished: what each stage left is read and checked outside the
@@ -424,7 +476,7 @@ public sealed partial class WarpTomoSession
         foreach (var dispatcher in _dispatchers.Values)
         {
             KeyValuePair<string, LaneTask>[] pending;
-            lock (_sync) pending = dispatcher.InFlight.Where(p => p.Value is SeriesTask or HandTask).ToArray();
+            lock (_sync) pending = dispatcher.InFlight.Where(p => p.Value is SeriesTask or HandTask or TrainTask).ToArray();
             foreach (var (id, task, success, record, unreadable, recordFile) in dispatcher.Collect(pending, 16, token))
             {
                 bool current;
@@ -437,21 +489,30 @@ public sealed partial class WarpTomoSession
                 string error = success ? null : unreadable != null ? "The worker's record of the failed task cannot be read: " + unreadable.Message : record?.Error ?? "Worker task exhausted retries.";
                 List<StageOutcome> outcomes = null; DefocusHandEstimate estimate = null;
                 if (current && task is SeriesTask series) outcomes = ReadSeriesStages(series, finished, error);
+                // A series imported anew names none of its version's files.
+                if (!current && task is SeriesTask { Model: > 0 } stale) DeleteDenoised(stale);
                 if (task is HandTask hand && error == null)
                     try { estimate = DefocusHandEstimate.Load(hand.Output) ?? throw new InvalidDataException("The estimate is empty."); }
                     catch (Exception ex) when (ex is not OperationCanceledException) { error = "The defocus handedness estimate cannot be read: " + ex.Message; }
+                bool transient = false;
+                if (task is TrainTask train)
+                {
+                    if (error == null && !File.Exists(train.Output)) error = "Training finished without its model file.";
+                    transient = success ? error != null : TransientTrainingFailure(record?.Error, unreadable != null);
+                }
                 lock (_sync)
                 {
                     try
                     {
                         if (task is SeriesTask st) ApplySeriesStages(st, outcomes);
                         else if (task is HandTask h) ApplyHandedness(h, estimate, error);
+                        else if (task is TrainTask t) { if (error == null) AdoptModel(t.Output, t.Key); else FailTraining(error, transient); }
                     }
                     finally
                     {
                         dispatcher.Remove(id); _stateFile.DeleteAfterSave(recordFile);
                         if (success) _stateFile.DeleteAfterSave(dispatcher.LogFile(id));
-                        _seriesChanged = true; DecideSeries(Clock());
+                        _models.Release(); _seriesChanged = true; DecideSeries(Clock());
                     }
                 }
             }
@@ -468,7 +529,7 @@ public sealed partial class WarpTomoSession
         static InvalidDataException NotWritten(string what) => new("The worker did not write " + what + ".");
         foreach (var stage in task.Stages)
         {
-            if (stage.End > finished) { outcomes.Add(new(stage, error)); break; }
+            if (stage.End > finished) { outcomes.Add(new(stage, error, ModelGone: stage.Stage == "denoise" && ModelGone(task, error))); break; }
             try
             {
                 switch (stage.Stage)
@@ -499,12 +560,24 @@ public sealed partial class WarpTomoSession
                     case "thumbnail":
                         if (!File.Exists(task.Outputs.Thumbnail)) throw NotWritten("the slab thumbnail");
                         outcomes.Add(new(stage, null)); break;
+                    case "denoise":
+                        if (!File.Exists(task.Outputs.DenoisedTomogram)) throw NotWritten("the denoised tomogram");
+                        if (!File.Exists(task.Outputs.DenoisedThumbnail)) throw NotWritten("the denoised slab thumbnail");
+                        outcomes.Add(new(stage, null)); break;
                 }
             }
             catch (Exception ex) when (ex is IOException and not FileNotFoundException and not DirectoryNotFoundException or UnauthorizedAccessException) { outcomes.Add(new(stage, ex.Message, Transient: true)); break; }
             catch (Exception ex) when (ex is not OperationCanceledException) { outcomes.Add(new(stage, ex.Message)); break; }
         }
+        // A denoising that failed may have left part of its version's files; an older version's stay.
+        if (outcomes.LastOrDefault() is { Error: not null, Stage.Stage: "denoise" }) DeleteDenoised(task);
         return outcomes;
+    }
+    /// <summary>Outside the lock: deletes the denoised files a series task made with its version.</summary>
+    private void DeleteDenoised(SeriesTask task)
+    {
+        try { DeleteFile(task.Outputs.DenoisedTomogram); DeleteFile(task.Outputs.DenoisedThumbnail); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { _logger.Warning(ex, "Warp Tomo could not delete the denoised files of {Series}", task.Series.Name); }
     }
 
     /// <summary>
@@ -537,7 +610,8 @@ public sealed partial class WarpTomoSession
             var stage = outcome.Stage;
             if (outcome.Error != null)
             {
-                s.StageFailure = new(stage.Stage, stage.Key, outcome.Error, outcome.Transient ? now + StageRetryInterval : null);
+                if (outcome.ModelGone) { DropMissingModel(task); break; }
+                s.StageFailure = new(stage.Stage, stage.Key, outcome.Error, outcome.Transient ? now + StageRetryInterval : null, stage.Stage == "denoise" ? task.Model : 0);
                 _logger.Warning("Warp Tomo series {Series}: {Stage} failed: {Error}", s.Name, stage.Stage, outcome.Error);
                 break;
             }
@@ -547,8 +621,15 @@ public sealed partial class WarpTomoSession
             {
                 case "align": s.AlignedAt = now; s.AlignedAxisDegrees = outcome.AxisDegrees; s.AlignedAxisProblem = outcome.AxisProblem; break;
                 case "miss": s.Miss = outcome.Miss; break;
-                case "reconstruct": s.TomogramPath = task.Outputs.Tomogram; break;
+                case "reconstruct":
+                    s.TomogramPath = task.Outputs.Tomogram;
+                    s.Halves = task.Settings.Denoising.Enabled ? task.Settings.Reconstruction.HalvesFrom : null; break;
                 case "thumbnail": s.ThumbnailPath = task.Outputs.Thumbnail; break;
+                case "denoise":
+                    // The denoised tomogram it replaces, made with another version, goes once the state no longer names it.
+                    foreach (string old in new[] { s.DenoisedTomogramPath, s.DenoisedThumbnailPath })
+                        if (old.Length > 0 && old != task.Outputs.DenoisedTomogram && old != task.Outputs.DenoisedThumbnail) _stateFile.DeleteAfterSave(old);
+                    s.DenoiseModel = task.Model; s.DenoisedTomogramPath = task.Outputs.DenoisedTomogram; s.DenoisedThumbnailPath = task.Outputs.DenoisedThumbnail; break;
             }
         }
         s.Completed = completed; LastResultAt = now;
@@ -575,9 +656,14 @@ public sealed partial class WarpTomoSession
         return true;
     }
 
-    /// <summary>Under the lock: forgets what the stages after the import made of a series whose mdoc now lists other files.</summary>
+    /// <summary>
+    /// Under the lock: forgets what the stages after the import made of a series whose mdoc now lists other files; its
+    /// denoised files are pruned at the next start.
+    /// </summary>
     private static void ClearSeriesResults(WarpTomoSeries s)
     {
         s.AlignedAt = null; s.AlignedAxisDegrees = null; s.AlignedAxisProblem = ""; s.Miss = null; s.StageFailure = null; s.TomogramPath = s.ThumbnailPath = "";
+        s.Halves = null; ForgetDenoised(s);
     }
+    private static void ForgetDenoised(WarpTomoSeries s) { s.DenoisedTomogramPath = s.DenoisedThumbnailPath = ""; s.DenoiseModel = 0; }
 }

@@ -129,6 +129,10 @@ public sealed partial class WarpTomoSession
     private bool Current(WarpTomoTilt t, string stage) => KeysOf(t.WidthPx, t.HeightPx) is { } keys && StageChain.Current(t.Completed, stage, keys[stage])
         && (stage != "average" || !ExportsHalves(Settings) || t.HalvesReady || t.HalvesAsked);
 
+    private int _processingPasses;
+    /// <summary>The processing passes finished in this session's lifetime: a test waits on these rather than on time.</summary>
+    internal int ProcessingPasses => Volatile.Read(ref _processingPasses);
+
     public async Task RunAsync(WarpTomoSettings settings, CancellationToken cancellationToken)
     {
         lock (_sync)
@@ -141,7 +145,8 @@ public sealed partial class WarpTomoSession
             Settings = settings; RecomputeStageKeys(); StartedAt = DateTime.UtcNow;
             _runId = Guid.NewGuid().ToString("N");
             foreach (var dispatcher in _dispatchers.Values) dispatcher.Clear();
-            _models.Prune(); RefreshStates(); _runCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            _models.ClearTrainingFailure(); _trainingPercent = 0;
+            ResumeTraining(); _models.Prune(); PruneDenoised(); RefreshStates(); _runCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             _movieListing.NextPass = _mdocListing.NextPass = DateTime.MinValue;
             _mdocLooks.Clear(); _observedThisRun.Clear();
             _runProblem = _discoveryProblem = _mdocProblem = "";
@@ -166,7 +171,8 @@ public sealed partial class WarpTomoSession
                     MeasureTilts(token);
                     CollectCompletions(token);
                     CollectSeriesTasks(token);
-                    lock (_sync) { token.ThrowIfCancellationRequested(); IssueTasks(token); DecideSeries(Clock()); }
+                    UpdateTrainingProgress();
+                    lock (_sync) { token.ThrowIfCancellationRequested(); IssueTasks(token); IssueTraining(); DecideSeries(Clock()); }
                     ImportSeries(token);
                     IssueSeriesTasks(token);
                     lock (_sync)
@@ -180,6 +186,7 @@ public sealed partial class WarpTomoSession
                 // so the next tick tries again, and only a queue that stays unreadable stops processing.
                 catch (IOException ex) when (!token.IsCancellationRequested) { if (queueFailures.TooLong(ex)) throw; }
                 Publish();
+                Interlocked.Increment(ref _processingPasses);
                 await Task.Delay(1000, token);
             }
         }

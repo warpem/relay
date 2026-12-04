@@ -1,4 +1,5 @@
 using Refund.Services.WarpTomo;
+using Warp;
 
 namespace Refund.Tests.WarpTomo;
 
@@ -107,7 +108,7 @@ public sealed class WarpTomoStageTests
     public void EachSeriesSettingOutdatesItsStageAndTheStagesAfterIt()
     {
         var s = SeriesBase; var x = Searched;
-        string[] all = ["stack", "align", "miss", "ctf", "reconstruct", "thumbnail"], fromAlign = all[1..], fromCtf = all[3..];
+        string[] all = ["stack", "align", "miss", "ctf", "reconstruct", "thumbnail", "denoise"], fromAlign = all[1..], fromCtf = all[3..];
         Assert.Equal(all, WarpTomoSession.SeriesStageKeys(s, x).Keys.Skip(1));
 
         Assert.Equal(all, Outdated(s, x, s, x with { Import = 2 }));
@@ -140,24 +141,44 @@ public sealed class WarpTomoStageTests
         Assert.Empty(Outdated(s, x, s with { MissAlignment = s.MissAlignment with { OnFailedStep = WarpTomoFailedStep.RevertToGlobalAlignment, PatchBatch = 8 } }));
         // Turned off, MissAlignment has no key and the CTF is made from the alignment.
         var off = s with { MissAlignment = s.MissAlignment with { Enabled = false } };
-        Assert.Equal(["stack", "align", "ctf", "reconstruct", "thumbnail"], WarpTomoSession.SeriesStageKeys(off, x).Keys.Skip(1));
-        Assert.Equal(["miss", "ctf", "reconstruct", "thumbnail"], Outdated(s, x, off));
+        Assert.Equal(["stack", "align", "ctf", "reconstruct", "thumbnail", "denoise"], WarpTomoSession.SeriesStageKeys(off, x).Keys.Skip(1));
+        Assert.Equal(["miss", "ctf", "reconstruct", "thumbnail", "denoise"], Outdated(s, x, off));
         Assert.Empty(Outdated(off, x, off, x with { MissApplied = false }));
         Assert.Equal(fromCtf, Outdated(off, x, off, x with { Flipped = true }));
         Assert.Empty(Outdated(off, x, off with { MissAlignment = off.MissAlignment with { WarpGridX = 5 } }));
 
         Assert.Equal(fromCtf, Outdated(s, x, s with { SeriesCtf = s.SeriesCtf with { HighResolutionAngstrom = 8 } }));
         Assert.Equal(fromCtf, Outdated(s, x, s with { Microscope = s.Microscope with { VoltageKv = 200 } }));
-        Assert.Equal(["reconstruct", "thumbnail"], Outdated(s, x, s with { Reconstruction = s.Reconstruction with { PixelSizeAngstrom = 12 } }));
-        Assert.Equal(["reconstruct", "thumbnail"], Outdated(s, x, s with { Reconstruction = s.Reconstruction with { HalvesFrom = WarpTomoHalves.Tilts } }));
-        // Without denoising no halves are made, whatever they would be made from.
+        Assert.Equal(["reconstruct", "thumbnail", "denoise"], Outdated(s, x, s with { Reconstruction = s.Reconstruction with { PixelSizeAngstrom = 12 } }));
+        // The half-tomograms are an extra output of the reconstruction, in no key: one made without those denoising asks for
+        // is made again while denoising is on, and turning denoising off redoes nothing before it.
+        Assert.Empty(Outdated(s, x, s with { Reconstruction = s.Reconstruction with { HalvesFrom = WarpTomoHalves.Tilts } }));
         var noDenoising = s with { Denoising = s.Denoising with { Enabled = false } };
-        Assert.Equal(["reconstruct", "thumbnail"], Outdated(s, x, noDenoising));
+        Assert.Equal(["stack", "align", "miss", "ctf", "reconstruct", "thumbnail"], WarpTomoSession.SeriesStageKeys(noDenoising, x).Keys.Skip(1));
+        Assert.Equal(["denoise"], Outdated(s, x, noDenoising));
         Assert.Empty(Outdated(noDenoising, x, noDenoising with { Reconstruction = s.Reconstruction with { HalvesFrom = WarpTomoHalves.Tilts } }));
+        // The denoiser's schedule, starting model and re-denoising are not in any key: its versions are kept apart from them.
+        Assert.Empty(Outdated(s, x, s with { Denoising = s.Denoising with { FirstTrainingAfterTomograms = 2, RetrainEveryTomograms = 3, TrainingIterations = 10,
+            TrainOnAtMostTomograms = 4, KeepRetraining = false, RedenoiseAutomatically = false, Base = WarpTomoDenoiserBase.ModelFile, ModelFile = "start.pt" } }));
 
         // The checkpoint's own settings reach the stages only through the values it gives them; tilt settings, only through
         // the import's key.
         Assert.Empty(Outdated(s, x, s with { Checkpoint = s.Checkpoint with { SeriesForEstimate = 3, DefocusHandedness = WarpTomoHandedness.Flipped } }));
         Assert.Empty(Outdated(s, x, s with { MotionAndCtf = s.MotionAndCtf with { CtfHighResolutionAngstrom = 6 } }));
+    }
+    // The denoiser's versions are dropped by what changes the half-tomograms it trained on and by its starting model; the
+    // schedule, the tomograms' other stages and denoising's own output settings keep them.
+    [Fact]
+    public void TheDenoiserModelKeyFollowsTheHalfTomogramsItTrainsOn()
+    {
+        var s = SeriesBase; ulong key = WarpTomoSession.ModelKey(s);
+        Assert.NotEqual(key, WarpTomoSession.ModelKey(s with { Reconstruction = s.Reconstruction with { PixelSizeAngstrom = 12 } }));
+        Assert.NotEqual(key, WarpTomoSession.ModelKey(s with { Reconstruction = s.Reconstruction with { InvertContrast = !s.Reconstruction.InvertContrast } }));
+        Assert.NotEqual(key, WarpTomoSession.ModelKey(s with { Reconstruction = s.Reconstruction with { NormalizeTilts = !s.Reconstruction.NormalizeTilts } }));
+        Assert.NotEqual(key, WarpTomoSession.ModelKey(s with { Reconstruction = s.Reconstruction with { HalvesFrom = WarpTomoHalves.Tilts } }));
+        Assert.Equal(key, WarpTomoSession.ModelKey(s with { Denoising = s.Denoising with { FirstTrainingAfterTomograms = 2, RetrainEveryTomograms = 3, TrainingIterations = 10 } }));
+        Assert.Equal(key, WarpTomoSession.ModelKey(s with { SeriesCtf = s.SeriesCtf with { HighResolutionAngstrom = 8 } }));
+        Assert.Equal(TomoDenoising.PretrainedModel, WarpTomoSession.StartingModel(s));
+        Assert.Equal("start.pt", WarpTomoSession.StartingModel(s with { Denoising = s.Denoising with { Base = WarpTomoDenoiserBase.ModelFile, ModelFile = "start.pt" } }));
     }
 }
