@@ -43,23 +43,30 @@
                                          Required="true"
                                          Immediate="true"
                                          Autofocus="true"
-                                         AutoComplete="off" />
+                                         Name="username"
+                                         AutoComplete="username" />
 
                         <RelayTextInput @bind-Value="_registrationModel.Name"
                                          Label="Name"
                                          Required="true"
-                                         Immediate="true"/>
+                                         Immediate="true"
+                                         Name="name"
+                                         AutoComplete="name"/>
 
                         <RelayTextInput @bind-Value="_registrationModel.Email"
                                          Label="Email"
                                          Required="true"
                                          Type="email"
                                          Immediate="true"
+                                         Name="email"
+                                         AutoComplete="email"
                                          TextInputType="TextInputType.Email"/>
 
                         <RelayTextInput @bind-Value="_registrationModel.Password"
                                          Label="Password"
                                          Required="true"
+                                         Name="password"
+                                         AutoComplete="new-password"
                                          TextInputType="TextInputType.Password"/>
 
                         @if (!_isFirstUser)
@@ -98,18 +105,21 @@
                     <DataAnnotationsValidator/>
 
                     <div class="form-content">
+                        @* Autocomplete hints let password managers recognize and fill the sign-in fields. *@
                         <RelayTextInput @bind-Value="_loginModel.Username"
                                          Label="Username"
                                          Required="true"
                                          Immediate="true"
                                          Autofocus="true"
-                                         AutoComplete="off"/>
+                                         Name="username"
+                                         AutoComplete="username"/>
 
                         <RelayTextInput @bind-Value="_loginModel.Password"
                                          Label="Password"
                                          Required="true"
                                          Immediate="true"
-                                         AutoComplete="off"
+                                         Name="password"
+                                         AutoComplete="current-password"
                                          Type="password"/>
 
                         <FluentCheckbox @bind-Value="_loginModel.RememberMe"
