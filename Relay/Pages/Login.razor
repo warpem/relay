@@ -105,22 +105,34 @@
                     <DataAnnotationsValidator/>
 
                     <div class="form-content">
-                        @* Autocomplete hints let password managers recognize and fill the sign-in fields. *@
-                        <RelayTextInput @bind-Value="_loginModel.Username"
-                                         Label="Username"
-                                         Required="true"
-                                         Immediate="true"
-                                         Autofocus="true"
-                                         Name="username"
-                                         AutoComplete="username"/>
+                        @* Native inputs rather than RelayTextInput: Fluent keeps its <input> in a shadow root, outside this
+                           <form>, so password managers saw two unrelated fields and filled them one at a time. *@
+                        <div class="native-field">
+                            <label for="login-username">Username</label>
+                            <input id="login-username"
+                                   name="username"
+                                   type="text"
+                                   autocomplete="username"
+                                   autocapitalize="none"
+                                   spellcheck="false"
+                                   required
+                                   autofocus
+                                   @bind="_loginModel.Username"
+                                   @bind:event="oninput"/>
+                            <ValidationMessage For="() => _loginModel.Username"/>
+                        </div>
 
-                        <RelayTextInput @bind-Value="_loginModel.Password"
-                                         Label="Password"
-                                         Required="true"
-                                         Immediate="true"
-                                         Name="password"
-                                         AutoComplete="current-password"
-                                         Type="password"/>
+                        <div class="native-field">
+                            <label for="login-password">Password</label>
+                            <input id="login-password"
+                                   name="password"
+                                   type="password"
+                                   autocomplete="current-password"
+                                   required
+                                   @bind="_loginModel.Password"
+                                   @bind:event="oninput"/>
+                            <ValidationMessage For="() => _loginModel.Password"/>
+                        </div>
 
                         <FluentCheckbox @bind-Value="_loginModel.RememberMe"
                                         Label="Remember me"/>
