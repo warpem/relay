@@ -252,6 +252,7 @@ lifecycle commands run under DataManager's command lock; execution callbacks wri
 DataRepository's write lock and publish notifications without re-entering that command lock.
 Parameter edits use `UpdateJobParameters`; general `UpdateJob` is for metadata and internal result
 updates. Parameters, input connections, and consumed upstream files cannot change while owned.
+A live session's settings change while owned only through its Apply command, under the same lock.
 
 ### Secure File Handling
 

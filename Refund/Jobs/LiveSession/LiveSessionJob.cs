@@ -151,8 +151,8 @@ public abstract class LiveSessionJob : WarpToolsJobGpu, ILocalJob
 
     /// <summary>Leases this job's session from the manager for its type, made with the job's settings if it is new.</summary>
     internal abstract ILiveSessionLease<ILiveSession> AcquireSession(DataManager dataManager);
-    /// <summary>Gives <paramref name="session"/> the job's settings without saving it; DataManager saves it once out of its lock.</summary>
-    internal abstract void ApplySettings(ILiveSession session);
+    /// <summary>Gives <paramref name="session"/> the job's settings without saving it, as applied by <paramref name="appliedBy"/>; DataManager saves it once out of its lock.</summary>
+    internal abstract void ApplySettings(ILiveSession session, string appliedBy);
     /// <summary>Takes back the settings <paramref name="session"/> made of the job's.</summary>
     internal abstract void KeepSettings(ILiveSession session);
     /// <summary>Lets <paramref name="session"/> follow how many worker processes each lane has (<see cref="WorkerProcesses"/>).</summary>

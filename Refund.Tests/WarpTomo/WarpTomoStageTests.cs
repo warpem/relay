@@ -47,21 +47,22 @@ public sealed class WarpTomoStageTests
     public void EachSettingOutdatesItsStageAndTheStagesAfterIt()
     {
         var before = Keys(Base);
-        Assert.Equal(["motion", "average", "ctf"], before.Keys);
+        Assert.Equal(["motion", "average", "halves", "ctf"], before.Keys);
 
         // A CTF setting redoes CTF alone.
         var ctf = Keys(Base with { MotionAndCtf = Base.MotionAndCtf with { CtfHighResolutionAngstrom = 6 } });
-        Assert.Equal((before["motion"], before["average"]), (ctf["motion"], ctf["average"]));
+        Assert.Equal((before["motion"], before["average"], before["halves"]), (ctf["motion"], ctf["average"], ctf["halves"]));
         Assert.NotEqual(before["ctf"], ctf["ctf"]);
 
         // A motion setting redoes motion and everything made from it.
         var motion = Keys(Base with { MotionAndCtf = Base.MotionAndCtf with { MotionBfactorA2 = -300 } });
         Assert.All(before.Keys, stage => Assert.NotEqual(before[stage], motion[stage]));
 
-        // Frame skips change the average, not motion or CTF.
+        // Frame skips change the average and its halves, not motion or CTF.
         var skips = Keys(Base with { MotionAndCtf = Base.MotionAndCtf with { SkipFirstGroups = 1 } });
         Assert.Equal((before["motion"], before["ctf"]), (skips["motion"], skips["ctf"]));
         Assert.NotEqual(before["average"], skips["average"]);
+        Assert.NotEqual(before["halves"], skips["halves"]);
 
         // Settings of later stages leave the tilt results current.
         var later = Base with
@@ -69,7 +70,7 @@ public sealed class WarpTomoStageTests
             Reconstruction = Base.Reconstruction with { PixelSizeAngstrom = 12 },
             TemplateMatching = Base.TemplateMatching with { Enabled = true, DiameterAngstrom = 150 },
             Alignment = Base.Alignment with { Aligner = WarpTomoAligner.AreTomo2 },
-            Denoising = Base.Denoising with { TrainingIterations = 600 }
+            Denoising = Base.Denoising with { Enabled = !Base.Denoising.Enabled, TrainingIterations = 600 }
         };
         Assert.Equal(before, Keys(later));
     }

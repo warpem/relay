@@ -19,8 +19,8 @@ public sealed partial class WarpTomoSession
 {
     /// <summary>The denoiser's network: the pretrained 10 Å model's.</summary>
     internal static readonly TomoDenoiserArchitecture DenoiserArchitecture = TomoDenoiserArchitecture.Mini;
-    /// <summary>A training, with its model file and the key of what it trains on.</summary>
-    internal sealed record TrainTask(string Output, ulong Key) : LaneTask;
+    /// <summary>A training, by its model file; the recorded training (<see cref="ModelVersions.Pending"/>) says what it trains on and from.</summary>
+    internal sealed record TrainTask(string Output) : LaneTask;
 
     // Under the lock.
     private int _trainingPercent;
@@ -72,12 +72,16 @@ public sealed partial class WarpTomoSession
     }
 
     /// <summary>Under the lock: the stage was done under its current key.</summary>
-    private static bool KeyCurrent(WarpTomoSeries s, string stage) => s.StageKeys.TryGetValue(stage, out ulong key) && StageChain.Current(s.Completed, stage, key);
+    private static bool KeyCurrent(WarpTomoSeries s, string stage) => KeyCurrent(s.StageKeys, s.Completed, stage);
+    private static bool KeyCurrent(IReadOnlyDictionary<string, ulong> keys, IReadOnlyDictionary<string, ulong> completed, string stage) =>
+        keys.TryGetValue(stage, out ulong key) && StageChain.Current(completed, stage, key);
     /// <summary>
     /// Under the lock: the stage is current. Besides its key, a reconstruction has the half-tomograms denoising trains on
     /// while it is on, and a denoising is not due again with the current version.
     /// </summary>
-    private bool StageCurrent(WarpTomoSeries s, string stage, WarpTomoSettings settings) => KeyCurrent(s, stage)
+    private bool StageCurrent(WarpTomoSeries s, string stage, WarpTomoSettings settings) => StageCurrent(s, stage, settings, s.StageKeys);
+    /// <summary>Under the lock: the stage is current under <paramref name="keys"/> and <paramref name="settings"/>.</summary>
+    private bool StageCurrent(WarpTomoSeries s, string stage, WarpTomoSettings settings, IReadOnlyDictionary<string, ulong> keys) => KeyCurrent(keys, s.Completed, stage)
         && (stage != "reconstruct" || !settings.Denoising.Enabled || s.Halves == settings.Reconstruction.HalvesFrom)
         && (stage != "denoise" || !DenoiseDue(s, settings));
 
@@ -111,7 +115,8 @@ public sealed partial class WarpTomoSession
     private void IssueTraining()
     {
         var settings = Settings; var d = settings.Denoising;
-        if (!d.Enabled || _models.TrainingHeld(Clock()) || TrainingInFlight) return;
+        // Series held at the checkpoint may yet be made anew: the denoiser trains on none of them meanwhile.
+        if (!d.Enabled || _checkpointStatus.Holds || _models.TrainingHeld(Clock()) || TrainingInFlight) return;
         var ready = TrainingSeries(settings);
         if (NextTrainingAt(settings) is not { } at || ready.Length < at) return;
         var sample = ready.TakeLast(d.TrainOnAtMostTomograms ?? ready.Length).Select(s => SeriesPath(s.Name)).ToArray();
@@ -126,7 +131,7 @@ public sealed partial class WarpTomoSession
             Main = [WorkerCommands.TrainTomoDenoiser(sample, pixel, output, _models.HasModel ? _models.CurrentFile : start, d.TrainingIterations, DenoiserArchitecture)]
         };
         item.ComputeInitFingerprint();
-        _dispatchers[Denoiser].Enqueue(item, new TrainTask(output, key));
+        _dispatchers[Denoiser].Enqueue(item, new TrainTask(output));
         // Saved with the state: a training that finishes while Relay is away is taken up at the next start (ResumeTraining).
         _models.RecordTraining(output, key, start, ready.Length, false);
         _trainingPercent = 0; _seriesChanged = true;
@@ -157,6 +162,18 @@ public sealed partial class WarpTomoSession
         foreach (var task in _dispatchers[Denoiser].Withdraw(t => t is SeriesTask { Model: > 0 }).OfType<SeriesTask>()) task.Series.ActiveStage = "";
         _seriesChanged = _seriesViewDirty = true;
         _logger.Information("Warp Tomo session {Session}: denoiser version {Version} trained", Identity.Key, _models.Version);
+    }
+    /// <summary>
+    /// Under the lock: the training is the one recorded and still what the session would train, on what the settings make
+    /// now and from the same model (<see cref="ModelVersions.Continues"/>).
+    /// </summary>
+    private bool TrainingContinues(TrainTask task) =>
+        _models.Pending is { } pending && pending.OutputModel == task.Output && _models.Continues(pending, ModelKey(Settings), StartingModel(Settings));
+    /// <summary>Under the lock: takes a finished training, or its failure; one that no longer continues (<see cref="TrainingContinues"/>) is dropped.</summary>
+    private void TakeTraining(TrainTask task, string error, bool transient)
+    {
+        if (!TrainingContinues(task)) { _stateFile.DeleteAfterSave(task.Output); return; }
+        if (error == null) AdoptModel(task.Output, _models.Pending.Fingerprint); else FailTraining(error, transient);
     }
     private void FailTraining(string error, bool transient)
     {
@@ -210,14 +227,20 @@ public sealed partial class WarpTomoSession
         Publish();
     }
     /// <summary>Re-denoises the tomograms denoised with a version older than the newest.</summary>
-    public void RedenoiseOlder()
+    public WarpTomoImpact RedenoiseOlder(string by = "")
     {
+        WarpTomoImpact impact;
         lock (_sync)
         {
             if (!_models.HasModel) throw new InvalidOperationException("The denoiser has no version to denoise with.");
-            _models.RedoOlder(); _seriesChanged = true; Commanded();
+            var older = _series.Where(s => s.State == WarpTomoSeriesState.Imported && KeyCurrent(s, "denoise") && s.DenoiseModel > 0
+                && s.DenoiseModel < _models.Version && !_models.Dropped(s.DenoiseModel)).ToDictionary(s => s, _ => "denoise", (IEqualityComparer<WarpTomoSeries>)ReferenceEqualityComparer.Instance);
+            impact = Project(Settings, redoFrom: older);
+            _models.RedoOlder(); RecordSeriesAction(by, $"Re-denoised {older.Count} tomograms with denoiser version {_models.Version}", impact);
+            _seriesChanged = true; Commanded(); PublishSetup();
         }
         Publish();
+        return impact;
     }
 
     /// <summary>Under the lock: the denoiser as published.</summary>

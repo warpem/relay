@@ -54,6 +54,8 @@ public sealed partial class WarpTomoSession
         DateTime now = Clock();
         List<(WarpTomoMdoc Mdoc, MdocLook Look, bool Skipped, bool Collecting)> due = [];
         lock (_sync)
+        {
+            if (_relookMdocs) { _mdocLooks.Clear(); _relookMdocs = false; }
             foreach (var m in _mdocs)
             {
                 if (!_mdocLooks.TryGetValue(m.Path, out var look)) _mdocLooks[m.Path] = look = new();
@@ -62,6 +64,7 @@ public sealed partial class WarpTomoSession
                 due.Add((m, look, Skips(m.Name), collecting));
                 if (due.Count >= MdocReadsPerTick) break;
             }
+        }
         foreach (var (m, look, skipped, collecting) in due)
         {
             token.ThrowIfCancellationRequested();
@@ -175,8 +178,9 @@ public sealed partial class WarpTomoSession
         string folder = Path.GetDirectoryName(s.MdocPath);
         return rows.FirstOrDefault(t => Path.GetDirectoryName(t.InputPath) == folder) ?? rows.MaxBy(t => t.DiscoveredAt);
     }
+    /// <summary>A tilt is processed for its series once the stages its import reads are current.</summary>
     private TiltMovieState MovieState(WarpTomoTilt t) =>
-        t == null ? TiltMovieState.Missing : t.Failed ? TiltMovieState.Failed : _stages.Order.All(stage => Current(t, stage)) ? TiltMovieState.Processed : TiltMovieState.Pending;
+        t == null ? TiltMovieState.Missing : t.Failed ? TiltMovieState.Failed : ImportedTiltStages.All(stage => Current(t, stage)) ? TiltMovieState.Processed : TiltMovieState.Pending;
 
     /// <summary>Under the lock: when an end marker was seen for each series, by the mdoc's folder and series name.</summary>
     private Dictionary<(string Folder, string Series), DateTime> EndMarkers()
@@ -222,13 +226,13 @@ public sealed partial class WarpTomoSession
                 if (_observedThisRun.ContainsKey(s.MdocPath)) { s.CompletedBy = completion.Signal; s.CompletedAt = now; _seriesChanged = true; }
                 else completion = completion with { Signal = WarpTomoCompletionSignal.None, Ready = false };
             }
-            ulong? key = null, data = null;
+            ulong? key = null, hand = null;
             if (completion.Ready)
             {
                 if (missingSettings != null) completion = completion with { Ready = false, Waits = [.. completion.Waits, new(WarpTomoWaitKind.ImportSettings)] };
-                else (key, data) = ImportKey(s, rows, completion.Dropped);
+                else (key, hand) = ImportKey(Settings, s, rows, completion.Dropped);
             }
-            s.Completion = completion; s.ImportKey = key; s.DataKey = data;
+            s.Completion = completion; s.ImportKey = key; s.HandKey = hand;
             s.State = key is { } k && s.Completed.TryGetValue("import", out var done) && done == k ? WarpTomoSeriesState.Imported
                 : key is { } failed && s.FailedKey == failed ? WarpTomoSeriesState.Failed
                 : s.ImportedFingerprint != null ? (completion.Complete ? WarpTomoSeriesState.Outdated : WarpTomoSeriesState.Reopened)
@@ -239,42 +243,56 @@ public sealed partial class WarpTomoSession
 
     /// <summary>
     /// The import's key: the import settings and dose, and for each tilt (in identity order) its mdoc entry and either
-    /// why it is dropped or the session tilt and stage results it is read from; with the deselection and trim. The data
-    /// key is the same without the deselection and trim.
+    /// why it is dropped or the session tilt and stage results it is read from; with the deselection and trim. The
+    /// tilts' results are <paramref name="tiltKeys"/>' (their recorded keys by default). Also the series' hand
+    /// fingerprint, all the checkpoint's defocus handedness takes of a member: the import settings and dose, the mdoc
+    /// entries, why tilts are dropped, and each used tilt with the settings its CTF is fitted with; not its motion,
+    /// average or references, nor the series' tilt edits.
     /// </summary>
-    private (ulong Key, ulong Data) ImportKey(WarpTomoSeries s, WarpTomoTilt[] rows, IReadOnlyList<(WarpTomoTiltIdentity Tilt, WarpTomoTiltExclusion Reason)> dropped)
+    private static (ulong Key, ulong Hand) ImportKey(WarpTomoSettings settings, WarpTomoSeries s, WarpTomoTilt[] rows,
+        IReadOnlyList<(WarpTomoTiltIdentity Tilt, WarpTomoTiltExclusion Reason)> dropped, Func<WarpTomoTilt, string, ulong> tiltKeys = null)
     {
-        var import = Settings.Import;
+        var (key, hand, _) = ImportKeys(settings, s, rows, dropped, tiltKeys ?? ((t, stage) => t.Completed[stage]));
+        return (key, hand);
+    }
+    /// <summary><see cref="ImportKey"/>, with the import's key without the tilt edits, which checkpoint states of version 1 fingerprinted members by.</summary>
+    private static (ulong Key, ulong Hand, ulong DataV1) ImportKeys(WarpTomoSettings settings, WarpTomoSeries s, WarpTomoTilt[] rows,
+        IReadOnlyList<(WarpTomoTiltIdentity Tilt, WarpTomoTiltExclusion Reason)> dropped, Func<WarpTomoTilt, string, ulong> tiltKeys)
+    {
+        var import = settings.Import;
         var droppedBy = dropped.ToDictionary(d => d.Tilt, d => d.Reason);
-        var tilts = s.Tilts.Select((t, i) => (Tilt: t, Row: rows[i])).OrderBy(x => x.Tilt.Identity.Stem, StringComparer.Ordinal).ThenBy(x => x.Tilt.Identity.AngleHundredths)
-            .Select(x =>
-            {
-                bool isDropped = droppedBy.TryGetValue(x.Tilt.Identity, out var reason);
-                return new
-                {
-                    x.Tilt.MovieName, x.Tilt.AngleDegrees, x.Tilt.AxisAngleDegrees, x.Tilt.AcquiredAt, Dropped = isDropped ? reason.ToString() : "",
-                    Tilt = isDropped ? null : new { x.Row.Id, Keys = TiltStages.Select(stage => x.Row.Completed[stage.Stage]).ToArray(), x.Row.AverageRevision, x.Row.CtfRevision }
-                };
-            }).ToArray();
-        var identities = s.Tilts.Select(t => t.Identity).ToHashSet();
-        var data = new
+        ulong ctf = TiltCtfFingerprint(settings);
+        var ordered = s.Tilts.Select((t, i) => (Tilt: t, Row: rows[i], Dropped: droppedBy.TryGetValue(t.Identity, out var reason) ? reason.ToString() : null))
+            .OrderBy(x => x.Tilt.Identity.Stem, StringComparer.Ordinal).ThenBy(x => x.Tilt.Identity.AngleHundredths).ToArray();
+        var tilts = ordered.Select(x => new
         {
-            s.Name,
-            Import = new
-            {
-                import.InvertTiltAngles, import.TiltZeroing, Offset = import.TiltZeroing == WarpTomoTiltZeroing.ManualOffset ? import.TiltOffsetDegrees : null,
-                import.MaxTiltDegrees, import.MinIntensityPercent, import.MaxTiltMotionAngstrom, import.WorstTiltCtfAngstrom, import.MinUsableTilts,
-                import.TomogramXAngstrom, import.TomogramYAngstrom, import.TomogramZAngstrom
-            },
-            Settings.Microscope.DosePerTiltElectronsPerA2,
-            Tilts = tilts
+            x.Tilt.MovieName, x.Tilt.AngleDegrees, x.Tilt.AxisAngleDegrees, x.Tilt.AcquiredAt, Dropped = x.Dropped ?? "",
+            Tilt = x.Dropped != null ? null : new { x.Row.Id, Keys = ImportedTiltStages.Select(stage => tiltKeys(x.Row, stage)).ToArray(), x.Row.AverageRevision, x.Row.CtfRevision }
+        }).ToArray();
+        var importSettings = new
+        {
+            import.InvertTiltAngles, import.TiltZeroing, Offset = import.TiltZeroing == WarpTomoTiltZeroing.ManualOffset ? import.TiltOffsetDegrees : null,
+            import.MaxTiltDegrees, import.MinIntensityPercent, import.MaxTiltMotionAngstrom, import.WorstTiltCtfAngstrom, import.MinUsableTilts,
+            import.TomogramXAngstrom, import.TomogramYAngstrom, import.TomogramZAngstrom
         };
-        return (StageKey.Fingerprint(new
+        var identities = s.Tilts.Select(t => t.Identity).ToHashSet();
+        decimal dose = settings.Microscope.DosePerTiltElectronsPerA2;
+        ulong key = StageKey.Fingerprint(new
         {
-            data.Name, data.Import, data.DosePerTiltElectronsPerA2, data.Tilts,
+            s.Name, Import = importSettings, DosePerTiltElectronsPerA2 = dose, Tilts = tilts,
             Deselected = s.Deselected.Where(identities.Contains).OrderBy(t => t.Stem, StringComparer.Ordinal).ThenBy(t => t.AngleHundredths).ToArray(),
             s.TrimDegrees
-        }), StageKey.Fingerprint(data));
+        });
+        ulong hand = StageKey.Fingerprint(new
+        {
+            Import = importSettings, Dose = dose,
+            Tilts = ordered.Select(x => new
+            {
+                x.Tilt.MovieName, x.Tilt.AngleDegrees, x.Tilt.AxisAngleDegrees, x.Tilt.AcquiredAt, Dropped = x.Dropped ?? "",
+                Tilt = x.Dropped != null ? null : new { x.Row.Id, Ctf = ctf }
+            }).ToArray()
+        });
+        return (key, hand, StageKey.Fingerprint(new { s.Name, Import = importSettings, DosePerTiltElectronsPerA2 = dose, Tilts = tilts }));
     }
 
     /// <summary>Imports the series that are ready and not imported with their current inputs, outside the lock.</summary>
@@ -355,24 +373,30 @@ public sealed partial class WarpTomoSession
         Publish();
     }
 
-    /// <summary>Deselects these tilts of the series, by identity, and selects all others.</summary>
-    public void SetTiltDeselection(string series, IReadOnlyCollection<WarpTomoTiltIdentity> tilts)
+    /// <summary>Deselects these tilts of the series, by identity, and selects all others; the series is imported anew.</summary>
+    public WarpTomoImpact SetTiltDeselection(string series, IReadOnlyCollection<WarpTomoTiltIdentity> tilts, string by = "")
     {
+        WarpTomoImpact impact;
         lock (_sync)
         {
-            var s = SeriesNamed(series); var known = s.Tilts.Select(t => t.Identity).ToHashSet();
-            if (tilts.FirstOrDefault(t => !known.Contains(t)) is { Stem: not null } unknown) throw new ArgumentException($"{series} has no tilt {unknown}.");
-            s.Deselected = tilts.Distinct().OrderBy(t => t.Stem, StringComparer.Ordinal).ThenBy(t => t.AngleHundredths).ToArray(); Commanded();
+            var s = SeriesNamed(series); var edited = Edited(s, tilts, s.TrimDegrees);
+            impact = EditTilts(s, edited, by, edited.Deselected.Count == 0 ? $"Selected every tilt of {series}" : $"Deselected {edited.Deselected.Count} tilts of {series}");
         }
         Publish();
+        return impact;
     }
 
-    /// <summary>Keeps only the series' tilts within ±<paramref name="keepDegrees"/>; null keeps all.</summary>
-    public void SetTrim(string series, decimal? keepDegrees)
+    /// <summary>Keeps only the series' tilts within ±<paramref name="keepDegrees"/>, null keeping all; the series is imported anew.</summary>
+    public WarpTomoImpact SetTrim(string series, decimal? keepDegrees, string by = "")
     {
-        if (keepDegrees is { } keep && keep is <= 0 or > 90) throw new ArgumentException("The trim keeps tilts within more than 0° and at most ±90°.");
-        lock (_sync) { SeriesNamed(series).TrimDegrees = keepDegrees; Commanded(); }
+        WarpTomoImpact impact;
+        lock (_sync)
+        {
+            var s = SeriesNamed(series);
+            impact = EditTilts(s, Edited(s, s.Deselected, keepDegrees), by, keepDegrees is { } keep ? $"Trimmed {series} to ±{keep:0.##}°" : $"Took the trim of {series} away");
+        }
         Publish();
+        return impact;
     }
 
     /// <summary>Under the lock: the series' copies others read, made anew when any changed.</summary>

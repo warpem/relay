@@ -41,13 +41,8 @@ public sealed record WarpTomoTilt
     public double AstigmatismAngleDegrees { get; set; } = double.NaN;
     /// <summary>The fitted defocus over the tilt, µm, as Warp's CTF grid holds it.</summary>
     public TiltGrid DefocusGrid { get; set; }
-    /// <summary>The average's odd and even halves are on disk.</summary>
+    /// <summary>The halves stage left the average's odd and even halves on disk; a movie of too few frames after the skips has none.</summary>
     public bool HalvesReady { get; set; }
-    /// <summary>
-    /// The current average was made asking for halves: one that came back without them (too few frames after the skips)
-    /// is not asked again.
-    /// </summary>
-    public bool HalvesAsked { get; set; }
     /// <summary>Raised when motion or averaging rewrites the average; views reload it by this.</summary>
     public long AverageRevision { get; set; }
     public long CtfRevision { get; set; }
@@ -88,7 +83,7 @@ internal sealed record WarpTomoState(int Schema, WarpTomoSettings Settings, IRea
     IReadOnlyList<WarpTomoMdoc> Mdocs, ReferenceRevision GainRevision, ReferenceRevision DefectsRevision,
     DateTime? LastInputAt, DateTime? LastResultAt, string ModelPath, int Model, int ModelRedoFloor, PendingTraining PendingTraining,
     ulong ModelKey, int LastTrainingCount, int ModelDroppedBelow, IReadOnlyList<WarpTomoSeries> Series, WarpTomoCheckpointState Checkpoint,
-    WarpTomoTemplate Template = null, WarpTomoPickingState Picking = null);
+    WarpTomoTemplate Template = null, WarpTomoPickingState Picking = null, IReadOnlyList<WarpTomoAppliedChange> History = null, WarpTomoSettings Draft = null);
 
 /// <summary>
 /// The denoiser as published: its newest version (0 before the first) and whether its model file is there to denoise
@@ -109,6 +104,8 @@ public sealed record WarpTomoDenoiserStatus(bool Enabled, int Version, bool HasM
 /// </summary>
 public sealed record WarpTomoCheckpointState
 {
+    /// <summary>How the estimates' <see cref="WarpTomoHandednessEstimate.Inputs"/> fingerprint the members (<see cref="WarpTomoSession"/>'s CheckpointVersion).</summary>
+    public int Version { get; set; }
     public int Generation { get; set; }
     public ulong? Basis { get; set; }
     /// <summary>The series the estimates are made from, by name, in the order they joined.</summary>
@@ -125,6 +122,18 @@ public sealed record WarpTomoCheckpointState
     /// <summary>Why the estimate for the members' data of <see cref="HandednessErrorInputs"/> failed; "" otherwise.</summary>
     public string HandednessError { get; set; } = "";
     public ulong? HandednessErrorInputs { get; set; }
+    /// <summary>
+    /// The latest defocus handedness series were keyed with, known or estimated: while it is estimated again, series keep
+    /// their stages under it, held, until the estimate agrees (they are current) or flips (they are made anew).
+    /// </summary>
+    public bool? KeptFlipped { get; set; }
+    /// <summary>
+    /// Applied settings since the estimates were settled that kept them, but redid a member's alignment they were made
+    /// from (see <see cref="WarpTomoCheckpointEffect.OffersReestimate"/>).
+    /// </summary>
+    public int ChangesSinceEstimate { get; set; }
+    /// <summary>The members, by name, whose alignment a series action redid since the estimates were settled.</summary>
+    public IReadOnlyList<string> ChangedMembers { get; set; } = [];
 }
 
 /// <summary>One member's tilt axis, °, and its signed difference from the consensus; or why it has none.</summary>

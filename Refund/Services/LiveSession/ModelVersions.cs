@@ -108,6 +108,12 @@ internal sealed class ModelVersions(string folder,SessionStateFile stateFile,Fun
     }
     private static bool PathsEqual(string a,string b)=>a.Length>0&&b.Length>0&&string.Equals(Path.GetFullPath(a),Path.GetFullPath(b),StringComparison.Ordinal);
     /// <summary>
+    /// Whether <paramref name="t"/> is still the training the session would make: under <paramref name="key"/>, fine-tuning
+    /// the current version it started from, or without one from <paramref name="start"/>.
+    /// </summary>
+    public bool Continues(PendingTraining t,ulong key,string start)=>
+        (t.BaseModel>0?HasModel&&Version==t.BaseModel:!HasModel&&(start??"")==t.Start)&&t.Fingerprint==key;
+    /// <summary>
     /// Settles a training still running when the last run ended. Its worker may have finished it since (it saves the model,
     /// then deletes its progress file): it is returned as Finished, for the session to adopt, if it is what the session would
     /// train now, under <paramref name="key"/> and from <paramref name="start"/> (null for from scratch). Otherwise it is
@@ -118,8 +124,7 @@ internal sealed class ModelVersions(string folder,SessionStateFile stateFile,Fun
     {
         if(Pending is not {} t)return (null,null);
         string progress=global::Warp.Tools.TrainingProgress.PathFor(t.OutputModel);
-        bool sameStart=t.BaseModel>0?HasModel&&Version==t.BaseModel:!HasModel&&(start??"")==t.Start;
-        if(sameStart&&t.Fingerprint==key&&File.Exists(t.OutputModel)&&!File.Exists(progress))return (t,null);
+        if(Continues(t,key,start)&&File.Exists(t.OutputModel)&&!File.Exists(progress))return (t,null);
         Pending=null;
         // Deletes what it can: a file left behind is pruned at a later start.
         foreach(string path in new[]{t.OutputModel,progress})if(!string.IsNullOrEmpty(path))try{File.Delete(path);}catch(Exception ex) when(ex is IOException or UnauthorizedAccessException){}

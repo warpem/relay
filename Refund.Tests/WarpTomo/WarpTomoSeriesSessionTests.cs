@@ -357,7 +357,7 @@ public sealed class WarpTomoSeriesSessionTests
                 {
                     Index = i, Id = id, Name = name, InputPath = Path.Combine(Root, "acquired", name), ProcessingPath = Path.Combine(frames, $"{id}_{name}"),
                     MetadataPath = Path.Combine(frames, $"{id}_{Stem(n)}.xml"), AveragePath = average, SourceLength = 1, WidthPx = 4096, HeightPx = 4096,
-                    Completed = new(keys), HalvesAsked = true, MotionAngstrom = 1, CtfAngstrom = 6, DiscoveredAt = T0
+                    Completed = new(keys), MotionAngstrom = 1, CtfAngstrom = 6, DiscoveredAt = T0
                 };
             }).ToArray();
             var state = new WarpTomoState(1, settings, tilts, [], null, null, null, null, "", 0, 0, null, 0, 0, 0, null, new());

@@ -159,8 +159,8 @@ public sealed partial class WarpTomoSession
     /// MissAlignment's result is applied while it is on, unless the run failed, or a step did and failed steps revert to
     /// the alignment.
     /// </summary>
-    private bool MissApplied(WarpTomoSeries s) => Settings.MissAlignment.Enabled &&
-        (s.Miss is not { } m || m.Error.Length == 0 && !(Settings.MissAlignment.OnFailedStep == WarpTomoFailedStep.RevertToGlobalAlignment && m.StepsFailed > 0));
+    private static bool MissApplied(WarpTomoSettings settings, WarpTomoSeries s) => settings.MissAlignment.Enabled &&
+        (s.Miss is not { } m || m.Error.Length == 0 && !(settings.MissAlignment.OnFailedStep == WarpTomoFailedStep.RevertToGlobalAlignment && m.StepsFailed > 0));
 
     /// <summary>The worker options the series stages' commands take their processing options from.</summary>
     private static OptionsWarp SeriesOptions(WarpTomoSettings s)
@@ -531,13 +531,14 @@ public sealed partial class WarpTomoSession
             lock (_sync) pending = dispatcher.InFlight.Where(p => p.Value is SeriesTask or HandTask or TrainTask or MatchTask or ExportTask).ToArray();
             foreach (var (id, task, success, record, unreadable, recordFile) in dispatcher.Collect(pending, 16, token))
             {
-                bool current;
+                bool current; int taken = 0;
                 lock (_sync)
                 {
                     if (!dispatcher.InFlight.ContainsKey(id)) continue;
-                    current = task switch
+                    if (task is SeriesTask st) taken = TakenStages(st);
+                    current = !_redone.ContainsKey(task) && task switch
                     {
-                        SeriesTask st => ImportCurrent(st.Series, st.ImportKey),
+                        SeriesTask => taken > 0,
                         MatchTask mt => ImportCurrent(mt.Series, mt.ImportKey),
                         ExportTask et => ImportCurrent(et.Series, et.ImportKey),
                         _ => true
@@ -546,11 +547,11 @@ public sealed partial class WarpTomoSession
                 int finished = success ? int.MaxValue : record?.CompletedCommands ?? 0;
                 string error = success ? null : unreadable != null ? "The worker's record of the failed task cannot be read: " + unreadable.Message : record?.Error ?? "Worker task exhausted retries.";
                 List<StageOutcome> outcomes = null; DefocusHandEstimate estimate = null; MatchOutcome match = null; ExportOutcome export = null;
-                if (current && task is SeriesTask series) outcomes = ReadSeriesStages(series, finished, error);
+                if (task is SeriesTask series) outcomes = ReadSeriesStages(series, taken, finished, error);
                 if (current && task is MatchTask matching) match = ReadMatch(matching, error);
                 if (current && task is ExportTask exporting) export = ReadExport(exporting, error);
-                // A series imported anew names none of its version's files.
-                if (!current && task is SeriesTask { Model: > 0 } stale) DeleteDenoised(stale);
+                // A denoising left out names none of its version's files.
+                if (task is SeriesTask { Model: > 0 } stale && Array.FindIndex(stale.Stages, x => x.Stage == "denoise") >= taken) DeleteDenoised(stale);
                 if (task is HandTask hand && error == null)
                     try { estimate = DefocusHandEstimate.Load(hand.Output) ?? throw new InvalidDataException("The estimate is empty."); }
                     catch (Exception ex) when (ex is not OperationCanceledException) { error = "The defocus handedness estimate cannot be read: " + ex.Message; }
@@ -564,15 +565,16 @@ public sealed partial class WarpTomoSession
                 {
                     try
                     {
+                        bool redone = _redone.ContainsKey(task);
                         if (task is SeriesTask st) ApplySeriesStages(st, outcomes);
                         else if (task is HandTask h) ApplyHandedness(h, estimate, error);
-                        else if (task is TrainTask t) { if (error == null) AdoptModel(t.Output, t.Key); else FailTraining(error, transient); }
-                        else if (task is MatchTask m) ApplyMatch(m, match);
-                        else if (task is ExportTask e) ApplyExport(e, export);
+                        else if (task is TrainTask t) TakeTraining(t, error, transient);
+                        else if (task is MatchTask m) ApplyMatch(m, redone ? null : match);
+                        else if (task is ExportTask e) ApplyExport(e, redone ? null : export);
                     }
                     finally
                     {
-                        dispatcher.Remove(id); _stateFile.DeleteAfterSave(recordFile);
+                        dispatcher.Remove(id); _redone.Remove(task); _stateFile.DeleteAfterSave(recordFile);
                         if (success) _stateFile.DeleteAfterSave(dispatcher.LogFile(id));
                         _models.Release(); _seriesChanged = true; DecideSeries(Clock());
                     }
@@ -582,14 +584,14 @@ public sealed partial class WarpTomoSession
     }
 
     /// <summary>
-    /// Outside the lock: checks and takes in each stage the task finished, in order, up to the first that failed. A
-    /// file-system error is transient; a result the worker did not leave is not.
+    /// Outside the lock: checks and takes in each of the task's first <paramref name="taken"/> stages it finished, in
+    /// order, up to the first that failed. A file-system error is transient; a result the worker did not leave is not.
     /// </summary>
-    private List<StageOutcome> ReadSeriesStages(SeriesTask task, int finished, string error)
+    private List<StageOutcome> ReadSeriesStages(SeriesTask task, int taken, int finished, string error)
     {
         var outcomes = new List<StageOutcome>(); string name = task.Series.Name, path = SeriesPath(name);
         static InvalidDataException NotWritten(string what) => new("The worker did not write " + what + ".");
-        foreach (var stage in task.Stages)
+        foreach (var stage in task.Stages.Take(taken))
         {
             if (stage.End > finished) { outcomes.Add(new(stage, error, ModelGone: stage.Stage == "denoise" && ModelGone(task, error))); break; }
             try
@@ -663,14 +665,35 @@ public sealed partial class WarpTomoSession
 
     /// <summary>Under the lock: the series is still the session's, imported under <paramref name="importKey"/>.</summary>
     private bool ImportCurrent(WarpTomoSeries s, ulong importKey) => _series.Contains(s) && s.Completed.TryGetValue("import", out ulong import) && import == importKey;
+    /// <summary>
+    /// Under the lock: how many of the task's stages, from the first, are still taken when it finishes: none once the
+    /// series was imported anew, and up to the first stage made anew since it was issued or under another key now.
+    /// </summary>
+    private int TakenStages(SeriesTask task)
+    {
+        if (!ImportCurrent(task.Series, task.ImportKey)) return 0;
+        _redone.TryGetValue(task, out var redone);
+        int taken = 0;
+        foreach (var stage in task.Stages)
+        {
+            if (redone?.Contains(stage.Stage) == true || !SeriesStageTaken(task, stage, task.Series.StageKeys, Settings)) break;
+            taken++;
+        }
+        return taken;
+    }
+    /// <summary>A task's stage result is taken under these keys and settings: made under the stage's key, and a reconstruction with the half-tomograms denoising needs.</summary>
+    private static bool SeriesStageTaken(SeriesTask task, TaskStage stage, IReadOnlyDictionary<string, ulong> keys, WarpTomoSettings settings) =>
+        keys.TryGetValue(stage.Stage, out ulong key) && key == stage.Key
+        && (stage.Stage != "reconstruct" || !settings.Denoising.Enabled || task.Settings.Denoising.Enabled && task.Settings.Reconstruction.HalvesFrom == settings.Reconstruction.HalvesFrom);
 
-    /// <summary>Under the lock: records what a series task made, unless the series was imported anew since it was issued.</summary>
+    /// <summary>Under the lock: records what a series task made of its stages still taken (<see cref="TakenStages"/>).</summary>
     private void ApplySeriesStages(SeriesTask task, List<StageOutcome> outcomes)
     {
         var s = task.Series; s.ActiveStage = ""; _seriesViewDirty = true;
-        if (outcomes == null || !ImportCurrent(s, task.ImportKey)) return;
+        int taken = TakenStages(task);
+        if (outcomes == null || taken == 0) return;
         var completed = new Dictionary<string, ulong>(s.Completed); DateTime now = Clock();
-        foreach (var outcome in outcomes)
+        foreach (var outcome in outcomes.Take(taken))
         {
             var stage = outcome.Stage;
             if (outcome.Error != null)
@@ -701,13 +724,14 @@ public sealed partial class WarpTomoSession
     }
 
     /// <summary>Makes the series' failed stage again with its current inputs.</summary>
-    public void RetrySeriesStage(string series)
+    public void RetrySeriesStage(string series, string by = "")
     {
         lock (_sync)
         {
             var s = SeriesNamed(series);
-            if (s.StageFailure == null) throw new InvalidOperationException($"No stage of {series} failed.");
-            s.StageFailure = null; _seriesChanged = _seriesViewDirty = true; Commanded();
+            if (s.StageFailure is not { } failure) throw new InvalidOperationException($"No stage of {series} failed.");
+            s.StageFailure = null; RecordSeriesAction(by, $"Retried the {SeriesStageLabel(failure.Stage)} of {series}", WarpTomoImpact.None);
+            _seriesChanged = _seriesViewDirty = true; Commanded(); PublishSetup();
         }
         Publish();
     }
@@ -733,7 +757,7 @@ public sealed partial class WarpTomoSession
     /// <summary>Under the lock: makes the stage whose metadata snapshot is gone or unreadable anew, with the stages made from it.</summary>
     private void RedoFrom(WarpTomoSeries s, string stage)
     {
-        var redo = SeriesChain(Settings).Redo(s.Completed, new HashSet<string> { stage });
+        var redo = StagesFrom(Settings, stage); redo.IntersectWith(s.Completed.Keys);
         s.Completed = s.Completed.Where(c => !redo.Contains(c.Key)).ToDictionary(c => c.Key, c => c.Value);
         _logger.Warning("Warp Tomo series {Series}: the {Stage} metadata is gone or unreadable; {Redo} are made anew", s.Name, stage, string.Join(", ", redo));
         _seriesChanged = true;

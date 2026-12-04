@@ -13,7 +13,8 @@ internal static class StageKey
     // Decimals are hashed by value: 2.7 and 2.70 are the same setting, as WarpSession.ChangedSettings compares them.
     internal static ulong Fingerprint(object value)=>BitConverter.ToUInt64(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(value,Options))),0);
     private static readonly JsonSerializerOptions Options=new(){NumberHandling=JsonNumberHandling.AllowNamedFloatingPointLiterals,Converters={new DecimalByValue()}};
-    private sealed class DecimalByValue:JsonConverter<decimal>
+    /// <summary>Writes decimals by value, as keys hash them; setting diffs compare them so.</summary>
+    internal sealed class DecimalByValue:JsonConverter<decimal>
     {
         public override decimal Read(ref Utf8JsonReader reader,Type type,JsonSerializerOptions options)=>reader.GetDecimal();
         // Division by one with the most decimal places drops trailing zeros.

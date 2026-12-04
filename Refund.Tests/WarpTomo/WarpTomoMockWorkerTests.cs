@@ -30,7 +30,8 @@ public sealed partial class WarpTomoMockWorkerTests
         {
             Assert.False(t.Failed, t.Error);
             Assert.Equal((128, 128), (t.WidthPx, t.HeightPx));
-            Assert.Equal(["average", "ctf", "motion"], t.Completed.Keys.Order());
+            // Denoising is on, so each tilt's halves are made for it.
+            Assert.Equal(["average", "ctf", "halves", "motion"], t.Completed.Keys.Order());
             Assert.Matches("^[0-9a-f]{64}_tilt[0-2].mrc$", Path.GetFileName(t.ProcessingPath));
             Assert.True(double.IsFinite(t.MotionAngstrom) && double.IsFinite(t.CtfAngstrom) && double.IsFinite(t.DefocusMicrometer));
             Assert.NotNull(t.DefocusGrid); Assert.All(t.DefocusGrid.Values, v => Assert.True(float.IsFinite(v)));
@@ -65,7 +66,7 @@ public sealed partial class WarpTomoMockWorkerTests
         Assert.All(fixture.Session.Tilts, t => Assert.Equal((tilts[t.Index].AverageRevision, ""), (t.AverageRevision, t.ActiveStage)));
     }
 
-    // A tilt whose CTF fails keeps its motion and average, and only CTF is redone once it is retried.
+    // A tilt whose CTF fails keeps its motion, average and halves, and only CTF is redone once it is retried.
     [Fact]
     public async Task AFailedCtfKeepsTheFinishedStages()
     {
@@ -75,7 +76,7 @@ public sealed partial class WarpTomoMockWorkerTests
         await fixture.UntilAsync(() => fixture.Session.Counts.Processed == 1 && fixture.Session.Counts.Failed == 1);
         var failed = Assert.Single(fixture.Session.Tilts, t => t.Failed);
         Assert.Contains("mock", failed.Error, StringComparison.OrdinalIgnoreCase);
-        Assert.Equal(["average", "motion"], failed.Completed.Keys.Order());
+        Assert.Equal(["average", "halves", "motion"], failed.Completed.Keys.Order());
         Assert.True(double.IsFinite(failed.MotionAngstrom)); Assert.True(double.IsNaN(failed.CtfAngstrom)); Assert.Null(failed.DefocusGrid);
     }
 
@@ -146,24 +147,29 @@ public sealed partial class WarpTomoMockWorkerTests
 
     sealed partial class Fixture : IAsyncDisposable
     {
-        public string Root { get; } = Path.Combine(Path.GetTempPath(), "Warp Tomo mock's " + Guid.NewGuid().ToString("N"));
-        public LiveSessionManager<WarpTomoSession, WarpTomoSettings, WarpTomoSessionSummary> Manager { get; } = new();
+        public string Root { get; }
+        public LiveSessionManager<WarpTomoSession, WarpTomoSettings, WarpTomoSessionSummary> Manager { get; }
         public LiveSessionIdentity Identity { get; }
         public WarpTomoSession Session { get; private set; }
         readonly List<(Process Worker, Task<string> Stdout, Task<string> Stderr)> _workers = []; Task? _run; CancellationTokenSource? _cancel;
         public Fixture(Func<WarpTomoSettings, WarpTomoSettings>? configure = null)
+            : this(Path.Combine(Path.GetTempPath(), "Warp Tomo mock's " + Guid.NewGuid().ToString("N")), new(), null, configure) { }
+        /// <summary>The session of <paramref name="identity"/> in <paramref name="manager"/>, in the space <paramref name="root"/>; null: one of its own.</summary>
+        public Fixture(string root, LiveSessionManager<WarpTomoSession, WarpTomoSettings, WarpTomoSessionSummary> manager, LiveSessionIdentity? identity,
+            Func<WarpTomoSettings, WarpTomoSettings>? configure = null)
         {
+            Root = root; Manager = manager;
             string input = Path.Combine(Root, "input"), job = Path.Combine(Root, "session"); Directory.CreateDirectory(input);
-            Identity = new(1, 1, 1, job, Path.Combine(job, "tasks"), Root); Session = Manager.GetOrCreate(Identity);
-            var settings = new WarpTomoSettings
-            {
-                Input = new() { MovieFolder = input, MoviePattern = "*.mrc", MovieSubfolders = true, MdocSubfolders = true },
-                Microscope = new() { PixelSizeAngstrom = 1, BinnedPixelSizeAngstrom = 2, DosePerTiltElectronsPerA2 = 2.5m },
-                MotionAndCtf = new() { CtfHighResolutionAngstrom = 5, CtfWindowPx = 64 }
-            };
-            Session.Apply(configure?.Invoke(settings) ?? settings);
+            Identity = identity ?? new(1, 1, 1, job, Path.Combine(job, "tasks"), Root); Session = Manager.GetOrCreate(Identity);
+            Session.Apply(configure?.Invoke(DefaultSettings(input)) ?? DefaultSettings(input));
             Session.WorkerProcesses = _ => 1;
         }
+        public static WarpTomoSettings DefaultSettings(string input) => new()
+        {
+            Input = new() { MovieFolder = input, MoviePattern = "*.mrc", MovieSubfolders = true, MdocSubfolders = true },
+            Microscope = new() { PixelSizeAngstrom = 1, BinnedPixelSizeAngstrom = 2, DosePerTiltElectronsPerA2 = 2.5m },
+            MotionAndCtf = new() { CtfHighResolutionAngstrom = 5, CtfWindowPx = 64 }
+        };
         public void WriteMovie(string relative)
         {
             string path = Path.Combine(Root, "input", relative); Directory.CreateDirectory(Path.GetDirectoryName(path)!);

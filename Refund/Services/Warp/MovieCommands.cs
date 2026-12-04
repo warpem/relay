@@ -106,6 +106,14 @@ internal static class MovieCommands
             WorkerCommands.MicrographCreatePreview(averagePath, previewPath, previewSize), WorkerCommands.WaitAsyncTasks()];
     }
 
+    /// <summary>The average's odd and even halves alone, leaving the average and its thumbnail as they are.</summary>
+    public static NamedSerializableObject[] Halves(string inputPath, string processingPath, MovieProcessing p, OptionsWarp options)
+    {
+        var export = options.GetProcessingMovieExport();
+        export.DoAverage = false; export.DoDenoise = true; export.DoDenoiseDeconv = false; export.DoDeconv = false;
+        return [Load(inputPath, p), WorkerCommands.MovieExportMovie(processingPath, export), WorkerCommands.WaitAsyncTasks()];
+    }
+
     public static NamedSerializableObject[] Ctf(string inputPath, string processingPath, MovieProcessing p, OptionsWarp options) =>
         [Load(inputPath, p), WorkerCommands.MovieProcessCTF(processingPath, options.GetProcessingMovieCTF()), WorkerCommands.WaitAsyncTasks()];
 

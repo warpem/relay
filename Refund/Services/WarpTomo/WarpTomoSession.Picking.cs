@@ -119,6 +119,9 @@ public sealed partial class WarpTomoSession
     /// <summary>Under the lock: the series' picks are needed, to join the histograms or to count them within the applied bounds.</summary>
     private bool NeedsPicks(WarpTomoSeries s) => _picking.Members.FirstOrDefault(m => m.Series == s.Name) is not { } member
         || _picking.Applied is { } applied && !CountedWithin(member, applied);
+    /// <summary>The series' picks counted within <paramref name="applied"/>, of its member in <paramref name="members"/>; null while none are.</summary>
+    private static SeriesPicks PicksWithin(IReadOnlyDictionary<string, WarpTomoPickMember> members, string series, WarpTomoScoreBounds applied) =>
+        applied != null && members.TryGetValue(series, out var m) && CountedWithin(m, applied) ? new(m.Key, m.WithinKey!.Value) : null;
     /// <summary>The member's picks within <paramref name="applied"/> are counted, with their fingerprint.</summary>
     private static bool CountedWithin(WarpTomoPickMember m, WarpTomoScoreBounds applied) => m.CountedFor == applied.For(m.Series) && m.WithinKey != null;
 

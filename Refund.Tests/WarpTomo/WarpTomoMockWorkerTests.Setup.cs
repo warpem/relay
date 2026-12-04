@@ -1,0 +1,440 @@
+using System.Text.Json.Nodes;
+using Refund.Jobs.Ts.WarpTomo;
+using Refund.Services.LiveSession;
+using Refund.Services.WarpTomo;
+using Refund.Tests.JobExecution;
+using Warp.Workers.Queue;
+
+namespace Refund.Tests.WarpTomo;
+
+// Settings applied while processing runs, what a change or a series action redoes, and the applied changes' history.
+public sealed partial class WarpTomoMockWorkerTests
+{
+    static WarpTomoStageImpact[] Redone(WarpTomoImpact impact) => [.. impact.Redo.Where(r => r.Count > 0)];
+    static string[] Stages(WarpTomoImpact impact) => [.. Redone(impact).Select(r => r.Stage)];
+    /// <summary>What applying <paramref name="draft"/> would do, as Setup publishes it.</summary>
+    static WarpTomoSetupStatus Drafted(Fixture f, WarpTomoSettings draft) { f.Session.SetDraft(draft); return f.Session.Setup; }
+
+    // On two matched and exported series: each draft says what it redoes; the score bounds are kept when the matching is
+    // made anew; settings of where tilts are found are refused while running.
+    [Fact]
+    public async Task EachDraftSaysWhatItRedoes()
+    {
+        await using var f = new Fixture(s => Exporting(s));
+        WriteTemplate(Path.Combine(f.Root, TemplateFile), 5);
+        f.WriteSeries("A"); f.WriteSeries("B");
+        await f.StartAsync(heavy: true);
+        await f.UntilAsync(() => AllMatched(f, 2), 120);
+        f.Session.SetScoreBounds(new() { MinScore = .5 }); f.Session.ApplyScoreBounds();
+        await f.UntilAsync(() => f.Session.Series.All(Exported) && f.Session.Series.All(Finished), 120);
+        var settings = f.Session.Settings;
+        Assert.Equal(new WarpTomoStartGate(false, "Start", "Processing is running."), f.Session.Setup.Start);
+
+        // Another box redoes only the exports, without asking.
+        var setup = Drafted(f, settings with { ParticleExport = settings.ParticleExport with { BoxPx = 48 } });
+        Assert.Equal([new WarpTomoSettingChange("ParticleExport.BoxPx", "", "48")], setup.Impact.Changes);
+        Assert.Equal([new WarpTomoStageImpact("export", false, "Live", 2)], setup.Impact.Redo);
+        Assert.Equal((2, 0, false, false, WarpTomoCheckpointEffect.None), (setup.Impact.RedoneSeries, setup.Impact.RedoneTilts, setup.Impact.AsksFirst, setup.Impact.KeepsScoreBounds, setup.Impact.Checkpoint));
+        Assert.Equal(("", ""), (setup.DraftProblem, setup.RunningRefusal));
+
+        // Another series CTF redoes every stage made from it, asks, and keeps the bounds without applying them.
+        setup = Drafted(f, settings with { SeriesCtf = settings.SeriesCtf with { HighResolutionAngstrom = 9 } });
+        Assert.Equal(["ctf", "reconstruct", "thumbnail", "match", "export"], Stages(setup.Impact));
+        Assert.All(Redone(setup.Impact), r => Assert.Equal(2, r.Count));
+        Assert.Equal(["Live", "Live", "Live", "Heavy", "Live"], Redone(setup.Impact).Select(r => r.Lane));
+        Assert.True(setup.Impact.AsksFirst); Assert.True(setup.Impact.KeepsScoreBounds);
+
+        // How many orientations a batch searches makes nothing anew.
+        setup = Drafted(f, settings with { TemplateMatching = settings.TemplateMatching with { BatchOrientations = 8 } });
+        Assert.Empty(setup.Impact.Redo); Assert.False(setup.Impact.AsksFirst);
+
+        // Where the tilts are found cannot change while running.
+        setup = Drafted(f, settings with { Input = settings.Input with { MoviePattern = "*.tif" } });
+        Assert.Equal("Stop processing to change where the tilt movies are found.", setup.RunningRefusal);
+        Assert.Equal(setup.RunningRefusal, Assert.Throws<InvalidOperationException>(() => f.Session.Apply(setup.Draft)).Message);
+
+        // Applied, the export box redoes the exports from the same matching.
+        var before = f.Session.Series.ToDictionary(s => s.Name, s => s.Completed);
+        var impact = f.Session.Apply(settings with { ParticleExport = settings.ParticleExport with { BoxPx = 48 } }, appliedBy: "tester");
+        Assert.Equal([new WarpTomoStageImpact("export", false, "Live", 2)], impact.Redo);
+        // The draft stays: it is not what was applied.
+        Assert.NotNull(f.Session.Setup.Draft);
+        await f.UntilAsync(() => f.Session.Series.All(s => Exported(s) && s.Completed["export"] != before[s.Name]["export"]), 120);
+        Assert.All(f.Session.Series, s => Assert.Equal(before[s.Name].Where(c => c.Key != "export"), s.Completed.Where(c => c.Key != "export")));
+        f.Session.SetDraft(null);
+        Assert.Null(f.Session.Setup.Draft);
+        var change = Assert.Single(f.Session.Setup.History);
+        Assert.Equal(("tester", false), (change.By, change.Reestimated));
+        Assert.Equal(impact.Changes, change.Impact.Changes);
+    }
+
+    // With no worker to claim them, an alignment applied while running issues the series' tasks anew; applied again, the
+    // waiting ones are taken back. A worker then makes the series with the last settings. The checkpoint counts the
+    // change that redid its members' alignments, and the history survives a reload.
+    [Fact]
+    public async Task ApplyingWhileRunningTakesBackOutdatedTasks()
+    {
+        await using var f = new Fixture(s => SeriesSettings(s) with { MissAlignment = new() { Enabled = false }, Denoising = new() { Enabled = false } });
+        f.WriteSeries("A"); f.WriteSeries("B");
+        await f.StartAsync();
+        await f.UntilAsync(() => f.Session.Series.Count == 2 && f.Session.Series.All(Finished) && f.Session.Checkpoint.Phase == WarpTomoCheckpointPhase.Settled, 120);
+        await f.StopAsync();
+        var aligned = f.Session.Series.ToDictionary(s => s.Name, s => s.Completed["align"]);
+        await f.StartAsync(worker: false);
+        await f.PassesAsync();
+
+        var settings = f.Session.Settings;
+        var first = settings with { Alignment = settings.Alignment with { PatchSizeAngstrom = 400 } };
+        var setup = Drafted(f, first);
+        Assert.Equal(WarpTomoCheckpointEffect.OffersReestimate, setup.Impact.Checkpoint);
+        Assert.Equal(["align", "ctf", "reconstruct", "thumbnail"], Stages(setup.Impact));
+        Assert.True(setup.Impact.AsksFirst);
+        Assert.Equal(new WarpTomoStartGate(false, "Start", "Processing is running."), setup.Start);
+
+        f.Session.Apply(first, appliedBy: "tester");
+        Assert.Null(f.Session.Setup.Draft);
+        string pending = new QueueLayout(f.Identity.LaneQueue("live")).Pending;
+        await f.UntilAsync(() => Directory.EnumerateFiles(pending).Count() == 2 && f.Session.Series.All(s => s.ActiveStage.Length > 0));
+        var queued = Directory.EnumerateFiles(pending).ToHashSet();
+        Assert.Equal(1, f.Session.Checkpoint.State.ChangesSinceEstimate);
+
+        var second = first with { Alignment = first.Alignment with { PatchSizeAngstrom = 300 } };
+        var impact = f.Session.Apply(second, appliedBy: "tester");
+        // Neither alignment is current any more: the change only leaves out the waiting tasks, and counts no more.
+        Assert.Equal(2, impact.DiscardedTasks);
+        var discarded = Assert.Single(impact.Discards);
+        Assert.Equal((false, "Live", 2), (discarded.Tilts, discarded.Lane, discarded.Count));
+        Assert.Equal(WarpTomoCheckpointEffect.None, impact.Checkpoint);
+        Assert.Equal(1, f.Session.Checkpoint.State.ChangesSinceEstimate);
+        await f.UntilAsync(() => Directory.EnumerateFiles(pending).Count() == 2 && !Directory.EnumerateFiles(pending).Any(queued.Contains));
+
+        f.AddWorker("live");
+        await f.UntilAsync(() => f.Session.Series.All(s => Finished(s) && s.Completed["align"] != aligned[s.Name]), 120);
+        var keys = f.Session.Series.ToDictionary(s => s.Name, s => s.Completed);
+        await f.StopAsync();
+        var history = f.Session.Setup.History;
+        Assert.Equal(2, history.Count);
+        Assert.Equal([WarpTomoCheckpointEffect.OffersReestimate, WarpTomoCheckpointEffect.None], history.Select(h => h.Impact.Checkpoint));
+
+        f.Manager.Remove(f.Identity);
+        f.Reload();
+        Assert.Equal(history.Select(h => (h.At, h.By, h.Impact.Checkpoint, h.Impact.DiscardedTasks, h.Impact.RedoneSeries)),
+            f.Session.Setup.History.Select(h => (h.At, h.By, h.Impact.Checkpoint, h.Impact.DiscardedTasks, h.Impact.RedoneSeries)));
+        Assert.Equal(history.Select(h => string.Join(";", h.Impact.Changes)), f.Session.Setup.History.Select(h => string.Join(";", h.Impact.Changes)));
+        Assert.Equal(history.Select(h => string.Join(";", h.Impact.Redo)), f.Session.Setup.History.Select(h => string.Join(";", h.Impact.Redo)));
+        Assert.All(f.Session.Series, s => Assert.Equal(keys[s.Name], s.Completed));
+        Assert.Equal(1, f.Session.Checkpoint.State.ChangesSinceEstimate);
+    }
+
+    // A session job's series actions and settings through DataManager, while its session runs: each says what it redoes.
+    [Fact]
+    public async Task SeriesActionsAndSettingsGoThroughDataManager()
+    {
+        await using var facade = await WarpFacade.Create();
+        var job = (ReadOnlyWarpTomoJob)await facade.Manager.CreateJob(facade.User, facade.View, WarpTomoJob.GuidString);
+        await using var f = new Fixture(job.Space.RootDirectory, facade.Manager.WarpTomoSessions, job.Identity, s => Known(s, 84, WarpTomoHandedness.NotFlipped) with { Denoising = new() { Enabled = false } });
+        Task<T> Command<T>(Func<WarpTomoSession, T> command) => facade.Manager.UpdateLiveSession(facade.User, job, command);
+        Task Act(Action<WarpTomoSession> command) => facade.Manager.UpdateLiveSession(facade.User, job, command);
+        f.WriteSeries("A"); f.WriteSeries("B");
+        await f.StartAsync(heavy: true);
+        await f.UntilAsync(() => f.Session.Series.Count == 2 && f.Session.Series.All(Finished), 120);
+
+        // The job takes what the session applied, and the history names who applied it.
+        var settings = f.Session.Settings with { Completion = f.Session.Settings.Completion with { MissingMovieTimeoutMinutes = 20 } };
+        var applied = await facade.Manager.ApplyWarpTomoSettings(facade.User, job, settings);
+        Assert.Empty(applied.Redo);
+        Assert.Equal(settings, job.Settings);
+        Assert.Equal("Owner", f.Session.Setup.History[^1].By);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => facade.Manager.ApplyWarpTomoSettings(facade.User, job, settings with { Input = settings.Input with { MovieSubfolders = false } }));
+        Assert.Equal(settings, job.Settings);
+
+        var dm = facade.Manager; var user = facade.User;
+        await dm.ExcludeWarpTomoSeries(user, job, "B", true); await dm.RateWarpTomoSeries(user, job, "A", 4);
+        Assert.Equal((true, 4), (Named(f, "B").Excluded, Named(f, "A").Rating));
+
+        var a = Named(f, "A");
+        var (tomogram, thumbnail, aligned, miss) = (File.GetLastWriteTimeUtc(a.TomogramPath), File.GetLastWriteTimeUtc(a.ThumbnailPath), a.AlignedAt,
+            File.GetLastWriteTimeUtc(Path.Combine(f.Session.SeriesDirectory, "stages", "A.miss.tomostar")));
+        var preview = await facade.Manager.UpdateLiveSession(user, job, (WarpTomoSession s) => s.RedoImpact("A", "ctf"));
+        var redo = await dm.RedoWarpTomoSeriesFrom(user, job, "A", "ctf");
+        Assert.Equal(preview, redo, new ImpactComparer());
+        Assert.Equal(["ctf", "reconstruct", "thumbnail"], Stages(redo));
+        Assert.Equal(1, redo.RedoneSeries); Assert.True(redo.AsksFirst);
+        // Align and MissAlignment keep their results; the stages after them are made anew.
+        await f.UntilAsync(() => Finished(Named(f, "A")) && File.GetLastWriteTimeUtc(Named(f, "A").TomogramPath) != tomogram, 120);
+        Assert.Equal((aligned, miss), (Named(f, "A").AlignedAt, File.GetLastWriteTimeUtc(Path.Combine(f.Session.SeriesDirectory, "stages", "A.miss.tomostar"))));
+        Assert.NotEqual(thumbnail, File.GetLastWriteTimeUtc(Named(f, "A").ThumbnailPath));
+
+        var missAgain = await dm.RetryWarpTomoMissAlignment(user, job, "A");
+        Assert.Equal(["miss", "ctf", "reconstruct", "thumbnail"], Stages(missAgain));
+        await f.UntilAsync(() => Finished(Named(f, "A")) && Named(f, "A").Completed.ContainsKey("miss"), 120);
+
+        // A trim imports the series anew, and every stage of it is made again.
+        var before = Named(f, "B").Completed;
+        var trim = await dm.TrimWarpTomoSeries(user, job, "B", 30);
+        Assert.Equal(["import", "stack", "align", "miss", "ctf", "reconstruct", "thumbnail"], Stages(trim));
+        Assert.Equal(1, trim.RedoneSeries);
+        await f.UntilAsync(() => Finished(Named(f, "B")) && Named(f, "B").ImportedTilts.Count(t => t.Excluded == null) == 3, 120);
+        var after = Named(f, "B").Completed;
+        Assert.All(Stages(trim), stage => Assert.NotEqual(before[stage], after[stage]));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => dm.RedenoiseOlderWarpTomo(user, job));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => dm.RetryWarpTomoSeriesStage(user, job, "A"));
+
+        // Each series action is in the history by the user who took it.
+        var actions = f.Session.Setup.History.Where(h => h.SeriesAction.Length > 0).ToArray();
+        Assert.Equal(5, actions.Length);
+        Assert.All(actions, a => Assert.Equal("Owner", a.By));
+        Assert.Equal(Stages(trim), Stages(actions[^1].Impact));
+    }
+
+    sealed class ImpactComparer : IEqualityComparer<WarpTomoImpact>
+    {
+        public bool Equals(WarpTomoImpact? a, WarpTomoImpact? b) => a != null && b != null && a.Changes.SequenceEqual(b.Changes) && a.Redo.SequenceEqual(b.Redo)
+            && a.Discards.SequenceEqual(b.Discards) && a with { Changes = b.Changes, Redo = b.Redo, Discards = b.Discards } == b;
+        public int GetHashCode(WarpTomoImpact impact) => impact.RedoneSeries;
+    }
+
+    // On two estimated series: what each kind of change does to the checkpoint. Applied, the motion keeps the estimates
+    // and offers a re-estimate; the tilts' CTF gives the members other data, so the handedness is estimated again, and
+    // Re-estimate restarts the checkpoint. Each makes anew what its preview said. A state saved before the hand
+    // fingerprints were the members' own is taken up without estimating again; the draft and history reload with it.
+    [Fact]
+    public async Task EachChangeSaysWhatHappensToTheCheckpoint()
+    {
+        await using var f = new Fixture(s => SeriesSettings(s) with { MissAlignment = new() { Enabled = false }, Denoising = new() { Enabled = false } });
+        f.WriteSeries("A"); f.WriteSeries("B");
+        await f.StartAsync();
+        await f.UntilAsync(() => f.Session.Series.Count == 2 && f.Session.Series.All(Finished) && f.Session.Checkpoint.Phase == WarpTomoCheckpointPhase.Settled, 120);
+        var settings = f.Session.Settings; var mc = settings.MotionAndCtf; var cp = settings.Checkpoint;
+        WarpTomoImpact Draft(WarpTomoSettings draft) => Drafted(f, draft).Impact;
+
+        // A known handedness that agrees with the estimate changes nothing; one that does not redoes what follows the alignment.
+        var agrees = Draft(settings with { Checkpoint = cp with { DefocusHandedness = WarpTomoHandedness.NotFlipped } });
+        Assert.Equal((WarpTomoCheckpointEffect.None, 0, 0), (agrees.Checkpoint, agrees.RedoneSeries, agrees.HeldSeries));
+        var flips = Draft(settings with { Checkpoint = cp with { DefocusHandedness = WarpTomoHandedness.Flipped } });
+        Assert.Equal((WarpTomoCheckpointEffect.KnownHandedness, 0), (flips.Checkpoint, flips.HeldSeries));
+        Assert.Equal(["ctf", "reconstruct", "thumbnail"], Stages(flips));
+        // Another starting axis restarts the checkpoint, holding every series.
+        var restarts = Draft(settings with { Checkpoint = cp with { StartingAxisDegrees = (decimal)MdocAxis } });
+        Assert.Equal((WarpTomoCheckpointEffect.Restarts, 2, true), (restarts.Checkpoint, restarts.HeldSeries, restarts.AsksFirst));
+        // The tilts' CTF is part of the members' data: the handedness is estimated again while every series is held.
+        var ctfDraft = settings with { MotionAndCtf = mc with { CtfHighResolutionAngstrom = 6 } };
+        var ctf = Draft(ctfDraft);
+        Assert.Equal((WarpTomoCheckpointEffect.HandednessReestimated, 2, 2, 10), (ctf.Checkpoint, ctf.HeldSeries, ctf.RedoneSeries, ctf.RedoneTilts));
+        // Motion is not: the estimates stay, and a re-estimate is offered.
+        var motionDraft = settings with { MotionAndCtf = mc with { MotionBfactorA2 = -400 } };
+        var motion = Draft(motionDraft);
+        Assert.Equal((WarpTomoCheckpointEffect.OffersReestimate, 0, 2, 10), (motion.Checkpoint, motion.HeldSeries, motion.RedoneSeries, motion.RedoneTilts));
+
+        var state = f.Session.Checkpoint.State;
+        var tilts = f.Session.Tilts.ToDictionary(t => t.Id, t => t.Completed);
+        var series = f.Session.Series.ToDictionary(s => s.Name, s => s.Completed);
+        int RedoneTilts(string stage) => f.Session.Tilts.Count(t => t.Completed[stage] != tilts[t.Id][stage]);
+        int RedoneSeries() => f.Session.Series.Count(s => s.Completed["import"] != series[s.Name]["import"]);
+        var applied = f.Session.Apply(motionDraft, appliedBy: "tester");
+        Assert.Equal(motion, applied, new ImpactComparer());
+        await f.UntilAsync(() => f.Session.Series.All(Finished) && RedoneSeries() == 2, 120);
+        Assert.Equal((applied.RedoneTilts, applied.RedoneSeries), (RedoneTilts("motion"), RedoneSeries()));
+        var kept = f.Session.Checkpoint;
+        Assert.Equal((WarpTomoCheckpointPhase.Settled, state.Generation, state.Handedness, 1), (kept.Phase, kept.State.Generation, kept.State.Handedness, kept.State.ChangesSinceEstimate));
+
+        tilts = f.Session.Tilts.ToDictionary(t => t.Id, t => t.Completed);
+        series = f.Session.Series.ToDictionary(s => s.Name, s => s.Completed);
+        applied = f.Session.Apply(ctfDraft with { MotionAndCtf = ctfDraft.MotionAndCtf with { MotionBfactorA2 = -400 } }, appliedBy: "tester");
+        Assert.Equal((WarpTomoCheckpointEffect.HandednessReestimated, true), (applied.Checkpoint, f.Session.Checkpoint.Holds));
+        await f.UntilAsync(() => f.Session.Series.All(Finished) && RedoneSeries() == 2 && f.Session.Checkpoint.Phase == WarpTomoCheckpointPhase.Settled, 120);
+        Assert.Equal((applied.RedoneTilts, applied.RedoneSeries, 0), (RedoneTilts("ctf"), RedoneSeries(), RedoneTilts("motion")));
+        var again = f.Session.Checkpoint;
+        Assert.Equal((state.Generation, false, 0), (again.State.Generation, again.Flipped, again.State.ChangesSinceEstimate));
+        Assert.NotEqual(state.Handedness!.Inputs, again.State.Handedness!.Inputs);
+
+        var reestimated = f.Session.Apply(f.Session.Settings, appliedBy: "tester", reestimate: true);
+        Assert.Equal(WarpTomoCheckpointEffect.Restarts, reestimated.Checkpoint);
+        Assert.True(f.Session.Setup.History[^1].Reestimated);
+        await f.UntilAsync(() => f.Session.Checkpoint.Phase == WarpTomoCheckpointPhase.Settled && f.Session.Series.All(Finished), 120);
+        Assert.Equal(state.Generation + 1, f.Session.Checkpoint.State.Generation);
+        await f.StopAsync();
+
+        // The state as it was saved before version 2: each member's hand was its import's key without the tilt edits.
+        var draft = f.Session.Settings with { Completion = f.Session.Settings.Completion with { MissingMovieTimeoutMinutes = 20 } };
+        f.Session.SetDraft(draft);
+        var history = f.Session.Setup.History;
+        var settled = f.Session.Checkpoint;
+        series = f.Session.Series.ToDictionary(s => s.Name, s => s.Completed);
+        ulong old = OldHandInputs(f);
+        Assert.NotEqual(settled.State.Handedness!.Inputs, old);
+        await f.Session.FlushAsync();
+        f.Manager.Remove(f.Identity);
+        string path = Path.Combine(f.Identity.SessionDirectory, "warp-tomo.json");
+        var saved = JsonNode.Parse(File.ReadAllText(path))!;
+        var checkpoint = saved["Checkpoint"]!.AsObject();
+        Assert.Equal(2, (int)checkpoint["Version"]!);
+        checkpoint["Version"] = 0; checkpoint.Remove("KeptFlipped");
+        checkpoint["Handedness"]!["Inputs"] = old;
+        File.WriteAllText(path, saved.ToJsonString());
+        f.Reload();
+
+        var migrated = f.Session.Checkpoint;
+        Assert.Equal((WarpTomoCheckpointPhase.Settled, false, false, false), (migrated.Phase, migrated.Flipped, migrated.HandednessStale, migrated.Holds));
+        Assert.Equal((2, settled.State.Handedness, false), (migrated.State.Version, migrated.State.Handedness, migrated.State.KeptFlipped));
+        Assert.All(f.Session.Series, s => { Assert.Equal(series[s.Name], s.Completed); Assert.True(Finished(s)); });
+        Assert.Equal(draft, f.Session.Setup.Draft);
+        Assert.Equal(history.Select(h => (h.At, h.By, h.Reestimated, h.SeriesAction, h.Impact.Checkpoint, h.Impact.RedoneSeries, h.Impact.RedoneTilts)),
+            f.Session.Setup.History.Select(h => (h.At, h.By, h.Reestimated, h.SeriesAction, h.Impact.Checkpoint, h.Impact.RedoneSeries, h.Impact.RedoneTilts)));
+    }
+
+    /// <summary>
+    /// The defocus handedness's inputs as checkpoint states before version 2 fingerprinted them: each member by its import's
+    /// key without the tilt edits, from the import settings, the dose, and each tilt's mdoc entry and results.
+    /// </summary>
+    static ulong OldHandInputs(Fixture f)
+    {
+        var settings = f.Session.Settings; var import = settings.Import; var c = f.Session.Checkpoint.State;
+        var rows = f.Session.Tilts.ToDictionary(t => Path.GetFileNameWithoutExtension(t.Name));
+        var importSettings = new
+        {
+            import.InvertTiltAngles, import.TiltZeroing, Offset = import.TiltZeroing == WarpTomoTiltZeroing.ManualOffset ? import.TiltOffsetDegrees : null,
+            import.MaxTiltDegrees, import.MinIntensityPercent, import.MaxTiltMotionAngstrom, import.WorstTiltCtfAngstrom, import.MinUsableTilts,
+            import.TomogramXAngstrom, import.TomogramYAngstrom, import.TomogramZAngstrom
+        };
+        ulong? Data(WarpTomoSeries s)
+        {
+            Assert.Empty(s.Completion.Dropped);
+            var tilts = s.Tilts.OrderBy(t => t.Identity.Stem, StringComparer.Ordinal).ThenBy(t => t.Identity.AngleHundredths).Select(t =>
+            {
+                var row = rows[t.Identity.Stem];
+                return new
+                {
+                    t.MovieName, t.AngleDegrees, t.AxisAngleDegrees, t.AcquiredAt, Dropped = "",
+                    Tilt = new { row.Id, Keys = new[] { "motion", "average", "ctf" }.Select(stage => row.Completed[stage]).ToArray(), row.AverageRevision, row.CtfRevision }
+                };
+            }).ToArray();
+            return StageKey.Fingerprint(new { s.Name, Import = importSettings, DosePerTiltElectronsPerA2 = settings.Microscope.DosePerTiltElectronsPerA2, Tilts = tilts });
+        }
+        return StageKey.Fingerprint(new { c.Generation, Members = c.Members.Select(name => new { Name = name, Data = Data(f.Session.Series.Single(s => s.Name == name)) }).ToArray() });
+    }
+
+    // On series with both checkpoint values known: what a CTF change, denoising, a cleared import setting and an estimated
+    // handedness would do. Turned to an estimate, the series are held, and an estimate that agrees keeps all they made.
+    [Fact]
+    public async Task AnEstimateThatAgreesWithTheKnownHandednessKeepsTheSeries()
+    {
+        await using var f = new Fixture(s => Known(s, 84, WarpTomoHandedness.NotFlipped) with { MissAlignment = new() { Enabled = false }, Denoising = new() { Enabled = false } });
+        f.WriteSeries("A"); f.WriteSeries("B");
+        await f.StartAsync();
+        await f.UntilAsync(() => f.Session.Series.Count == 2 && f.Session.Series.All(Finished), 120);
+        var settings = f.Session.Settings;
+        WarpTomoImpact Draft(WarpTomoSettings draft) => Drafted(f, draft).Impact;
+
+        // The known handedness stays for the series' other CTF, to be reviewed.
+        var ctf = Draft(settings with { MotionAndCtf = settings.MotionAndCtf with { CtfHighResolutionAngstrom = 6 } });
+        Assert.Equal((WarpTomoCheckpointEffect.KnownHandednessKept, 0, 2), (ctf.Checkpoint, ctf.HeldSeries, ctf.RedoneSeries));
+        // Denoising needs the tilts' halves and the tomograms made with them, and leaves the averages.
+        var denoising = Draft(settings with { Denoising = settings.Denoising with { Enabled = true } });
+        Assert.Equal(["halves", "reconstruct"], Stages(denoising));
+        Assert.Equal((10, 2, 10), (Redone(denoising)[0].Count, denoising.RedoneSeries, denoising.RedoneTilts));
+        // Without the tomogram's depth the series wait for it rather than be made again.
+        var cleared = Draft(settings with { Import = settings.Import with { TomogramZAngstrom = null } });
+        Assert.Equal((2, 0, 0, true), (cleared.WaitingSeries, cleared.HeldSeries, cleared.RedoneSeries, cleared.AsksFirst));
+        Assert.Empty(cleared.Redo);
+
+        var estimate = settings with { Checkpoint = settings.Checkpoint with { DefocusHandedness = WarpTomoHandedness.Estimate, SeriesForEstimate = 2 } };
+        var starts = Draft(estimate);
+        Assert.Equal((WarpTomoCheckpointEffect.StartsEstimating, 2, 0, true), (starts.Checkpoint, starts.HeldSeries, starts.RedoneSeries, starts.AsksFirst));
+        var before = f.Session.Series.ToDictionary(s => s.Name, s => (s.Completed, Tomogram: File.GetLastWriteTimeUtc(s.TomogramPath)));
+        f.Session.Apply(estimate);
+        Assert.True(f.Session.Checkpoint.Holds);
+        Assert.All(f.Session.Series, s => Assert.Equal(WarpTomoStageStatus.Held, s.Stages["reconstruct"]));
+        // A series that comes while the estimate is made is held too, and made once it agrees.
+        f.WriteSeries("C");
+        await f.UntilAsync(() => f.Session.Checkpoint.Phase == WarpTomoCheckpointPhase.Settled && f.Session.Series.Count == 3 && f.Session.Series.All(Finished), 120);
+        Assert.Equal(false, f.Session.Checkpoint.Flipped);
+        Assert.All(f.Session.Series.Where(s => s.Name != "C"), s =>
+        {
+            Assert.Equal(before[s.Name].Completed, s.Completed);
+            Assert.Equal(before[s.Name].Tomogram, File.GetLastWriteTimeUtc(s.TomogramPath));
+        });
+    }
+
+    // A matching and a particle export the workers hold when settings give them other keys are left out as they come back,
+    // and made again under the settings.
+    [Fact]
+    public async Task ClaimedMatchingAndExportOfOutdatedSettingsAreLeftOut()
+    {
+        await using var f = new Fixture(s => Exporting(s));
+        WriteTemplate(Path.Combine(f.Root, TemplateFile), 5);
+        string holdMatch = Path.Combine(f.Root, "hold-match"), holdExport = Path.Combine(f.Root, "hold-export");
+        File.WriteAllText(holdMatch, "");
+        f.WriteSeries("A");
+        await f.StartAsync(worker: false);
+        f.AddWorker("live", "--mock-hold-file", holdExport);
+        f.AddWorker("heavy", "--mock-hold-file", holdMatch);
+        await f.UntilAsync(() => Claimed(f, "heavy"), 120);
+        var a = Named(f, "A");
+        ulong matchKey = a.StageKeys["match"];
+        var settings = f.Session.Settings;
+        var impact = f.Session.Apply(settings with { TemplateMatching = settings.TemplateMatching with { LowpassSigmaNyquist = .2m } });
+        Assert.Equal(new WarpTomoDiscard("template matching", false, "Heavy", 1), Assert.Single(impact.Discards));
+        File.Delete(holdMatch);
+        await f.UntilAsync(() => AllMatched(f, 1) && Finished(Named(f, "A")), 120);
+        a = Named(f, "A");
+        Assert.NotEqual(matchKey, a.Completed["match"]);
+        Assert.Equal(a.StageKeys["match"], a.Completed["match"]);
+
+        File.WriteAllText(holdExport, "");
+        f.Session.SetScoreBounds(new() { MinScore = .5 }); f.Session.ApplyScoreBounds();
+        await f.UntilAsync(() => Claimed(f, "live") && Named(f, "A").ActiveStage == "", 120);
+        ulong exportKey = Named(f, "A").StageKeys["export"];
+        settings = f.Session.Settings;
+        impact = f.Session.Apply(settings with { ParticleExport = settings.ParticleExport with { BoxPx = 48 } });
+        Assert.Equal(new WarpTomoDiscard("particle export", false, "Live", 1), Assert.Single(impact.Discards));
+        File.Delete(holdExport);
+        await f.UntilAsync(() => Exported(Named(f, "A")) && Named(f, "A").Completed["export"] != exportKey, 120);
+        Assert.Equal(Named(f, "A").StageKeys["export"], Named(f, "A").Completed["export"]);
+    }
+
+    // A defocus handedness estimate a worker is making when a CTF change gives the members other data is left out as it
+    // comes back; the estimate is made again from the new data.
+    [Fact]
+    public async Task AClaimedHandednessEstimateOfOutdatedDataIsLeftOut()
+    {
+        await using var f = new Fixture(s => SeriesSettings(s) with { MissAlignment = new() { Enabled = false }, Denoising = new() { Enabled = false } });
+        f.WriteSeries("A"); f.WriteSeries("B");
+        await f.StartAsync(worker: false);
+        f.AddWorker("live", delayMs: 1500);
+        await f.UntilAsync(() => Claimed(f, "live", "defocus-handedness"), 180);
+        string claimed = Directory.GetDirectories(Path.Combine(f.Identity.SessionDirectory, "checkpoint"), "defocus-handedness-*").Single();
+        var settings = f.Session.Settings;
+        var impact = f.Session.Apply(settings with { MotionAndCtf = settings.MotionAndCtf with { CtfHighResolutionAngstrom = 6 } });
+        Assert.Contains(new WarpTomoDiscard("defocus handedness", false, "Live", 1), impact.Discards);
+        // The handedness is being estimated already, so the change only holds the series a while longer.
+        Assert.Equal((WarpTomoCheckpointEffect.None, 2), (impact.Checkpoint, impact.HeldSeries));
+        await f.UntilAsync(() => f.Session.Checkpoint.Phase == WarpTomoCheckpointPhase.Settled && f.Session.Series.All(Finished), 240);
+        var estimate = f.Session.Checkpoint.State.Handedness!;
+        Assert.DoesNotContain($"{estimate.Inputs:x16}", Path.GetFileName(claimed));
+        Assert.Equal(2, Directory.GetDirectories(Path.Combine(f.Identity.SessionDirectory, "checkpoint"), "defocus-handedness-*").Length);
+    }
+
+    /// <summary>A worker on <paramref name="lane"/> holds a task whose description names <paramref name="text"/>.</summary>
+    static bool Claimed(Fixture f, string lane, string text = "")
+    {
+        string running = new QueueLayout(f.Identity.LaneQueue(lane)).Running;
+        if (!Directory.Exists(running)) return false;
+        // Each worker claims into a folder of its own.
+        foreach (string task in Directory.EnumerateFiles(running, "*.json", SearchOption.AllDirectories))
+        {
+            try { if (File.ReadAllText(task).Contains(text, StringComparison.Ordinal)) return true; }
+            catch (IOException) { }
+        }
+        return false;
+    }
+
+    sealed partial class Fixture
+    {
+        /// <summary>Starts a worker on <paramref name="lane"/> while processing runs, with the mock's other options.</summary>
+        public void AddWorker(string lane, params string[] options) => StartWorker(lane, null, null, 0, options);
+        /// <summary>Starts a worker on <paramref name="lane"/> that takes <paramref name="delayMs"/> over each command.</summary>
+        public void AddWorker(string lane, int delayMs) => StartWorker(lane, null, null, delayMs, []);
+    }
+}

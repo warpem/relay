@@ -9,13 +9,16 @@ namespace Refund.Services.WarpTomo;
 /// estimated from the first imported series (its members): the axis as the consensus of the members' searched
 /// alignments, the handedness from the members' alignments made with that axis fixed. While an estimate is pending, only
 /// members align and nothing after alignment runs; every series then aligns with the axis fixed and goes on with the
-/// handedness. A member's data changing (its import without tilt edits), or a member lost and replaced, makes only the
-/// handedness stale; Re-estimate and another starting or known axis restart the checkpoint.
+/// handedness. A member's hand fingerprint changing (see <see cref="ImportKey"/>), or a member lost and replaced, makes
+/// only the handedness stale; series keep their stages under the handedness they had, held, until the new estimate
+/// agrees or flips. Re-estimate and another starting or known axis restart the checkpoint.
 /// </summary>
 public sealed partial class WarpTomoSession
 {
     // Under the lock.
-    private WarpTomoCheckpointState _checkpoint = new();
+    private WarpTomoCheckpointState _checkpoint = new() { Version = CheckpointVersion };
+    /// <summary>The checkpoint state's version: estimates of version 2 are made from the members' hand fingerprints, those of 1 from their imports' data.</summary>
+    private const int CheckpointVersion = 2;
     private (ulong Inputs, string[] Members)? _handDue;
     private readonly Dictionary<WarpTomoSeries, SeriesKeyInputs> _keyInputs = new(ReferenceEqualityComparer.Instance);
     private volatile WarpTomoCheckpointStatus _checkpointStatus = WarpTomoCheckpointStatus.Unknown;
@@ -45,40 +48,83 @@ public sealed partial class WarpTomoSession
     {
         var c = _checkpoint;
         c.Generation++; c.Members = []; c.Previous = [.. previous]; c.AxisDegrees = null; c.AxisMembers = []; c.AxisProblem = "";
-        c.Handedness = null; c.HandednessError = ""; c.HandednessErrorInputs = null;
+        c.Handedness = null; c.HandednessError = ""; c.HandednessErrorInputs = null; c.ChangesSinceEstimate = 0; c.ChangedMembers = [];
     }
+
+    /// <summary>
+    /// Under the lock, as a state of an earlier version is restored, after the series' keys are decided: the estimates made
+    /// from the members' data as it is now are stamped with the members' hand fingerprints, so that they still hold.
+    /// </summary>
+    private void MigrateCheckpoint()
+    {
+        var c = _checkpoint; var cp = Settings.Checkpoint;
+        if (c.Version >= CheckpointVersion) return;
+        var data = _series.Where(s => s.ImportKey != null).ToDictionary(s => s.Name,
+            s => (ulong?)ImportKeys(Settings, s, s.Tilts.Select(t => TiltOf(s, t)).ToArray(), s.Completion.Dropped, (t, stage) => t.Completed[stage]).DataV1, StringComparer.Ordinal);
+        ulong before = StageKey.Fingerprint(new { c.Generation, Members = c.Members.Select(name => new { Name = name, Data = data.TryGetValue(name, out var key) ? key : null }).ToArray() });
+        ulong now = HandInputs(c, s => s.HandKey);
+        if (c.Handedness is { } estimate && estimate.Inputs == before) c.Handedness = estimate with { Inputs = now };
+        if (c.HandednessErrorInputs == before) c.HandednessErrorInputs = now;
+        c.KeptFlipped ??= KnownHandedness(cp) ? cp.DefocusHandedness == WarpTomoHandedness.Flipped : c.Handedness?.Flipped;
+        c.Version = CheckpointVersion;
+        _logger.Information("Warp Tomo session {Session}: checkpoint state taken to version {Version}", Identity.Key, CheckpointVersion);
+    }
+
+    private static bool KnownAxis(WarpTomoCheckpoint cp) => cp.TiltAxis == WarpTomoAxisSource.Known;
+    private static bool KnownHandedness(WarpTomoCheckpoint cp) => cp.DefocusHandedness != WarpTomoHandedness.Estimate;
+    /// <summary>The series the checkpoint estimates from; none when the settings know both values.</summary>
+    private static int SeriesForEstimate(WarpTomoCheckpoint cp) => KnownAxis(cp) && KnownHandedness(cp) ? 0 : cp.SeriesForEstimate;
+    /// <summary>The fingerprint of the axis settings the estimates are made under (source, known axis, starting axis).</summary>
+    private static ulong CheckpointBasis(WarpTomoCheckpoint cp) =>
+        StageKey.Fingerprint(new { cp.TiltAxis, Known = KnownAxis(cp) ? cp.KnownAxisDegrees : null, Starting = KnownAxis(cp) ? null : cp.StartingAxisDegrees });
+    private static bool HasEstimates(WarpTomoCheckpointState c) =>
+        c.Members.Count > 0 || c.AxisDegrees != null || c.AxisProblem.Length > 0 || c.Handedness != null || c.HandednessErrorInputs != null;
+    private static double? CheckpointAxis(WarpTomoCheckpoint cp, WarpTomoCheckpointState c) => KnownAxis(cp) ? (double)cp.KnownAxisDegrees!.Value : c.AxisDegrees;
+    /// <summary>Under the lock: the fingerprint of the members, by their hand fingerprints (<paramref name="handKey"/>), a handedness estimate is made from.</summary>
+    private ulong HandInputs(WarpTomoCheckpointState c, Func<WarpTomoSeries, ulong?> handKey) => StageKey.Fingerprint(new
+    {
+        c.Generation, Members = c.Members.Select(name => new { Name = name, Hand = _series.FirstOrDefault(s => s.Name == name) is { } s ? handKey(s) : null }).ToArray()
+    });
+    private static bool? CheckpointFlipped(WarpTomoCheckpoint cp, WarpTomoCheckpointState c, ulong handInputs) =>
+        KnownHandedness(cp) ? cp.DefocusHandedness == WarpTomoHandedness.Flipped : c.Handedness is { } h && h.Inputs == handInputs ? h.Flipped : null;
+    /// <summary>The key a series' matching takes from the session alone (the template, settings and checkpoint values); null while it has none.</summary>
+    private static ulong? SessionMatchKey(WarpTomoSettings s, double? axis, bool? flipped, ulong? template) =>
+        axis is { } a && flipped is { } f && template is { } t
+        && SeriesStageKeys(s, new SeriesKeyInputs(0, a, 0, f, s.MissAlignment.Enabled, t)).TryGetValue("match", out ulong match) ? match : null;
+    private static SeriesKeyInputs KeyInputs(WarpTomoSettings s, WarpTomoSeries x, ulong import, double? axis, bool? flipped, ulong? template, SeriesPicks picks) =>
+        new(import, axis, (double?)s.Checkpoint.StartingAxisDegrees ?? MdocAxis(x), flipped, MissApplied(s, x), template, picks);
 
     /// <summary>Under the lock: the checkpoint, and each imported series' stage keys, statuses and the stages it makes next.</summary>
     private void DecideStages(DateTime now)
     {
         var settings = Settings; var cp = settings.Checkpoint; var c = _checkpoint;
-        bool knownAxis = cp.TiltAxis == WarpTomoAxisSource.Known, knownHand = cp.DefocusHandedness != WarpTomoHandedness.Estimate;
-        ulong basis = StageKey.Fingerprint(new { cp.TiltAxis, Known = knownAxis ? cp.KnownAxisDegrees : null, Starting = knownAxis ? null : cp.StartingAxisDegrees });
+        bool knownAxis = KnownAxis(cp), knownHand = KnownHandedness(cp);
+        ulong basis = CheckpointBasis(cp);
         if (c.Basis != basis)
         {
-            if (c.Members.Count > 0 || c.AxisDegrees != null || c.AxisProblem.Length > 0 || c.Handedness != null || c.HandednessErrorInputs != null) RestartCheckpoint([]);
+            if (HasEstimates(c)) RestartCheckpoint([]);
             c.Basis = basis;
         }
-        int needed = knownAxis && knownHand ? 0 : cp.SeriesForEstimate;
+        int needed = SeriesForEstimate(cp);
         var imported = _series.Where(s => s.State == WarpTomoSeriesState.Imported).ToArray();
 
-        double? Axis() => knownAxis ? (double)cp.KnownAxisDegrees!.Value : c.AxisDegrees;
+        double? Axis() => CheckpointAxis(cp, c);
         bool? flipped = null; ulong handInputs = 0; bool boundsKept = false;
         void Key()
         {
-            handInputs = StageKey.Fingerprint(new { c.Generation, Members = c.Members.Select(name => new { Name = name, Data = _series.FirstOrDefault(s => s.Name == name)?.DataKey }).ToArray() });
-            flipped = knownHand ? cp.DefocusHandedness == WarpTomoHandedness.Flipped : c.Handedness is { } h && h.Inputs == handInputs ? h.Flipped : null;
+            handInputs = HandInputs(c, s => s.HandKey);
+            flipped = CheckpointFlipped(cp, c, handInputs);
+            if (flipped != null && c.KeptFlipped != flipped) { c.KeptFlipped = flipped; _seriesChanged = true; }
+            // While the defocus handedness is estimated, series keep their stages under the one they had, held.
+            bool? keyFlipped = flipped ?? c.KeptFlipped;
             _keyInputs.Clear(); ulong? template = TemplateFingerprint(settings);
-            _sessionMatchKey = Axis() is { } axis && flipped is { } f && template is { } t
-                && SeriesStageKeys(settings, new SeriesKeyInputs(0, axis, 0, f, settings.MissAlignment.Enabled, t)).TryGetValue("match", out ulong match) ? match : null;
+            _sessionMatchKey = SessionMatchKey(settings, Axis(), keyFlipped, template);
             // Bounds kept now give no series picks within them.
             boundsKept |= KeepBoundsIfMatchingChanged();
             var members = _picking.Members.ToDictionary(m => m.Series, StringComparer.Ordinal);
-            SeriesPicks Picks(WarpTomoSeries s) => _picking.Applied is { } applied && members.TryGetValue(s.Name, out var m) && CountedWithin(m, applied)
-                ? new(m.Key, m.WithinKey!.Value) : null;
             foreach (var s in imported)
             {
-                var x = new SeriesKeyInputs(s.Completed["import"], Axis(), (double?)cp.StartingAxisDegrees ?? MdocAxis(s), flipped, MissApplied(s), template, Picks(s));
+                var x = KeyInputs(settings, s, s.Completed["import"], Axis(), keyFlipped, template, PicksWithin(members, s.Name, _picking.Applied));
                 _keyInputs[s] = x; s.StageKeys = SeriesStageKeys(settings, x);
             }
         }
@@ -115,13 +161,13 @@ public sealed partial class WarpTomoSession
             var consensus = TiltAxisConsensus.Estimate(memberSeries.Select(s => (s.AlignedAxisDegrees, s.AlignedAxisDegrees == null ? s.AlignedAxisProblem : null)).ToArray());
             c.AxisMembers = memberSeries.Zip(consensus.Members, (s, m) => new WarpTomoAxisMember(s.Name, m.AxisDegrees, m.DeviationDegrees, m.MissingReason ?? "")).ToArray();
             if (consensus.AxisDegrees is { } axis) c.AxisDegrees = axis; else c.AxisProblem = consensus.MissingReason ?? "";
-            _seriesChanged = true; Key();
+            EstimateCompleted(); _seriesChanged = true; Key();
         }
 
         bool handStale = !knownHand && flipped == null && c.Handedness is { Flipped: not null } previous && previous.Inputs != handInputs;
         bool handFailed = !knownHand && c.HandednessErrorInputs == handInputs && c.Handedness?.Inputs != handInputs;
         _handDue = !knownHand && needed > 0 && Axis() != null && c.Handedness?.Inputs != handInputs && !handFailed
-            && MembersAligned() && memberSeries.All(s => s.DataKey != null) ? (handInputs, c.Members.ToArray()) : null;
+            && MembersAligned() && memberSeries.All(s => s.HandKey != null) ? (handInputs, c.Members.ToArray()) : null;
 
         // A member is collected once its alignment is in: the searched one the axis was estimated from, then the one with it fixed.
         int collected = memberSeries.Count(s => s.State == WarpTomoSeriesState.Imported
@@ -146,6 +192,7 @@ public sealed partial class WarpTomoSession
             if (!queued.TryGetValue(series, out var stages)) queued[series] = [stage];
             else stages.Add(stage);
         int alignIndex = Array.IndexOf(SeriesStageNames, "align");
+        bool AfterAlign(string stage) => Array.IndexOf(SeriesStageNames, stage) > alignIndex;
         foreach (var s in _series)
         {
             if (s.State != WarpTomoSeriesState.Imported)
@@ -156,13 +203,13 @@ public sealed partial class WarpTomoSession
                 continue;
             }
             bool member = c.Members.Contains(s.Name);
-            bool Held(string stage) => !s.StageKeys.ContainsKey(stage)
-                || Array.IndexOf(SeriesStageNames, stage) > alignIndex && holds
-                || stage == "align" && Axis() == null && !member;
+            bool Held(string stage) => !s.StageKeys.ContainsKey(stage) || AfterAlign(stage) && holds || stage == "align" && Axis() == null && !member;
+            // The reconstruction's half-tomograms are made from the used tilts' halves.
+            bool halvesWait = ExportsHalves(settings) && !UsedTiltHalvesCurrent(s);
             // Denoising waits for the denoiser's first version; template matching and particle export are issued on their own
             // (IssueMatching, IssueExports).
             s.PendingStages = chain.Pending(stage => CurrentStage(s, stage),
-                stage => Held(stage) || FailedStage(s, stage) || stage == "denoise" && !_models.HasModel || stage is "match" or "export");
+                stage => Held(stage) || FailedStage(s, stage) || stage == "reconstruct" && halvesWait || stage == "denoise" && !_models.HasModel || stage is "match" or "export");
             var blocked = new HashSet<string>();
             // Particle export also cuts the picks of the matching.
             foreach (string stage in SeriesStageNames.Where(stage => !StageOff(settings, stage)))
@@ -178,6 +225,8 @@ public sealed partial class WarpTomoSession
             s.Stages = SeriesStageNames.ToDictionary(stage => stage, stage =>
                 StageOff(settings, stage) || stage == "export" && s.Excluded ? WarpTomoStageStatus.Off
                 : active?.Contains(stage) == true ? WarpTomoStageStatus.Queued
+                // Results after the alignment are decided once the checkpoint's values are in.
+                : AfterAlign(stage) && holds ? WarpTomoStageStatus.Held
                 : stage == "export" && exportCurrent ? WarpTomoStageStatus.Done
                 : stage == "export" && !FailedStage(s, stage) && !blocked.Contains(stage) && !Held("match") && _picking.Applied == null ? WarpTomoStageStatus.Waiting
                 : CurrentStage(s, stage) ? (stage == "miss" && s.Miss is { } m && (m.Error.Length > 0 || m.StepsFailed > 0) ? WarpTomoStageStatus.DoneWithWarning : WarpTomoStageStatus.Done)
@@ -203,6 +252,13 @@ public sealed partial class WarpTomoSession
         return TiltAxisConsensus.CircularMeanDegrees(s.Tilts.Where(t => used.Contains(t.Identity)).Select(t => (double)t.AxisAngleDegrees).ToArray()) ?? 0;
     }
 
+    /// <summary>Under the lock: every tilt the series' import uses has its halves current.</summary>
+    private bool UsedTiltHalvesCurrent(WarpTomoSeries s)
+    {
+        var used = s.ImportedTilts.Where(t => t.Excluded == null).Select(t => t.Identity).ToHashSet();
+        return s.Tilts.Where(t => used.Contains(t.Identity)).All(t => TiltOf(s, t) is { } row && Current(row, "halves"));
+    }
+
     /// <summary>Under the lock: records a defocus handedness estimate, or why it failed, made for this restart of the checkpoint.</summary>
     private void ApplyHandedness(HandTask task, DefocusHandEstimate estimate, string error)
     {
@@ -216,6 +272,6 @@ public sealed partial class WarpTomoSession
         }
         bool? flipped = estimate.Verdict switch { DefocusHandVerdict.Flipped => true, DefocusHandVerdict.NotFlipped => false, _ => null };
         c.Handedness = new(flipped, estimate.Slope, estimate.SlopeStandardError, estimate.AgreeingMembers, estimate.UsableMembers, task.Inputs);
-        c.HandednessError = ""; c.HandednessErrorInputs = null;
+        c.HandednessError = ""; c.HandednessErrorInputs = null; EstimateCompleted();
     }
 }

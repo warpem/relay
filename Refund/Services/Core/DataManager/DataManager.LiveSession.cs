@@ -132,10 +132,14 @@ public partial class DataManager
 
     private void EnsureLiveSessionStopped(LiveSessionJob sessionJob)
     {
-        if (_queueRepository.HasExecutionAttempt(sessionJob) || sessionJob.Status is
-            JobStatus.Waiting or JobStatus.Staging or JobStatus.Running or JobStatus.Aborting or JobStatus.Finalizing)
-            throw new InvalidOperationException("Stop processing and wait for its workers to finish before changing setup.");
+        if (LiveSessionActive(sessionJob)) throw new InvalidOperationException("Stop processing and wait for its workers to finish before changing setup.");
     }
+    private bool LiveSessionActive(LiveSessionJob sessionJob) => _queueRepository.HasExecutionAttempt(sessionJob) || sessionJob.Status is
+        JobStatus.Waiting or JobStatus.Staging or JobStatus.Running or JobStatus.Aborting or JobStatus.Finalizing;
+    /// <summary>The worker groups, by lane name, of the job's execution attempt; null while it has none. Takes no lock.</summary>
+    internal IReadOnlyCollection<string> AttemptWorkerGroups(LiveSessionJob job) => _queueRepository.WorkerGroupNames(job);
+    /// <summary>Who applied settings, as a session's history names them.</summary>
+    private static string AppliedBy(User actor) => actor.Name.Length > 0 ? actor.Name : actor.Username;
 
     /// <summary>
     /// Starts processing with the first lane on the given worker queue and pool size; without them, on those the session
@@ -176,7 +180,7 @@ public partial class DataManager
         try
         {
             var session = lease.Session;
-            sessionJob.ApplySettings(session);
+            sessionJob.ApplySettings(session, AppliedBy(actor));
             _dataRepository.UpdateJob(actor, sessionJob, _ =>
             {
                 sessionJob.KeepSettings(session);

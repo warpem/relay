@@ -87,9 +87,12 @@ public sealed partial class WarpTomoSession
     public WarpTomoParticleExportStatus ParticleExport => _particleExportStatus;
 
     /// <summary>Under the lock: the series' particle export is current (see the class summary).</summary>
-    private bool ExportCurrent(WarpTomoSeries s, WarpTomoSettings settings) => !StageOff(settings, "export") && !s.Excluded && s.Completed.ContainsKey("export")
-        && s.ExportOrigin is { } origin && (KeyCurrent(s, "export") || _picking.Applied == null && _picking.Kept is { } kept && origin.BoundsKey == kept.For(s.Name)
-            && s.StageKeys.TryGetValue("ctf", out ulong ctf) && s.ExportedWith == ExportBase(settings, ctf));
+    private bool ExportCurrent(WarpTomoSeries s, WarpTomoSettings settings) => ExportCurrent(s, settings, s.StageKeys, _picking.Applied, _picking.Kept);
+    /// <summary>The series' particle export is current under these keys, settings and score bounds.</summary>
+    private static bool ExportCurrent(WarpTomoSeries s, WarpTomoSettings settings, IReadOnlyDictionary<string, ulong> keys, WarpTomoScoreBounds applied, WarpTomoScoreBounds kept) =>
+        !StageOff(settings, "export") && !s.Excluded && s.Completed.ContainsKey("export")
+        && s.ExportOrigin is { } origin && (KeyCurrent(keys, s.Completed, "export") || applied == null && kept != null && origin.BoundsKey == kept.For(s.Name)
+            && keys.TryGetValue("ctf", out ulong ctf) && s.ExportedWith == ExportBase(settings, ctf));
     /// <summary>
     /// Under the lock: what the series' export is cut from under <paramref name="applied"/>, of <paramref name="picks"/>
     /// picks from its current matching with the session's template.
@@ -326,32 +329,42 @@ public sealed partial class WarpTomoSession
     }
 
     /// <summary>Makes the series' failed particle export again with its current inputs.</summary>
-    public void RetryExport(string series)
+    public void RetryExport(string series, string by = "")
     {
         lock (_sync)
         {
             var s = SeriesNamed(series);
             if (s.ExportFailure == null) throw new InvalidOperationException($"Particle export of {series} did not fail.");
-            s.ExportFailure = null; _seriesChanged = _seriesViewDirty = true; Commanded();
+            s.ExportFailure = null; RecordSeriesAction(by, $"Retried the particle export of {series}", WarpTomoImpact.None);
+            _seriesChanged = _seriesViewDirty = true; Commanded(); PublishSetup();
         }
         Publish();
     }
 
     /// <summary>Excludes the series from particle export, from the picking's totals and from every export job, or takes it back.</summary>
-    public void SetSeriesExcluded(string series, bool excluded)
+    public void SetSeriesExcluded(string series, bool excluded, string by = "")
     {
         lock (_sync)
         {
             var s = SeriesNamed(series);
-            s.Excluded = excluded; TotalExcluded(s); _seriesChanged = _seriesViewDirty = true; Commanded();
+            if (s.Excluded == excluded) return;
+            s.Excluded = excluded; TotalExcluded(s);
+            RecordSeriesAction(by, excluded ? $"Excluded {series}" : $"Included {series} again", WarpTomoImpact.None);
+            _seriesChanged = _seriesViewDirty = true; Commanded(); PublishSetup();
         }
         Publish();
     }
     /// <summary>Rates the series from 1 to 5; null takes its rating away.</summary>
-    public void SetSeriesRating(string series, int? rating)
+    public void SetSeriesRating(string series, int? rating, string by = "")
     {
         if (rating is < 1 or > 5) throw new ArgumentOutOfRangeException(nameof(rating), "A rating is from 1 to 5.");
-        lock (_sync) { SeriesNamed(series).Rating = rating; _seriesChanged = _seriesViewDirty = true; Commanded(); }
+        lock (_sync)
+        {
+            var s = SeriesNamed(series);
+            if (s.Rating == rating) return;
+            s.Rating = rating; RecordSeriesAction(by, rating is { } r ? $"Rated {series} {r} of 5" : $"Took the rating of {series} away", WarpTomoImpact.None);
+            _seriesChanged = _seriesViewDirty = true; Commanded(); PublishSetup();
+        }
         Publish();
     }
 

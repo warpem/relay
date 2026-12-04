@@ -52,11 +52,16 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
     /// <summary>Only a loaded session processes; a saved one that says otherwise is from a run that ended without its last save.</summary>
     public static WarpTomoSessionSummary Stopped(WarpTomoSessionSummary saved) => saved with { Running = false };
 
-    /// <summary>The settings processing runs with; discovery looks where they say.</summary>
+    /// <summary>The settings processing runs with; discovery looks where they say, and starts over only where that changes.</summary>
     public WarpTomoSettings Settings
     {
         get;
-        private set { field = value; _movieListing.Folder = MovieFolder(value); _mdocListing.Folder = MdocFolder(value); }
+        private set
+        {
+            field = value;
+            if (MovieFolder(value) is var movies && movies != _movieListing.Folder) _movieListing.Folder = movies;
+            if (MdocFolder(value) is var mdocs && mdocs != _mdocListing.Folder) _mdocListing.Folder = mdocs;
+        }
     } = new();
     public IReadOnlyList<WarpTomoTilt> Tilts => _view;
     public IReadOnlyList<WarpTomoMdoc> Mdocs => _mdocView;
@@ -138,8 +143,10 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
                 if (_models.Version > 0 && _models.Key != ModelKey(Settings)) _models.Forget();
                 _template = saved.Template is { } template ? MapPaths(template, Restore) : null;
                 RestorePicking(saved.Picking);
+                _history.AddRange(saved.History ?? []); _draft = saved.Draft;
                 RecomputeStageKeys();
                 RefreshStates();
+                if (_checkpoint.Version < CheckpointVersion) { DecideCompletion(Clock()); MigrateCheckpoint(); _stateFile.MarkChanged(); }
                 DecideSeries(Clock());
                 ReconcilePicks(); PublishPicking();
                 PublishRows();
@@ -152,6 +159,7 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
             }
         }
         else { Settings = initialSettings ?? Settings; RecomputeStageKeys(); }
+        lock (_sync) PublishSetup();
         _checkpointLoop = Task.Run(async () =>
         {
             try { while (!_lifetime.IsCancellationRequested) { await Task.Delay(5000, _lifetime.Token); if (_stateFile.Due) await SaveAsync(); } }
@@ -160,16 +168,26 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
         });
     }
 
+    /// <summary>
+    /// Applies the settings, also while processing runs (see <see cref="RunningRefusal"/> for what it refuses): the stages
+    /// whose keys they change are made anew, waiting tasks of them are taken back, and what tasks a worker holds make of
+    /// them is left out (see <see cref="Project"/>). With <paramref name="reestimate"/>, the checkpoint's estimates are
+    /// made anew too. A change is kept in the history, with who applied it and what it redid, once the session has tilts.
+    /// It reads no files: the references are those last measured (<see cref="ReviseReferences"/>).
+    /// </summary>
     /// <param name="save">Write the state before returning; DataManager passes false and calls <see cref="FlushAsync"/>
     /// once it has left its lock.</param>
-    public void Apply(WarpTomoSettings settings, bool save = true)
+    public WarpTomoImpact Apply(WarpTomoSettings settings, bool save = true, string appliedBy = "", bool reestimate = false)
     {
+        var impact = WarpTomoImpact.None;
         lock (_sync)
         {
-            if (Running) throw new InvalidOperationException("Stop processing before changing settings.");
             if (Validate(settings) is { } error) throw new ArgumentException(error);
-            if (settings != Settings)
+            if (RunningRefusal(settings) is { } refusal) throw new InvalidOperationException(refusal);
+            reestimate &= HasEstimates(_checkpoint);
+            if (SettingChanges(Settings, settings).Count > 0 || reestimate)
             {
+                impact = Project(settings, reestimate);
                 var before = _tilts.Select(t => (t.WidthPx, t.HeightPx)).Distinct().ToDictionary(d => d, d => KeysOf(d.WidthPx, d.HeightPx));
                 var (gainBefore, defectsBefore) = (_gainRevision, _defectsRevision);
                 bool retrains = RetrainsModel(Settings, settings), matchingOff = Settings.TemplateMatching.Enabled && !settings.TemplateMatching.Enabled;
@@ -182,13 +200,21 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
                 // Settings that change processing also clear failures: the tilts are tried again under them.
                 if (before.Any(b => !KeysEqual(b.Value, KeysOf(b.Key.WidthPx, b.Key.HeightPx))) || _gainRevision != gainBefore || _defectsRevision != defectsBefore)
                     foreach (var t in _tilts.Where(t => t.Failed)) { t.Failed = false; t.Error = ""; _changedRows.Add(t.Index); }
+                if (reestimate) RestartCheckpoint(_checkpoint.Members);
+                else CountTowardsReestimate(impact);
                 // The skip list decides which mdocs are read.
-                _mdocsChanged = true; _mdocLooks.Clear();
-                RefreshStates(); DecideSeries(Clock()); ReconcilePicks(); Save();
+                _mdocsChanged = _relookMdocs = true;
+                RefreshStates(); DecideSeries(Clock());
+                if (Running) { WithdrawOutdated(); DecideSeries(Clock()); }
+                ReconcilePicks();
+                if (_tilts.Count > 0 || _series.Count > 0) _history.Add(new(DateTime.UtcNow, appliedBy, impact, reestimate));
+                if (_draft != null && SettingChanges(Settings, _draft).Count == 0) _draft = null;
+                PublishSetup(); Save();
             }
         }
         if (save) SaveAsync().GetAwaiter().GetResult();
         Publish();
+        return impact;
     }
     private static bool KeysEqual(IReadOnlyDictionary<string, ulong> a, IReadOnlyDictionary<string, ulong> b) =>
         a == null ? b == null : b != null && a.Count == b.Count && a.All(k => b.TryGetValue(k.Key, out ulong v) && v == k.Value);
@@ -197,7 +223,7 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
 
     private void Publish()
     {
-        lock (_sync) { CountChangedRows(); PublishRows(); }
+        lock (_sync) { CountChangedRows(); PublishRows(); if (DateTime.UtcNow - _setupAt > SetupRefreshInterval) PublishSetup(); }
         var handlers = Changed;
         if (handlers == null) return;
         foreach (Action handler in handlers.GetInvocationList())
@@ -259,7 +285,7 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
             CountChangedRows(); PublishRows();
             return new WarpTomoState(1, Settings, _view, _mdocView, _gainRevision, _defectsRevision, LastInputAt, LastResultAt,
                 _models.CurrentFile, _models.Version, _models.RedoFloor, _models.Pending, _models.Key, _models.LastTrainingCount, _models.DroppedBelow, _seriesView, _checkpoint with { },
-                _template, _picking with { Members = _picking.Members.Select(m => m with { }).ToList() });
+                _template, _picking with { Members = _picking.Members.Select(m => m with { }).ToList() }, _history.ToArray(), _draft);
         }, saved =>
         {
             // The session's own files are saved relative to its folder, so the state holds when the space moves.

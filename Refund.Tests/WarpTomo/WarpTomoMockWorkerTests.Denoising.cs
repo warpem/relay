@@ -182,6 +182,30 @@ public sealed partial class WarpTomoMockWorkerTests
         Assert.Equal(["A", "B", "C", "D"], TrainedOn(await SavedModel(f)));
     }
 
+    // A training a worker holds when a setting changes the half-tomograms it trains on is left out as it comes back: the
+    // tomograms are made anew and the first version is trained from them.
+    [Fact]
+    public async Task AClaimedTrainingOfOutdatedSettingsIsLeftOut()
+    {
+        await using var f = new Fixture(s => DenoiseSettings(s, first: 2, every: 2));
+        string hold = Path.Combine(f.Root, "hold"); File.WriteAllText(hold, "");
+        f.WriteSeries("A"); f.WriteSeries("B");
+        await f.StartAsync(denoiser: true, denoiserArgs: ["--mock-hold-file", hold]);
+        await f.UntilAsync(() => f.Session.DenoiserStatus.Training, 120);
+        var training = (await SavedTraining(f))!.Value;
+        await f.UntilAsync(() => File.Exists(TrainingProgress.PathFor(training.Output)), 60);
+        var reconstructed = f.Session.Series.ToDictionary(s => s.Name, s => s.Completed["reconstruct"]);
+
+        var settings = f.Session.Settings;
+        var impact = f.Session.Apply(settings with { Reconstruction = settings.Reconstruction with { InvertContrast = !settings.Reconstruction.InvertContrast } });
+        Assert.True(impact.RetrainsDenoiser);
+        Assert.Contains(new WarpTomoDiscard("denoiser training", false, "Denoiser", 1), impact.Discards);
+        File.Delete(hold);
+        await f.UntilAsync(() => f.Session.Series.All(s => Denoised(s, 1) && s.Completed["reconstruct"] != reconstructed[s.Name]), 120);
+        Assert.NotEqual(training.Output, await SavedModel(f));
+        Assert.Equal(1, f.Session.DenoiserStatus.Version);
+    }
+
     // A setting that changes the half-tomograms the denoiser trained on drops its versions: the tomograms are made anew and
     // the next training starts from the pretrained model again. A setting of the schedule keeps them.
     [Fact]

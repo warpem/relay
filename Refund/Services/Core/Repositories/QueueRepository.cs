@@ -364,6 +364,10 @@ public sealed class QueueRepository
     public bool HasExecutionAttempt(Job job) =>
         _runtime.Attempts.Any(attempt => attempt.Job == AddressOf(job));
 
+    /// <summary>The worker groups of the job's execution attempt, by name; null while it has none. Reads the runtime's snapshot only.</summary>
+    public IReadOnlyCollection<string> WorkerGroupNames(Job job) =>
+        _runtime.Attempts.FirstOrDefault(attempt => attempt.Job == AddressOf(job))?.WorkerGroups.Select(group => group.Name).ToHashSet(StringComparer.Ordinal);
+
     public bool IsWaitingForDependencies(Job job) =>
         _runtime.Attempts.Any(attempt => attempt.Job == AddressOf(job) &&
                                          attempt.Phase == ExecutionPhase.WaitingForDependencies);

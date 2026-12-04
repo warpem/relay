@@ -82,14 +82,19 @@ public class WarpTomoJob : LiveSessionJob
     internal override bool LaneHasWork(LiveSessionLane lane) => WarpTomoSession.LaneHasWork(Settings, lane.Name);
     internal override void FollowWorkers(ILiveSession session) => ((WarpTomoSession)session).WorkerProcesses = WorkerProcesses;
 
-    internal override ILiveSessionLease<ILiveSession> AcquireSession(DataManager dataManager) => dataManager.WarpTomoSessions.Acquire(Identity, Settings);
-    internal override void ApplySettings(ILiveSession session) => ((WarpTomoSession)session).Apply(Settings, save: false);
+    internal override ILiveSessionLease<ILiveSession> AcquireSession(DataManager dataManager)
+    {
+        var lease = dataManager.WarpTomoSessions.Acquire(Identity, Settings);
+        ((WarpTomoSession)lease.Session).AttemptLanes = () => dataManager.AttemptWorkerGroups(this);
+        return lease;
+    }
+    internal override void ApplySettings(ILiveSession session, string appliedBy) => ((WarpTomoSession)session).Apply(Settings, save: false, appliedBy: appliedBy);
     internal override void KeepSettings(ILiveSession session) => Settings = ((WarpTomoSession)session).Settings;
     internal override Task RunSessionAsync(DataManager dataManager, ILiveSession session, CancellationToken token)
     {
         var tomo = (WarpTomoSession)session;
         tomo.TemplateOutputs = (jobId, port, index) => TemplateMap(dataManager, jobId, port, index);
-        return tomo.RunAsync(Settings, token);
+        return tomo.RunAsync(tomo.Settings, token);
     }
 
     /// <summary>

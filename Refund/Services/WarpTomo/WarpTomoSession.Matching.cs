@@ -102,8 +102,8 @@ public sealed partial class WarpTomoSession
 
     /// <summary>
     /// On the processing loop: takes a finished preparation, checks the template's source for a change, and prepares it
-    /// in the background when it changed or the settings name another; the settings change only while processing is
-    /// stopped, which stops the preparation with it. Matching waits while the template is prepared and while its source
+    /// in the background when it changed or the settings name another; a preparation for a template the settings no longer
+    /// name is left out once it finishes, and the one they name is prepared after it. Matching waits while the template is prepared and while its source
     /// cannot be read; a source it could not be prepared from is tried again once it changes, or a while later unless the
     /// problem lasts.
     /// </summary>

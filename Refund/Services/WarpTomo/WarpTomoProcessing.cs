@@ -12,8 +12,13 @@ namespace Refund.Services.WarpTomo;
 
 public sealed partial class WarpTomoSession
 {
-    /// <summary>The tilt stages in order, each with the stages its results are made from; their keys follow these inputs.</summary>
-    private static readonly (string Stage, string[] Inputs)[] TiltStages = [("motion", []), ("average", ["motion"]), ("ctf", ["motion"])];
+    /// <summary>
+    /// The tilt stages in order, each with the stages its results are made from; their keys follow these inputs. The
+    /// average's odd and even halves are a stage of their own, made only for the denoiser (<see cref="ExportsHalves"/>).
+    /// </summary>
+    private static readonly (string Stage, string[] Inputs)[] TiltStages = [("motion", []), ("average", ["motion"]), ("halves", ["motion"]), ("ctf", ["motion"])];
+    /// <summary>The tilt stages a series' import reads, in the order its key takes their keys; halves are read only by the reconstruction.</summary>
+    private static readonly string[] ImportedTiltStages = ["motion", "average", "ctf"];
     private readonly StageChain _stages;
     private readonly Dictionary<string, TaskDispatcher<LaneTask>> _dispatchers = [];
     private readonly ModelVersions _models;
@@ -31,8 +36,8 @@ public sealed partial class WarpTomoSession
     internal abstract record LaneTask;
     /// <summary>A stage a task finishes, with the key it is recorded under; End is the number of task commands that finish it.</summary>
     internal sealed record TaskStage(string Stage, ulong Key, int End);
-    /// <summary>A tilt's task, with the raw movie's size and time it was issued for, and whether its average exports halves.</summary>
-    internal sealed record TiltTask(int Tilt, TaskStage[] Stages, long SourceLength, long SourceWriteTicks, bool Halves) : LaneTask;
+    /// <summary>A tilt's task, with the raw movie's size and time it was issued for.</summary>
+    internal sealed record TiltTask(int Tilt, TaskStage[] Stages, long SourceLength, long SourceWriteTicks) : LaneTask;
 
     /// <summary>The fixed per-tilt CTF grid, nodes along X and Y.</summary>
     internal const int CtfGrid = 2;
@@ -95,6 +100,7 @@ public sealed partial class WarpTomoSession
         {
             "motion" => new { raw, p.MotionMinAngstrom, p.MotionMaxAngstrom, p.MotionBfactor, p.MotionGridX, p.MotionGridY, p.MotionGridZ },
             "average" => new { p.DosePerMovie, p.SkipFirst, p.SkipLast },
+            "halves" => new { Halves = new { p.DosePerMovie, p.SkipFirst, p.SkipLast } },
             // Spectra come from aligned exposure groups sized by the dose. The stage also scores the CTF signal.
             "ctf" => new { raw, p.DosePerMovie, global::Warp.Tools.CtfExposureGroups.DefaultExposure, p.CtfMinAngstrom, p.CtfMaxAngstrom, p.CtfWindowPx,
                 p.VoltageKv, p.CsMillimeter, p.Amplitude, p.DefocusMinMicrometer, p.DefocusMaxMicrometer, p.FitPhase, p.CtfGridX, p.CtfGridY,
@@ -105,16 +111,43 @@ public sealed partial class WarpTomoSession
         foreach (var (stage, inputs) in TiltStages) keys[stage] = StageKey.Fingerprint(new { Own = Own(stage), Inputs = inputs.Select(input => keys[input]).ToArray() });
         return keys;
     }
-    /// <summary>The keys, with the references taken anew unless running: workers load them once a run.</summary>
-    private void RecomputeStageKeys()
+    /// <summary>
+    /// The settings the CTF stage fits a tilt with, which the checkpoint's defocus handedness takes of each member's used
+    /// tilts: the stage's own without the raw movie's rendering (<see cref="StageKeys"/>), and the movies' pixel size.
+    /// </summary>
+    internal static ulong TiltCtfFingerprint(WarpTomoSettings s)
     {
-        if (!Running)
-        {
-            var m = Settings.Microscope;
-            if (m.CorrectGain) _gainRevision = ReferenceRevision.Revise(_gainRevision, m.GainPath);
-            if (CorrectsDefects(Settings)) _defectsRevision = ReferenceRevision.Revise(_defectsRevision, m.DefectsPath);
-        }
-        _keys.Clear();
+        var p = Processing(s, 1, 1);
+        return StageKey.Fingerprint(new { p.PixelSizeAngstrom, p.DosePerMovie, global::Warp.Tools.CtfExposureGroups.DefaultExposure, p.CtfMinAngstrom, p.CtfMaxAngstrom, p.CtfWindowPx,
+            p.VoltageKv, p.CsMillimeter, p.Amplitude, p.DefocusMinMicrometer, p.DefocusMaxMicrometer, p.FitPhase, p.CtfGridX, p.CtfGridY, global::Warp.Tools.CtfSignal.Revision });
+    }
+    private void RecomputeStageKeys() { (_gainRevision, _defectsRevision) = References(Settings); _keys.Clear(); }
+    /// <summary>The references as last measured (<see cref="ReviseReferences"/>), by path; under the lock.</summary>
+    private readonly Dictionary<string, ReferenceRevision> _revised = new(StringComparer.Ordinal);
+    /// <summary>
+    /// Outside the lock: measures the gain and defect references <paramref name="s"/> names, which applying them, their
+    /// projection and a start then take without touching the files. A reference with the contents of the one in use keeps its revision.
+    /// </summary>
+    public void ReviseReferences(WarpTomoSettings s)
+    {
+        var m = s.Microscope; ReferenceRevision gain, defects;
+        lock (_sync) (gain, defects) = (_gainRevision, _defectsRevision);
+        var revised = new[] { m.CorrectGain ? ReferenceRevision.Revise(gain, m.GainPath) : null, CorrectsDefects(s) ? ReferenceRevision.Revise(defects, m.DefectsPath) : null };
+        lock (_sync) foreach (var r in revised) if (r?.Path is { Length: > 0 } path) _revised[path] = r;
+    }
+    /// <summary>
+    /// Under the lock: the gain and defect references <paramref name="s"/> uses, as last measured, unless running with the
+    /// same path: workers load a reference once a run, and one at another path is loaded as its tasks name its revision. A
+    /// path never measured keeps the revision in use for it, or has one of its own until it is.
+    /// </summary>
+    private (ReferenceRevision Gain, ReferenceRevision Defects) References(WarpTomoSettings s)
+    {
+        var m = s.Microscope;
+        ReferenceRevision Take(ReferenceRevision previous, string path) =>
+            string.IsNullOrEmpty(path) || Running && previous?.Path == path ? previous
+            : _revised.TryGetValue(path, out var revised) ? revised
+            : previous?.Path == path ? previous : new(path, path + "|unmeasured", 0, 0, null);
+        return (m.CorrectGain ? Take(_gainRevision, m.GainPath) : _gainRevision, CorrectsDefects(s) ? Take(_defectsRevision, m.DefectsPath) : _defectsRevision);
     }
     private Dictionary<string, ulong> KeysOf(int widthPx, int heightPx)
     {
@@ -122,12 +155,12 @@ public sealed partial class WarpTomoSession
         if (!_keys.TryGetValue((widthPx, heightPx), out var keys)) _keys[(widthPx, heightPx)] = keys = StageKeys(Settings, _gainRevision?.Token, _defectsRevision?.Token, widthPx, heightPx);
         return keys;
     }
-    /// <summary>
-    /// The tilt's result of the stage is current: made under the key the settings give now. An average is also current
-    /// only with its halves while halves are exported, unless it was made asking for them.
-    /// </summary>
-    private bool Current(WarpTomoTilt t, string stage) => KeysOf(t.WidthPx, t.HeightPx) is { } keys && StageChain.Current(t.Completed, stage, keys[stage])
-        && (stage != "average" || !ExportsHalves(Settings) || t.HalvesReady || t.HalvesAsked);
+    /// <summary>The tilt's result of the stage is current: made under the key the settings give now; halves are current while they are not exported.</summary>
+    private bool Current(WarpTomoTilt t, string stage) => TiltCurrent(t, stage, Settings, KeysOf(t.WidthPx, t.HeightPx));
+    private static bool TiltCurrent(WarpTomoTilt t, string stage, WarpTomoSettings settings, IReadOnlyDictionary<string, ulong> keys) =>
+        stage == "halves" && !ExportsHalves(settings) || keys != null && StageChain.Current(t.Completed, stage, keys[stage]);
+    /// <summary>A task's stage result is taken under these keys: made under the stage's key.</summary>
+    private static bool TiltStageTaken(TaskStage stage, IReadOnlyDictionary<string, ulong> keys) => keys != null && keys[stage.Stage] == stage.Key;
 
     private int _processingPasses;
     /// <summary>The processing passes finished in this session's lifetime: a test waits on these rather than on time.</summary>
@@ -135,23 +168,26 @@ public sealed partial class WarpTomoSession
 
     public async Task RunAsync(WarpTomoSettings settings, CancellationToken cancellationToken)
     {
+        string unreadable = MovieCommands.UnreadableReference(settings.Microscope.CorrectGain, settings.Microscope.GainPath, CorrectsDefects(settings), settings.Microscope.DefectsPath);
+        if (unreadable == null) ReviseReferences(settings);
         lock (_sync)
         {
             if (_disposed) throw new ObjectDisposedException(nameof(WarpTomoSession));
             if (Running) throw new InvalidOperationException("This Warp Tomo session is already running.");
-            string error = Validate(settings) ?? MovieCommands.UnreadableReference(settings.Microscope.CorrectGain, settings.Microscope.GainPath, CorrectsDefects(settings), settings.Microscope.DefectsPath);
+            string error = Validate(settings) ?? unreadable;
             if (error != null) throw new ArgumentException(error);
             Directory.CreateDirectory(InputLinkDirectory);
             Settings = settings; RecomputeStageKeys(); StartedAt = DateTime.UtcNow;
             _runId = Guid.NewGuid().ToString("N");
             foreach (var dispatcher in _dispatchers.Values) dispatcher.Clear();
+            _redone.Clear();
             _models.ClearTrainingFailure(); _trainingPercent = 0;
             ResumeTraining(); _models.Prune(); PruneDenoised(); PruneMatching(); PruneExports(); _pruneTemplates = true; RefreshStates(); _runCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             _movieListing.NextPass = _mdocListing.NextPass = DateTime.MinValue;
             _mdocLooks.Clear(); _observedThisRun.Clear();
             _runProblem = _discoveryProblem = _mdocProblem = "";
             // Running last: whatever fails after it goes through the cleanup below.
-            Running = true; Save();
+            Running = true; PublishSetup(); Save();
         }
         Publish();
         var token = _runCancellation.Token;
@@ -220,7 +256,7 @@ public sealed partial class WarpTomoSession
                         }
                     unclaimed.Add((dispatcher, dispatcher.Clear()));
                 }
-                _runCancellation.Dispose(); _runCancellation = null; RefreshStates(); DecideSeries(Clock()); Save();
+                _redone.Clear(); _runCancellation.Dispose(); _runCancellation = null; RefreshStates(); DecideSeries(Clock()); PublishSetup(); Save();
             }
             foreach (var (dispatcher, ids) in unclaimed) dispatcher.WithdrawUnclaimed(ids);
             await SaveAsync(); Publish();
@@ -244,7 +280,7 @@ public sealed partial class WarpTomoSession
     {
         t.Completed.Clear(); t.Failed = false; t.Error = ""; t.WidthPx = t.HeightPx = 0;
         t.MotionAngstrom = t.CtfAngstrom = t.CtfSignal = t.DefocusMicrometer = t.AstigmatismMicrometer = t.AstigmatismAngleDegrees = double.NaN;
-        t.DefocusGrid = null; t.HalvesReady = t.HalvesAsked = false;
+        t.DefocusGrid = null; t.HalvesReady = false;
     }
     private void InputSettled(WarpTomoTilt t) { t.InputReady = true; _changedRows.Add(t.Index); }
     /// <summary>Under the lock: an mdoc found changed is looked at on the next tick.</summary>
@@ -445,7 +481,6 @@ public sealed partial class WarpTomoSession
         // Each worker process holds one task: twice as many keep its read-ahead busy.
         int window = Math.Max(64, 2 * (WorkerProcesses?.Invoke(Live) ?? 0) + 1), perTick = Math.Max(16, window / 4), submitted = 0;
         int inFlight = live.InFlight.Values.Count(task => task is TiltTask);
-        bool halves = ExportsHalves(Settings);
         foreach (var t in _tilts)
         {
             if (inFlight + submitted >= window || submitted >= perTick) break;
@@ -454,20 +489,23 @@ public sealed partial class WarpTomoSession
             string[] stages = PendingStages(t); if (stages.Length == 0) continue;
             var keys = KeysOf(t.WidthPx, t.HeightPx);
             var processing = Processing(Settings, t.WidthPx, t.HeightPx); var options = processing.Options();
+            // An average made with its halves pending writes them too.
+            bool halvesWithAverage = stages.Contains("average") && stages.Contains("halves");
             var (commands, ends) = MovieCommands.Batch(stages.Select(stage => stage switch
             {
                 "motion" => MovieCommands.Motion(t.InputPath, t.ProcessingPath, processing, options),
-                "average" => MovieCommands.Average(t.InputPath, t.ProcessingPath, t.AveragePath, WarpSession.PreviewPath(t.AveragePath), WarpSession.PreviewSize, halves, processing, options),
+                "average" => MovieCommands.Average(t.InputPath, t.ProcessingPath, t.AveragePath, WarpSession.PreviewPath(t.AveragePath), WarpSession.PreviewSize, halvesWithAverage, processing, options),
+                "halves" => halvesWithAverage ? [] : MovieCommands.Halves(t.InputPath, t.ProcessingPath, processing, options),
                 "ctf" => MovieCommands.Ctf(t.InputPath, t.ProcessingPath, processing, options),
                 _ => throw new InvalidOperationException("Unknown tilt stage " + stage)
             }).ToArray());
             var task = MovieCommands.Task($"{_runId}-{t.Index:D8}-{stages[0]}-{Guid.NewGuid():N}", stages[0], processing, _gainRevision?.Token, _defectsRevision?.Token, commands);
             task.MaxRuntimeSeconds = WarpSession.MovieTaskSeconds(stages.Length);
-            live.Enqueue(task, new TiltTask(t.Index, stages.Select((stage, i) => new TaskStage(stage, keys[stage], ends[i])).ToArray(), t.SourceLength, t.SourceWriteTicks, halves));
+            live.Enqueue(task, new TiltTask(t.Index, stages.Select((stage, i) => new TaskStage(stage, keys[stage], ends[i])).ToArray(), t.SourceLength, t.SourceWriteTicks));
             t.ActiveStage = string.Join(" → ", stages.Select(StageLabel)); _changedRows.Add(t.Index); submitted++;
         }
     }
-    private static string StageLabel(string stage) => stage switch { "motion" => "motion", "average" => "average", "ctf" => "CTF", _ => stage };
+    private static string StageLabel(string stage) => stage switch { "motion" => "motion", "average" => "average", "halves" => "halves", "ctf" => "CTF", _ => stage };
 
     private void CollectCompletions(CancellationToken token)
     {
@@ -499,14 +537,17 @@ public sealed partial class WarpTomoSession
                             _changedRows.Add(t.Index); continue;
                         }
                         if (unreadable != null) ExceptionDispatchInfo.Throw(unreadable);
-                        // A failed task keeps the stages it finished.
+                        // A failed task keeps the stages it finished. A stage made under keys the settings no longer give is
+                        // left out, and so is its failure.
                         int finished = int.MaxValue; string error = null;
                         if (!success) { finished = record?.CompletedCommands ?? 0; error = record?.Error ?? "Worker task exhausted retries."; }
-                        bool averaged = false, fitted = false;
+                        bool averaged = false, fitted = false; var keys = KeysOf(t.WidthPx, t.HeightPx);
                         foreach (var stage in task.Stages)
                         {
-                            if (stage.End > finished) break;
-                            ReadResult(t, stage.Stage, task);
+                            bool taken = TiltStageTaken(stage, keys);
+                            if (stage.End > finished) { if (!taken) error = null; break; }
+                            if (!taken) continue;
+                            ReadResult(t, stage.Stage);
                             t.Completed[stage.Stage] = stage.Key;
                             averaged |= stage.Stage is "motion" or "average"; fitted |= stage.Stage == "ctf";
                         }
@@ -534,7 +575,7 @@ public sealed partial class WarpTomoSession
     }
 
     /// <summary>Reads what a finished stage measured into the tilt; a result that is missing or unreadable fails it.</summary>
-    private static void ReadResult(WarpTomoTilt t, string stage, TiltTask task)
+    private static void ReadResult(WarpTomoTilt t, string stage)
     {
         if (!File.Exists(t.MetadataPath)) throw new IOException("Worker did not produce the tilt's metadata.");
         var metadata = new Movie(t.ProcessingPath);
@@ -546,7 +587,9 @@ public sealed partial class WarpTomoSession
                 t.MotionAngstrom = (double)metadata.MeanFrameMovement; break;
             case "average":
                 if (!File.Exists(t.AveragePath)) throw new IOException("Aligned average is missing.");
-                t.HalvesReady = task.Halves && File.Exists(metadata.AverageOddPath) && File.Exists(metadata.AverageEvenPath); t.HalvesAsked = task.Halves; break;
+                break;
+            // A movie of too few frames after the skips has no halves: the stage is done without them.
+            case "halves": t.HalvesReady = File.Exists(metadata.AverageOddPath) && File.Exists(metadata.AverageEvenPath); break;
             case "ctf":
                 if (metadata.OptionsCTF == null) throw new InvalidDataException("CTF metadata is missing.");
                 t.CtfAngstrom = WarpSession.CtfFit(metadata.CTFResolutionEstimate); t.CtfSignal = metadata.CTFSignal;

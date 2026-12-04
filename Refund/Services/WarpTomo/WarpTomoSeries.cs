@@ -217,11 +217,8 @@ public sealed record WarpTomoSeries
     [JsonIgnore] public WarpTomoSeriesState State { get; set; }
     /// <summary>The import's key for the current inputs; null while they are not all there.</summary>
     [JsonIgnore] public ulong? ImportKey { get; set; }
-    /// <summary>
-    /// The import's key without the series' tilt edits (deselection, trim): what the checkpoint's defocus handedness
-    /// depends on of a member.
-    /// </summary>
-    [JsonIgnore] public ulong? DataKey { get; set; }
+    /// <summary>What the checkpoint's defocus handedness takes of the series as a member; null while its import's inputs are not all there.</summary>
+    [JsonIgnore] public ulong? HandKey { get; set; }
     /// <summary>Each series stage's status, from the stack to the denoising; empty before the series is imported.</summary>
     [JsonIgnore] public IReadOnlyDictionary<string, WarpTomoStageStatus> Stages { get; set; } = new Dictionary<string, WarpTomoStageStatus>();
     /// <summary>The stages a worker task is making now, e.g. "stack → align"; "" when none.</summary>

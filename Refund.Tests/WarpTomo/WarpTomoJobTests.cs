@@ -180,6 +180,35 @@ public sealed class WarpTomoJobTests : IDisposable
         await Assert.ThrowsAsync<ArgumentException>(() => f.Manager.ResizeLiveSession(f.User, job, 1, "Picking"));
     }
 
+    // Started but still waiting for its workers, a run refuses settings that need a lane it has no workers for; others
+    // it takes.
+    [Fact]
+    public async Task AQueuedStartRefusesSettingsForALaneItHasNoWorkersFor()
+    {
+        await using var f = await WarpFacade.Create();
+        var job = (ReadOnlyWarpTomoJob)await f.Manager.CreateJob(f.User, f.View, WarpTomoJob.GuidString);
+        string frames = Path.Combine(f.Root, "frames"); Directory.CreateDirectory(frames);
+        var settings = job.Settings with
+        {
+            Input = job.Settings.Input with { MovieFolder = frames },
+            Microscope = job.Settings.Microscope with { PixelSizeAngstrom = 4 },
+            MotionAndCtf = job.Settings.MotionAndCtf with { CtfHighResolutionAngstrom = 8 },
+            SeriesCtf = job.Settings.SeriesCtf with { HighResolutionAngstrom = 8 },
+            Denoising = job.Settings.Denoising with { Enabled = false }
+        };
+        await f.Manager.ApplyWarpTomoSettings(f.User, job, settings);
+        await f.Manager.StartLiveSession(f.User, job, f.Queue.Id, 1);
+        Assert.True(WarpFacade.Field<QueueRepository>(f.Manager, "_queueRepository").HasExecutionAttempt((WarpTomoJob)job.Mutable));
+
+        var denoising = settings with { Denoising = settings.Denoising with { Enabled = true } };
+        Assert.Equal("Stop processing to turn on denoising: this run has no Denoiser workers.",
+            (await Assert.ThrowsAsync<InvalidOperationException>(() => f.Manager.ApplyWarpTomoSettings(f.User, job, denoising))).Message);
+        Assert.False(job.Settings.Denoising.Enabled);
+        var timeout = settings with { Completion = settings.Completion with { MissingMovieTimeoutMinutes = 20 } };
+        await f.Manager.ApplyWarpTomoSettings(f.User, job, timeout);
+        Assert.Equal(timeout, job.Settings);
+    }
+
     // A template from another job's output is the map file there, once that job in the same space has finished.
     [Fact]
     public async Task ATemplateFromAJobOutputIsItsMapOnceTheJobFinished()
