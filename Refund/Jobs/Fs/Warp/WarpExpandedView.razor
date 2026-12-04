@@ -20,7 +20,7 @@ var summary = Session.Summary; int awaiting = Session.AwaitingDenoiser;
     <header class="session-header">
         <div class="run-state @RunStateClass">
             <span class="run-label"><i aria-hidden="true"></i>@ExecutionLabel</span>
-            <span class="session-identity" title="Microscope preset">@Session.Settings.Preset</span>
+            <span class="session-identity" title="@SessionText.IdentityTitle(Session.Settings.Preset, Session.Settings.InputPath)">@SessionText.Identity(Session.Settings.Preset, Session.Settings.InputPath)</span>
         </div>
         <dl class="telemetry" aria-label="Session status">
             <div class="stat @(InputLate ? "warning" : "")" title="Time since the last movie arrived"><dt>Last input</dt><dd>@SessionText.Age(Session.LastInputAt)</dd></div>
@@ -82,7 +82,7 @@ var summary = Session.Summary; int awaiting = Session.AwaitingDenoiser;
         </div>
     }
     @if (!string.IsNullOrEmpty(Session.Problem)) { <div class="message-bar danger session-problem" role="alert"><span>@Session.Problem</span></div> }
-    else if (FailureProblem is { } failure) { <div class="message-bar danger session-problem" role="alert"><span>@failure</span></div> }
+    else if (FailureProblem() is { } failure) { <div class="message-bar danger session-problem" role="alert"><span>@failure</span></div> }
     @* A job marked Interrupted without an execution attempt keeps its last warning; it describes a run that is over. *@
     @if (ExecutionActive && !string.IsNullOrWhiteSpace(Job.ExecutionWarning)) { <div class="message-bar warning execution-warning" role="status"><span>@Job.ExecutionWarning</span></div> }
     @if (!string.IsNullOrEmpty(_actionError)) { <div class="message-bar danger action-error" role="alert"><span>@_actionError</span><span class="spacer"></span><FluentButton Appearance="ButtonAppearance.Subtle" OnClick="@(() => _actionError = null)">Dismiss</FluentButton></div> }

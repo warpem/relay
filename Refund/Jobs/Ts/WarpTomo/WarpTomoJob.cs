@@ -48,15 +48,12 @@ public class WarpTomoJob : LiveSessionJob
     }
 
     // Lane names and folders are the session's; the Live lane runs on the job's own pool fields.
-    internal override IReadOnlyList<LiveSessionLane> WorkerLanes
+    protected override IReadOnlyList<LiveSessionLane> DeclareLanes()
     {
-        get
-        {
-            var (live, heavy, denoiser) = (WarpTomoSession.Lanes[0], WarpTomoSession.Lanes[1], WarpTomoSession.Lanes[2]);
-            LiveSessionLane Other((string Name, string Folder) lane, WarpTomoLane l) =>
-                new(lane.Name, lane.Folder, l.QueueId ?? PoolQueueId, l.Workers, 0, 1, l.MemoryPerProcessGb, l.GpuMemoryGb);
-            return [new(live.Name, live.Folder, PoolQueueId, NGpus, 1, PerDevice, MemoryPerWorker, WorkerGpuMemoryGb), Other(heavy, Lanes.Heavy), Other(denoiser, Lanes.Denoiser)];
-        }
+        var (live, heavy, denoiser) = (WarpTomoSession.Lanes[0], WarpTomoSession.Lanes[1], WarpTomoSession.Lanes[2]);
+        LiveSessionLane Other((string Name, string Folder) lane, WarpTomoLane l) =>
+            new(lane.Name, lane.Folder, l.QueueId ?? PoolQueueId, l.Workers, 0, 1, l.MemoryPerProcessGb, l.GpuMemoryGb);
+        return [new(live.Name, live.Folder, PoolQueueId, NGpus, 1, PerDevice, MemoryPerWorker, WorkerGpuMemoryGb), Other(heavy, Lanes.Heavy), Other(denoiser, Lanes.Denoiser)];
     }
     internal override void ConfigureLane(string lane, int? queueId, int workers, int processesPerWorker, int memoryPerProcessGb)
     {

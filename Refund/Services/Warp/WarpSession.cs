@@ -97,21 +97,13 @@ public sealed partial class WarpSession : ILiveSession<WarpSession,WarpSettings,
     public long ParticleCount=>_counts.ParticleCount;
     /// <summary>Movies counted as processed at the last refresh, to tell when one newly becomes so.</summary>
     private readonly HashSet<int> _completeMovies=[];
-    /// <summary>When movies became processed during the current run, oldest first (see <see cref="ProcessingRate"/>).</summary>
-    private readonly Queue<DateTime> _completions=new();
-    internal static readonly TimeSpan RateWindow=TimeSpan.FromMinutes(10);
+    /// <summary>Movies that became processed during the current run (see <see cref="ProcessingRate"/>).</summary>
+    private readonly EventRate _completions=new();
     /// <summary>
     /// Movies newly processed per hour over the last 10 minutes of the current run, or since it started if that is more
     /// recent; null while stopped and during a run's first minute. Once caught up, it is the rate movies arrive at.
     /// </summary>
-    public double? ProcessingRate{get{lock(_sync)return Rate(_completions,DateTime.UtcNow,Running?StartedAt:null);}}
-    internal static double? Rate(Queue<DateTime> completions,DateTime now,DateTime? startedAt)
-    {
-        while(completions.Count>0&&now-completions.Peek()>RateWindow)completions.Dequeue();
-        if(startedAt is not {} start)return null;
-        var span=now-(start>now-RateWindow?start:now-RateWindow);
-        return span<TimeSpan.FromMinutes(1)?null:completions.Count/span.TotalHours;
-    }
+    public double? ProcessingRate{get{lock(_sync)return _completions.PerHour(DateTime.UtcNow,Running?StartedAt:null);}}
     public ImmutableArray<int> StageCounts=>_counts.StageCounts;
     /// <summary>Movies with a current CTF that wait for the next model to denoise them, also those a forgotten model denoised.</summary>
     public int AwaitingDenoiser=>_counts.AwaitingDenoiser;
@@ -137,7 +129,7 @@ public sealed partial class WarpSession : ILiveSession<WarpSession,WarpSettings,
             {
                 var c=_counts;
                 return new(c.StatusCounts.ToArray(),LastInputAt,_view.Count,c.Pending,c.Outdated,c.Complete,c.Accepted,c.Failed,c.ParticleCount,
-                    Rate(_completions,DateTime.UtcNow,Running?StartedAt:null),Running,Settings.Denoise,Training,TrainingPercent,HasModel,Model,
+                    _completions.PerHour(DateTime.UtcNow,Running?StartedAt:null),Running,Settings.Denoise,Training,TrainingPercent,HasModel,Model,
                     c.TrainingReady,Settings.TrainAfter);
             }
         }
@@ -379,7 +371,7 @@ public sealed partial class WarpSession : ILiveSession<WarpSession,WarpSettings,
             else{complete++;done=true;}
             // Only movies finishing while processing runs count towards the rate, not ones restored or already done.
             if(!done)_completeMovies.Remove(m.Index);
-            else if(_completeMovies.Add(m.Index)&&Running)_completions.Enqueue(now);
+            else if(_completeMovies.Add(m.Index)&&Running)_completions.Add(now);
             // Particles as a particle export takes them: a stale extraction (picking since turned off) has none to give.
             if(done&&Passes(m)){accepted++;if(HasCurrentExtraction(m))particles+=m.Particles;}
             for(int k=0;k<5;k++)if(m.Done.HasFlag((WarpStage)(1<<k))&&!m.Stale.HasFlag((WarpStage)(1<<k)))stages[k]++;

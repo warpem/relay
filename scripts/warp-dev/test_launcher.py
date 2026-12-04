@@ -18,7 +18,7 @@ class LauncherTests(unittest.TestCase):
         self.state = pathlib.Path(self.temporary.name).resolve()
         for name in ('input', 'logs', 'bin'):
             (self.state / name).mkdir()
-        self.supervisor = launcher.Supervisor(self.state, types.SimpleNamespace(count=4, initial=2, interval=.1, size=64, frames=2))
+        self.supervisor = launcher.Supervisor(self.state, types.SimpleNamespace(count=4, initial=2, interval=.1, size=64, frames=2, tomo=False))
 
     def tearDown(self):
         self.supervisor.close()
@@ -69,6 +69,38 @@ class LauncherTests(unittest.TestCase):
         self.supervisor.dispatch(dict(operation='resume'))
         self.assertFalse(self.supervisor.paused)
         self.assertEqual('mock_000002_normal.mrc', self.supervisor.inject('normal').name)
+
+
+    def tomo_args(self, **values):
+        return types.SimpleNamespace(**dict(count=0, initial=6, interval=.1, size=64, frames=2, tomo=True, series=5, tilts=5, short_series=3, missing_movie_series=5) | values)
+
+    def test_tilt_series_grow_one_stops_early_and_one_waits_for_a_movie(self):
+        self.supervisor.args = self.tomo_args()
+        self.assertEqual([0, 10, -10, 20, -20], launcher.tilt_angles(5))
+        self.supervisor.stream_series()
+        status = self.supervisor.dispatch(dict(operation='status'))
+        self.assertEqual((5, 5 * 5 - 2 - 1), (status['series'], status['tilts']))
+        self.assertEqual(3, launcher.minimum_tilts(5))
+        self.assertEqual(3, (self.state / 'input' / 'TS_03' / 'TS_03.mdoc').read_text().count('[ZValue = '))
+        mdoc = (self.state / 'input' / 'TS_05' / 'TS_05.mdoc').read_text()
+        self.assertEqual(5, mdoc.count('[ZValue = '))
+        self.assertIn('TiltAngle = -20.00', mdoc)
+        self.assertIn('SubFramePath = D:\\frames\\TS_05_004.mrc', mdoc)
+        self.assertFalse((self.state / 'input' / 'TS_05' / 'TS_05_004.mrc').exists())
+        with self.assertRaises(ValueError):
+            self.supervisor.dispatch(dict(operation='inject', condition='normal'))
+
+    def test_a_restart_continues_the_series_where_their_mdocs_end(self):
+        self.supervisor.args = self.tomo_args(series=2, short_series=0, missing_movie_series=0)
+        folder = self.state / 'input' / 'TS_02'
+        folder.mkdir()
+        launcher.write_mdoc(folder / 'TS_02.mdoc', 'TS_02', [(0., 1_700_000_000.), (10., 1_700_000_060.)])
+        before = launcher.mdoc_times(folder / 'TS_02.mdoc')
+        self.supervisor.stream_series()
+        times = launcher.mdoc_times(folder / 'TS_02.mdoc')
+        self.assertEqual((5, before), (len(times), times[:2]))
+        # The first two movies are the earlier run's to write; this run writes only the tilts it adds.
+        self.assertEqual(['TS_02_002.mrc', 'TS_02_003.mrc', 'TS_02_004.mrc'], sorted(p.name for p in folder.glob('*.mrc')))
 
 
 if __name__ == '__main__':

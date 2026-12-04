@@ -54,6 +54,24 @@ public abstract class LiveSessionViewBase<TJob, TSession> : LoadingExpandedViewB
         : Job.IsPaused(Job.Status) || Job.Status == JobStatus.Failed ? Job.StatusLabel(Job.Status) : "Not started";
     protected string RunStateClass => Stopping || ExecutionActive && !Session.Running ? "pending" : Session.Running ? "running" : Job.Status == JobStatus.Failed ? "failed" : "stopped";
 
+    /// <summary>
+    /// Why an error stopped processing when the session has no problem of its own to show (an error before processing
+    /// started, or before the session was last loaded): the job's error log.
+    /// </summary>
+    protected string FailureProblem() => Job.Status != JobStatus.Failed || !string.IsNullOrEmpty(Session?.Problem) ? null
+        : _failure is { Length: > 0 } ? "Processing stopped: " + _failure : "An error stopped processing; the job's error log has the details.";
+    private string _failure;
+    // A failed run's error log ends with the error's message, after its stack trace; one that ends in the trace (a failed
+    // clear, or a restart before the message was written) has no headline.
+    private void LoadFailure()
+    {
+        _failure = null;
+        if (Job.Status != JobStatus.Failed) return;
+        try { if (File.Exists(Job.ErrorFilePath)) _failure = File.ReadLines(Job.ErrorFilePath).LastOrDefault(line => !string.IsNullOrWhiteSpace(line))?.Trim(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        if (_failure != null && (_failure.StartsWith("at ", StringComparison.Ordinal) || _failure.StartsWith("---", StringComparison.Ordinal))) _failure = null;
+    }
+
     /// <summary>Leases <paramref name="job"/>'s session from the manager for its type.</summary>
     protected abstract ILiveSessionLease<TSession> AcquireSession(TJob job);
     /// <summary>Whether <paramref name="session"/> is still the one loaded for its job (not replaced by a clear or unloaded).</summary>
@@ -78,7 +96,7 @@ public abstract class LiveSessionViewBase<TJob, TSession> : LoadingExpandedViewB
         if (Disposed) return Task.CompletedTask;
         Job = ExpandedViewService.CurrentJob as TJob;
         if (Job == null) return Task.CompletedTask;
-        JobChanged();
+        LoadFailure(); JobChanged();
         ExpandedViewService.OnJobUpdated += JobUpdated;
         if (Job.Status is JobStatus.Clearing or JobStatus.Deleted) return Task.CompletedTask;
         try { Session = Lease(Job); } catch (Exception ex) { LeaseError = LeaseMessage(ex); return Task.CompletedTask; }
@@ -93,7 +111,7 @@ public abstract class LiveSessionViewBase<TJob, TSession> : LoadingExpandedViewB
     {
         if (Disposed) return;
         if (ExpandedViewService.CurrentJob is TJob job && job.Identity.Key == Job.Identity.Key) {
-            Job = job; JobChanged();
+            Job = job; LoadFailure(); JobChanged();
             if (job.Status is JobStatus.Clearing or JobStatus.Deleted) { StateHasChanged(); return; }
             TSession current;
             // Until the removal ends, an open view keeps showing the session it has; the job's next update leases again.

@@ -1,0 +1,201 @@
+@using Refund.Services.WarpTomo
+@* The series table: columns in pipeline order, paged, its rows in the order Order gives them, so the detail's previous
+   and next follow it. A selected stage brings its state and readings forward, right after the stage dots. Each column
+   priority hides once the table is narrower than the columns up to it need. A reading whose step isn't current
+   (outdated, kept while held, made anew) shows muted. *@
+
+<style>@HideRules</style>
+<div class="table-scroll @_scope">
+    <table class="series-table">
+        <thead>
+            <tr>
+                @foreach (var col in _columns)
+                {
+                    <th class="@col.Cls p@(col.Priority)" style="width:@(col.Width)px" title="@col.Title" aria-sort="@SortAria(col.Key)">
+                        @if (col.Sortable) { <button @onclick="@(() => SortBy(col.Key))"><span class="column-label">@col.Label</span><span class="sort-arrow">@(Sort == col.Key ? (Descending ? "↓" : "↑") : "")</span></button> }
+                        else { <span class="column-label">@col.Label</span> }
+                    </th>
+                }
+            </tr>
+        </thead>
+        <tbody>
+            @foreach (var series in _page)
+            {
+                <tr @key="series.Name" class="@(series.Number == SelectedNumber ? "active-row" : null) @(series.Excluded ? "excluded-row" : null)" @onclick="@(() => OnSelect.InvokeAsync(series.Number))">
+                    @foreach (var col in _columns) { <td class="@col.Cls p@(col.Priority)">@col.Cell(series)</td> }
+                </tr>
+            }
+            @if (Rows.Count == 0) { <tr><td class="empty-table" colspan="@_columns.Count">No series match</td></tr> }
+        </tbody>
+    </table>
+</div>
+@if (Rows.Count > PageSizes[0])
+{
+    <div class="pagination">
+        <span>@($"{_pageIndex * _pageSize + 1:N0}–{Math.Min((_pageIndex + 1) * _pageSize, Rows.Count):N0}") of @Rows.Count.ToString("N0")</span>
+        <span class="spacer"></span>
+        <label class="page-size"><span>Rows</span>
+            <FluentSelect TOption="string" TValue="string" Items="@(PageSizes.Select(p => p.ToString()))" Width="76px" Value="@_pageSize.ToString()" ValueChanged="@(v => { if (int.TryParse(v, out int p)) { _pageIndex = _pageIndex * _pageSize / p; _pageSize = p; RefreshPage(); } })" aria-label="Rows per page" />
+        </label>
+        <FluentButton Appearance="ButtonAppearance.Subtle" Disabled="@(_pageIndex == 0)" OnClick="@(() => GoTo(0))" Title="First page">«</FluentButton>
+        <FluentButton Appearance="ButtonAppearance.Subtle" Disabled="@(_pageIndex == 0)" OnClick="@(() => GoTo(_pageIndex - 1))" Title="Previous page">‹</FluentButton>
+        <span class="page-number">Page @(_pageIndex + 1) of @PageCount</span>
+        <FluentButton Appearance="ButtonAppearance.Subtle" Disabled="@(_pageIndex >= PageCount - 1)" OnClick="@(() => GoTo(_pageIndex + 1))" Title="Next page">›</FluentButton>
+        <FluentButton Appearance="ButtonAppearance.Subtle" Disabled="@(_pageIndex >= PageCount - 1)" OnClick="@(() => GoTo(PageCount - 1))" Title="Last page">»</FluentButton>
+    </div>
+}
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<WarpTomoSeries> All { get; set; }
+    /// <summary>The rows to show, already in <see cref="Order"/>.</summary>
+    [Parameter, EditorRequired] public List<WarpTomoSeries> Rows { get; set; }
+    /// <summary>The column key the rows are sorted by.</summary>
+    [Parameter, EditorRequired] public string Sort { get; set; }
+    [Parameter] public bool Descending { get; set; }
+    [Parameter] public EventCallback<(string Key, bool Descending)> OnSort { get; set; }
+    /// <summary>The stage selector's step: its columns come forward.</summary>
+    [Parameter] public string Stage { get; set; }
+    [Parameter] public int? SelectedNumber { get; set; }
+    [Parameter] public EventCallback<int> OnSelect { get; set; }
+    [Parameter] public EventCallback<(WarpTomoSeries Series, int? Rating)> OnRate { get; set; }
+    [Parameter] public bool Busy { get; set; }
+
+    private static readonly int[] PageSizes = [25, 50, 100];
+    private readonly string _scope = $"st-{Guid.NewGuid():N}"[..11];
+    private int _pageSize = 50, _pageIndex;
+    private int? _lastSelected;
+    private List<Col> _columns = [];
+    private List<WarpTomoSeries> _page = [];
+    private int PageCount => Math.Max(1, (Rows.Count + _pageSize - 1) / _pageSize);
+
+    /// <summary>A column: priority 0 always shows; higher ones drop first as the table narrows. Width in px.</summary>
+    private sealed record Col(string Key, string Label, string Cls, int Priority, int Width, bool Sortable, RenderFragment<WarpTomoSeries> Cell, string Title = null);
+
+    protected override void OnParametersSet()
+    {
+        _columns = BuildColumns();
+        _pageIndex = Math.Clamp(_pageIndex, 0, PageCount - 1);
+        // A series selected elsewhere (prev/next in the detail): show its page.
+        if (SelectedNumber != _lastSelected)
+        {
+            _lastSelected = SelectedNumber;
+            int at = Rows.FindIndex(s => s.Number == SelectedNumber);
+            if (at >= 0) _pageIndex = at / _pageSize;
+        }
+        RefreshPage();
+    }
+
+    /// <summary>
+    /// The rows sorted by a column; a key without a column under this stage sorts by number. Empty readings sort last
+    /// either way; ties keep discovery order.
+    /// </summary>
+    public static List<WarpTomoSeries> Order(IEnumerable<WarpTomoSeries> rows, string sort, bool descending, string stage)
+    {
+        if (SortKey(sort, stage) is not { } key) return rows.OrderBy(s => s.Number).ToList();
+        var keyed = rows.Select(s => (Series: s, Key: key(s))).ToList();
+        var withKey = keyed.Where(x => x.Key != null);
+        var ordered = descending ? withKey.OrderByDescending(x => x.Key).ThenBy(x => x.Series.Number) : withKey.OrderBy(x => x.Key).ThenBy(x => x.Series.Number);
+        return ordered.Select(x => x.Series).Concat(keyed.Where(x => x.Key == null).Select(x => x.Series)).ToList();
+    }
+
+    private static Func<WarpTomoSeries, IComparable> SortKey(string key, string stage) => key switch
+    {
+        "number" => s => s.Number,
+        "name" => s => s.Name,
+        "tilts" => s => WarpTomoText.Tilts(s).Count,
+        "acquired" => s => s.FirstAcquiredAt,
+        "state" when stage != null => s => (int)WarpTomoText.Status(s, stage),
+        "particles" => s => s.PicksWithinBounds,
+        "rating" => s => s.Rating,
+        _ when Readings.ContainsKey(key ?? "") => s => Readings[key](s),
+        _ => null
+    };
+
+    /// <summary>The number columns' values, by column key.</summary>
+    private static readonly Dictionary<string, Func<WarpTomoSeries, double?>> Readings = new()
+    {
+        ["axis"] = s => s.AlignedAxisDegrees,
+        ["residual"] = s => s.AlignedResidualNanometer,
+        ["miss"] = s => s.Miss?.MedianCorrectionAngstrom,
+        ["tsctf"] = s => s.CtfResolutionAngstrom,
+        ["defocus"] = s => s.DefocusMicrometer,
+    };
+
+    /// <summary>One container query per priority: hide it when the table is narrower than the columns up to it need.</summary>
+    private string HideRules => string.Concat(_columns.Select(c => c.Priority).Where(p => p > 0).Distinct().OrderBy(p => p).Select(p =>
+        $"@container series-table (max-width: {_columns.Where(c => c.Priority <= p).Sum(c => c.Width) - 1}px) {{ .{_scope} .p{p} {{ display: none; }} }} "));
+
+    private void RefreshPage() => _page = Rows.Skip(_pageIndex * _pageSize).Take(_pageSize).ToList();
+    private Task SortBy(string key) { _pageIndex = 0; return OnSort.InvokeAsync((key, Sort == key && !Descending)); }
+    private void GoTo(int page) { _pageIndex = Math.Clamp(page, 0, PageCount - 1); RefreshPage(); }
+    private string SortAria(string key) => Sort != key ? null : Descending ? "descending" : "ascending";
+    private bool On(string step) => All.Any(s => WarpTomoText.Status(s, step) != WarpTomoStageStatus.Off);
+
+    // ---------- Columns ----------
+
+    private List<Col> BuildColumns()
+    {
+        var cols = new List<Col>
+        {
+            new("number", "#", "number-column", 0, 40, true, s => @<text>@s.Number</text>, "Discovery order"),
+            new("name", "Series", "name-column", 0, 120, true, s => @<button class="series-name" title="@s.Name" @onclick:stopPropagation="true" @onclick="@(() => OnSelect.InvokeAsync(s.Number))">@s.Name</button>),
+            new("tilts", "Tilts", "tilts-column", Stage is "tilts" or "import" ? 0 : Stage == null ? 2 : 3, 60, true, s => TiltsCell(s), "Used / in the mdoc; before the import, in the mdoc"),
+            new("acquired", "Acquired", "time-column", 6, 84, true, s => @<text>@WarpTomoText.When(s.FirstAcquiredAt)</text>, "First tilt, on the acquisition computer's clock"),
+            new("dots", "Stages", "dots-column", 0, 128, false, s => @<WarpTomoStageDots Series="s" />, string.Join(" · ", WarpTomoSession.Steps.Select(x => x.Name))),
+        };
+        if (Stage is { } stage)
+            cols.Add(new("state", WarpTomoText.Name(stage), "state-column", 0, 172, true, s => StateCell(s, stage), $"{WarpTomoText.Name(stage)}: state"));
+        var readings = new List<Col>
+        {
+            Metric("axis", "Axis (°)", 5, 80, "0.00;−0.00", "Tilt axis the alignment found", "align"),
+        };
+        // Shown only where the aligner reports a residual.
+        if (All.Any(s => s.AlignedResidualNanometer != null)) readings.Add(Metric("residual", "Residual (nm)", 5, 100, "0.00", "Mean residual error of the alignment's fiducial model", "align"));
+        if (On("miss")) readings.Add(Metric("miss", $"{WarpTomoText.Name("miss")} (Å)", 4, 136, "0.0", "MissAlignment's median correction of the tilts' axis offsets", "miss"));
+        readings.Add(Metric("tsctf", "TS CTF (Å)", 3, 92, "0.0", "Tilt-series CTF fit resolution", "ctf"));
+        readings.Add(Metric("defocus", "Defocus (µm)", 5, 100, "0.00", "Tilt-series CTF defocus at the tilt nearest 0°", "ctf"));
+        if (On("match")) readings.Add(new("particles", "Particles", "metric-column", 2, 84, true, s => ParticleCell(s), "Picks within the applied score bounds"));
+        readings.Add(new("rating", "Rating", "rating-column", 1, 92, true, s => @<WarpTomoStarRating Value="s.Rating" Size="14" ReadOnly="@(Busy || !WarpTomoText.CanRate(s))" Title="@(WarpTomoText.CanRate(s) ? null : "Rated once reconstructed")" AriaLabel="@($"Rating of {s.Name}")" ValueChanged="@(v => OnRate.InvokeAsync((s, v)))" />));
+        // With a stage selected, its readings come forward and the others make room: only particles and the rating stay.
+        var forward = readings.Where(c => Stage != null && ReadingStep(c.Key) == Stage).Select(c => c with { Priority = 0 }).ToList();
+        cols.AddRange(forward);
+        foreach (var col in readings.Where(c => !forward.Any(f => f.Key == c.Key)))
+            if (Stage == null || col.Key is "particles" or "rating") cols.Add(Stage == null ? col : col with { Priority = Math.Max(col.Priority, 3) });
+        return cols;
+    }
+
+    private static string ReadingStep(string key) => key switch { "axis" or "residual" => "align", "miss" => "miss", "tsctf" or "defocus" => "ctf", "particles" => "match", _ => null };
+
+    private RenderFragment TiltsCell(WarpTomoSeries s)
+    {
+        var (count, of) = WarpTomoText.Tilts(s);
+        return @<span>@count@if (of is { } o) { <span class="of">/@o</span> }</span>;
+    }
+
+    /// <summary>A number column; a value whose step isn't current shows muted.</summary>
+    private static Col Metric(string key, string label, int priority, int width, string format, string title, string step) =>
+        new(key, label, "metric-column", priority, width, true, s => Value(s, Readings[key](s), format, step), title);
+
+    private static RenderFragment Value(WarpTomoSeries s, double? value, string format, string step)
+    {
+        if (value is not { } v) return @<text>—</text>;
+        string stale = WarpTomoText.StaleNote(WarpTomoText.Status(s, step));
+        return @<span class="@(stale != null ? "stale-value" : null)" title="@stale">@v.ToString(format)</span>;
+    }
+
+    private static RenderFragment ParticleCell(WarpTomoSeries s)
+    {
+        // An excluded series keeps its figure, struck: no session total counts it.
+        string stale = s.PicksWithinBounds == null ? null : WarpTomoText.StaleNote(WarpTomoText.Status(s, "match"));
+        bool notCounted = s.Excluded && s.PicksWithinBounds != null;
+        string title = notCounted ? "Excluded: not counted in the session's particles" : stale;
+        return @<span class="@(stale != null ? "stale-value" : null) @(notCounted ? "not-counted" : null)" title="@title">@(s.PicksWithinBounds?.ToString("N0") ?? "—")</span>;
+    }
+
+    private static RenderFragment StateCell(WarpTomoSeries s, string step)
+    {
+        var status = WarpTomoText.Status(s, step);
+        string failure = status == WarpTomoStageStatus.Failed ? WarpTomoText.Failure(s, step) : null;
+        return @<span class="status-chip" title="@failure"><i style="--dot:@WarpTomoText.Color(status)" class="@(WarpTomoText.IsRing(status) ? "ring" : null)"></i>@WarpTomoText.Word(s, step)</span>;
+    }
+}

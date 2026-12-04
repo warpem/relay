@@ -1,0 +1,44 @@
+@using Icons = Microsoft.FluentUI.AspNetCore.Components.Icons
+@* One lane's workers: − / swatch "Heavy 1/2" / +, like the movie session's pool size control. The count opens the lane's
+   workers, tasks, stages and shape. Worker counts change at once, running or not. *@
+
+<span class="lane-control @(Lane.Short ? "short" : null)" role="group" aria-label="@($"{Lane.Name} workers")">
+    <FluentButton Title="@($"Fewer {Lane.Name} workers")" Appearance="ButtonAppearance.Subtle" IconStart="@(new Icons.Regular.Size16.Subtract())"
+                  Disabled="@(Busy || Lane.Target <= Lane.Minimum)" OnClick="@(() => OnResize.InvokeAsync(Lane.Target - 1))" />
+    <FluentButton Id="@_anchor" Class="lane-count" Appearance="ButtonAppearance.Subtle" Title="@($"{Lane.Name} lane")" OnClick="@(() => _open = !_open)">
+        <span class="lane-count-inner"><span class="lane-swatch @Swatch" aria-hidden="true"></span><span class="lane-name">@Lane.Name</span>@if (Lane.Running is { } running) { <span class="lane-figure"><b>@running</b>/@Lane.Target</span> } else { <span class="lane-figure"><b>@Lane.Target</b></span> }</span>
+    </FluentButton>
+    <FluentButton Title="@($"More {Lane.Name} workers")" Appearance="ButtonAppearance.Subtle" IconStart="@(new Icons.Regular.Size16.Add())"
+                  Disabled="Busy" OnClick="@(() => OnResize.InvokeAsync(Lane.Target + 1))" />
+</span>
+<RelayPopover AnchorId="@_anchor" @bind-Opened="_open" Style="width:340px">
+    @if (_open)
+    {
+        <div class="lane-popover">
+            <div class="lane-popover-title"><span class="lane-swatch @Swatch" aria-hidden="true"></span><strong>@Lane.Name lane</strong></div>
+            <dl class="lane-facts">
+                <dt>Workers</dt><dd>@Lane.Workers</dd>
+                <dt>Tasks</dt><dd>@(Lane.Tasks is { } tasks ? $"{tasks.Running:N0} running · {tasks.Waiting:N0} waiting" : "—")</dd>
+                <dt>Runs</dt><dd>@Lane.Runs</dd>
+                <dt>Shape</dt><dd>@Lane.Shape <span class="lane-shape-note">· changes need a stop</span></dd>
+            </dl>
+        </div>
+    }
+</RelayPopover>
+
+@code {
+    /// <summary>A lane as the header shows it.</summary>
+    /// <param name="Running">Workers the scheduler runs; null while stopped.</param>
+    /// <param name="Workers">The pool's detail, e.g. "2 running of 3 · 1 pending · 4 submitted".</param>
+    /// <param name="Tasks">Issued tasks a worker has claimed, and those still waiting for one; null while stopped.</param>
+    /// <param name="Short">Fewer workers run than the target.</param>
+    public sealed record LaneView(string Name, int Target, int Minimum, int? Running, string Workers, (int Waiting, int Running)? Tasks, string Runs, string Shape, bool Short);
+
+    [Parameter, EditorRequired] public LaneView Lane { get; set; }
+    [Parameter] public bool Busy { get; set; }
+    [Parameter] public EventCallback<int> OnResize { get; set; }
+
+    private readonly string _anchor = $"lane-{Guid.NewGuid():N}";
+    private bool _open;
+    private string Swatch => "lane-" + Lane.Name.ToLowerInvariant();
+}

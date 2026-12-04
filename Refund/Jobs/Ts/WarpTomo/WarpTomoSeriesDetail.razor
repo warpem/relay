@@ -1,0 +1,227 @@
+@using Refund.Services.WarpTomo
+@using Icons = Microsoft.FluentUI.AspNetCore.Components.Icons
+@* The selected series: identity and where it is, its steps, its readings and the per-series actions. *@
+
+<div class="series-detail">
+    <div class="identity-row">
+        <span class="series-number"><b>#@Series.Number</b></span>
+        <span class="series-title" title="@Series.Name">@Series.Name</span>
+        @{ var (whereStatus, whereText) = WarpTomoText.Where(Series); }
+        <span class="status-chip stage-chip"><i class="@(WarpTomoText.IsRing(whereStatus) ? "ring" : null)" style="--dot:@WarpTomoText.Color(whereStatus)"></i>@whereText</span>
+        <span class="spacer"></span>
+        <WarpTomoStarRating Value="Series.Rating" ReadOnly="@(Busy || !WarpTomoText.CanRate(Series))" Title="@(WarpTomoText.CanRate(Series) ? null : "Rated once reconstructed")"
+                            AriaLabel="@($"Rating of {Series.Name}")" ValueChanged="@(v => Run(() => Commands.Rate(Series, v)))" />
+        <span class="series-navigation">
+            <FluentButton Title="Previous series in the table" Appearance="ButtonAppearance.Subtle" IconStart="@(new Icons.Filled.Size16.ChevronLeft())" Disabled="@(Neighbour(-1) == null)" OnClick="@(() => Select(Neighbour(-1)))" />
+            <FluentButton Title="Next series in the table" Appearance="ButtonAppearance.Subtle" IconStart="@(new Icons.Filled.Size16.ChevronRight())" Disabled="@(Neighbour(1) == null)" OnClick="@(() => Select(Neighbour(1)))" />
+            <FluentButton Title="Close the series" Appearance="ButtonAppearance.Subtle" IconStart="@(new Icons.Regular.Size16.Dismiss())" OnClick="@(() => OnSelect.InvokeAsync(null))" />
+        </span>
+    </div>
+
+    <ul class="stage-steps" aria-label="@($"Steps of {Series.Name}")">
+        @foreach (var step in WarpTomoSession.Steps)
+        {
+            if (WarpTomoText.Status(Series, step.Key) == WarpTomoStageStatus.Off) continue;
+            <li class="stage-step" title="@($"{step.Name} · {WarpTomoText.Word(Series, step.Key)}")"><WarpTomoStageDots Series="Series" Only="@step.Key" Size="12" /><span>@step.Name</span></li>
+        }
+    </ul>
+
+    <dl class="readings detail-readings">
+        @{ var (tilts, of) = WarpTomoText.Tilts(Series); }
+        <div><dt>@(of == null ? "Tilts in the mdoc" : "Tilts used")</dt><dd>@tilts@if (of is { } o) { <span> of @o</span> }</dd></div>
+        @Reading("Axis", Series.AlignedAxisDegrees, "0.00;−0.00", "°", "align")
+        @if (Series.AlignedResidualNanometer != null) { @Reading("Residual", Series.AlignedResidualNanometer, "0.00", " nm", "align") }
+        @if (WarpTomoText.Status(Series, "miss") != WarpTomoStageStatus.Off)
+        {
+            string stale = Series.Miss?.MedianCorrectionAngstrom == null ? null : WarpTomoText.StaleNote(WarpTomoText.Status(Series, "miss"));
+            <div class="@(stale != null ? "stale-reading" : null)" title="@(stale ?? "Median correction of the tilts' axis offsets")"><dt>MissAlignment</dt>
+                <dd class="@(stale == null && Series.Miss?.StepsFailed > 0 ? "warn-text" : null)">@(Series.Miss?.MedianCorrectionAngstrom is { } d ? d.ToString("0.0") : "—")@if (Series.Miss?.MedianCorrectionAngstrom != null) { <span> Å</span> }@if (Series.Miss is { StepsFailed: > 0 } m) { <span> · @m.StepsFailed of @m.StepsTotal steps failed</span> }</dd></div>
+        }
+        @Reading("TS CTF fit", Series.CtfResolutionAngstrom, "0.0", " Å", "ctf")
+        @Reading("Defocus", Series.DefocusMicrometer, "0.00", " µm", "ctf")
+        @if (WarpTomoText.Status(Series, "denoise") != WarpTomoStageStatus.Off)
+        {
+            <div><dt>Denoiser</dt><dd>@(Series.DenoiseModel > 0 ? $"v{Series.DenoiseModel}" : "—")</dd></div>
+        }
+        @if (WarpTomoText.Status(Series, "match") != WarpTomoStageStatus.Off)
+        {
+            bool notCounted = Series.Excluded && Series.PicksWithinBounds != null;
+            <div class="@(notCounted ? "not-counted" : null)" title="@(notCounted ? "Excluded: not counted in the session's particles" : "Picks within the applied score bounds")"><dt>Particles</dt><dd>@(Series.PicksWithinBounds?.ToString("N0") ?? "—")</dd></div>
+        }
+    </dl>
+
+    <div class="detail-actions">
+        @if (Series.Growing)
+        {
+            <FluentButton Disabled="Busy" Title="@($"Imports the {Series.Tilts.Count} tilts in the mdoc so far")" OnClick="@(() => Run(() => Commands.Complete(Series, WarpTomoCompletionOverride.ImportNow)))">Import now</FluentButton>
+            @if (Series.Override == WarpTomoCompletionOverride.KeepWaiting)
+            {
+                <FluentButton Disabled="Busy" OnClick="@(() => Run(() => Commands.Complete(Series, WarpTomoCompletionOverride.None)))">Resume completion rule</FluentButton>
+            }
+            else
+            {
+                <FluentButton Disabled="Busy" Title="Ignores the completion rule until you import it" OnClick="@(() => Run(() => Commands.Complete(Series, WarpTomoCompletionOverride.KeepWaiting)))">Keep waiting</FluentButton>
+            }
+        }
+        @if (Series.State == WarpTomoSeriesState.Imported)
+        {
+            <FluentButton Id="@_redoAnchor" Disabled="Busy" aria-expanded="@(_redoOpen ? "true" : "false")" OnClick="@(() => { _redoOpen = !_redoOpen; _redoFrom = null; })">Redo from stage…</FluentButton>
+            <RelayPopover AnchorId="@_redoAnchor" @bind-Opened="_redoOpen" Style="width:380px">
+                @if (_redoOpen)
+                {
+                    <div class="redo-popover" role="dialog" aria-label="Redo from stage" @onkeydown="@(e => { if (e.Key == "Escape") _redoOpen = false; })">
+                        @if (_redoFrom is not { } from)
+                        {
+                            <p class="popover-title">Redo @Series.Name from…</p>
+                            <ul class="redo-list">
+                                @foreach (var step in WarpTomoSession.Steps.Where(x => x.Key != "tilts" && WarpTomoText.Status(Series, x.Key) != WarpTomoStageStatus.Off))
+                                {
+                                    <li><button @onclick="@(() => ChooseRedo(step))">@step.Name</button></li>
+                                }
+                            </ul>
+                        }
+                        else
+                        {
+                            var again = _runsAgain;
+                            <p class="popover-title">Redo @Series.Name from @from.Name</p>
+                            @if (again != null) { <p>Runs again: @again.</p> }
+                            <p class="muted">Current results stay until replaced.@(Running ? "" : " Runs at the next start.")</p>
+                            <div class="popover-actions">
+                                <FluentButton Appearance="ButtonAppearance.Subtle" OnClick="@(() => _redoFrom = null)">Back</FluentButton>
+                                <FluentButton Appearance="ButtonAppearance.Primary" Disabled="Busy" OnClick="@(() => Redo(from))">Redo from @from.Name</FluentButton>
+                            </div>
+                        }
+                    </div>
+                }
+            </RelayPopover>
+        }
+        @{ var failure = CurrentStageFailure; }
+        @if (WarpTomoText.Status(Series, "miss") is WarpTomoStageStatus.DoneWithWarning or WarpTomoStageStatus.Failed && (failure?.Stage == "miss" || Series.Miss != null))
+        {
+            <FluentButton Disabled="Busy" Title="@(failure?.Stage == "miss" ? null : "The current result stays until the retry finishes")"
+                          OnClick="@(() => Run(() => failure?.Stage == "miss" ? Commands.RetryStage(Series) : Commands.RetryMiss(Series)))">Retry @WarpTomoText.Name("miss")@(failure?.Stage == "miss" && failure.RetryAt != null ? " now" : "")</FluentButton>
+        }
+        @if (failure != null && failure.Stage != "miss")
+        {
+            <FluentButton Disabled="Busy" OnClick="@(() => Run(() => Commands.RetryStage(Series)))">Retry @WarpTomoText.Name(WarpTomoText.StepOf(failure.Stage))@(failure.RetryAt != null ? " now" : "")</FluentButton>
+        }
+        @if (Series.ExportFailure != null && WarpTomoText.Status(Series, "export") == WarpTomoStageStatus.Failed)
+        {
+            <FluentButton Disabled="Busy" OnClick="@(() => Run(() => Commands.RetryExport(Series)))">Retry @WarpTomoText.Name("export")</FluentButton>
+        }
+        <span class="spacer"></span>
+        @if (Series.Excluded)
+        {
+            <FluentButton Appearance="ButtonAppearance.Subtle" Disabled="Busy" Title="@WarpTomoText.IncludeEffect(Series)" OnClick="@(() => Run(() => Commands.Exclude(Series, false)))">Include series</FluentButton>
+        }
+        else
+        {
+            <FluentButton Appearance="ButtonAppearance.Subtle" Disabled="Busy" Title="@WarpTomoText.ExcludeEffect" OnClick="@(() => Run(() => Commands.Exclude(Series, true)))">Exclude series</FluentButton>
+        }
+    </div>
+    @if (Problems.Count > 0)
+    {
+        <ul class="flags">@foreach (var problem in Problems) { <li><span class="flag-mark" aria-hidden="true">▲</span>@problem</li> }</ul>
+    }
+</div>
+
+@code {
+    /// <summary>The per-series commands, each a typed DataManager command for the job's session.</summary>
+    public sealed record SeriesCommands(
+        Func<WarpTomoSeries, int?, Task> Rate,
+        Func<WarpTomoSeries, bool, Task> Exclude,
+        Func<WarpTomoSeries, WarpTomoCompletionOverride, Task> Complete,
+        Func<WarpTomoSeries, string, Task> RedoFrom,
+        Func<WarpTomoSeries, Task> RetryStage,
+        Func<WarpTomoSeries, Task> RetryMiss,
+        Func<WarpTomoSeries, Task> RetryExport,
+        Func<WarpTomoSeries, string, WarpTomoImpact> RedoImpact);
+
+    [Parameter, EditorRequired] public WarpTomoSeries Series { get; set; }
+    /// <summary>The table's rows, in their order: previous / next.</summary>
+    [Parameter] public IReadOnlyList<WarpTomoSeries> Rows { get; set; } = [];
+    [Parameter, EditorRequired] public SeriesCommands Commands { get; set; }
+    [Parameter] public EventCallback<int?> OnSelect { get; set; }
+    /// <summary>Runs a command, showing its error.</summary>
+    [Parameter, EditorRequired] public Func<Func<Task>, Task> Run { get; set; }
+    [Parameter] public bool Busy { get; set; }
+    [Parameter] public bool Running { get; set; }
+
+    private bool _redoOpen;
+    private WarpTomoStep _redoFrom;
+    // What a redo from _redoFrom makes anew: computed when it is chosen and when the series changes, not while rendering.
+    private string _runsAgain;
+    private readonly string _redoAnchor = $"redo-{Guid.NewGuid():N}";
+    private string _shown;
+
+    protected override void OnParametersSet()
+    {
+        if (_shown != Series.Name) { _shown = Series.Name; _redoOpen = false; _redoFrom = null; }
+        else if (_redoFrom != null) _runsAgain = RunsAgain(_redoFrom);
+    }
+
+    private void ChooseRedo(WarpTomoStep step) { _redoFrom = step; _runsAgain = RunsAgain(step); }
+
+    private WarpTomoSeries Neighbour(int step)
+    {
+        int at = Rows.ToList().FindIndex(s => s.Name == Series.Name);
+        if (at < 0) return null;
+        at += step;
+        return at >= 0 && at < Rows.Count ? Rows[at] : null;
+    }
+
+    private Task Select(WarpTomoSeries series) => series == null ? Task.CompletedTask : OnSelect.InvokeAsync(series.Number);
+
+    private Task Redo(WarpTomoStep from)
+    {
+        _redoOpen = false; _redoFrom = null;
+        return Run(() => Commands.RedoFrom(Series, WarpTomoText.RedoStage(from)));
+    }
+
+    /// <summary>"Alignment, TS CTF, Reconstruction": the steps a redo from <paramref name="from"/> makes anew.</summary>
+    private string RunsAgain(WarpTomoStep from)
+    {
+        try
+        {
+            var stages = Commands.RedoImpact(Series, WarpTomoText.RedoStage(from)).Redo.Where(r => !r.Tilts).Select(r => r.Stage).ToHashSet();
+            var steps = WarpTomoSession.Steps.Where(s => stages.Contains(s.Key) || s.Stages.Any(stages.Contains)).Select(s => s.Name).ToList();
+            return steps.Count == 0 ? null : string.Join(", ", steps);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException) { return null; }
+    }
+
+    /// <summary>The stage failure while its step still shows it failed; a retry or a key change since makes it history.</summary>
+    private WarpTomoStageFailure CurrentStageFailure => Series.StageFailure is { } f && WarpTomoText.Status(Series, WarpTomoText.StepOf(f.Stage)) == WarpTomoStageStatus.Failed ? f : null;
+
+    /// <summary>
+    /// What needs a look, each while its step's status still shows it: the failures, the tilt axis or MissAlignment
+    /// problems of the current results, and the tilts the import dropped.
+    /// </summary>
+    private List<string> Problems
+    {
+        get
+        {
+            var list = new List<string>();
+            bool Is(string step, params WarpTomoStageStatus[] statuses) => statuses.Contains(WarpTomoText.Status(Series, step));
+            // A failed write of the import's results retries on its own: it has an error but no failed key.
+            if (Series.Error.Length > 0 && (Is("import", WarpTomoStageStatus.Failed) || Series.FailedKey == null)) list.Add($"{WarpTomoText.Name("import")}: {Series.Error}");
+            if (CurrentStageFailure is { } f) list.Add($"{WarpTomoText.Name(WarpTomoText.StepOf(f.Stage))}: {f.Error}" + (f.RetryAt is { } at ? $" · tried again at {at.ToLocalTime():HH:mm}" : ""));
+            if (Series.MatchFailure is { } m && Is("match", WarpTomoStageStatus.Failed)) list.Add($"{WarpTomoText.Name("match")}: {m.Error}");
+            if (Series.ExportFailure is { } e && Is("export", WarpTomoStageStatus.Failed)) list.Add($"{WarpTomoText.Name("export")}: {e.Error}");
+            if (Series.AlignedAxisProblem.Length > 0 && Is("align", WarpTomoStageStatus.Done, WarpTomoStageStatus.DoneWithWarning, WarpTomoStageStatus.Held)) list.Add($"{WarpTomoText.Name("align")}: {Series.AlignedAxisProblem}");
+            if (Series.Miss is { Error.Length: > 0 } miss && Is("miss", WarpTomoStageStatus.DoneWithWarning, WarpTomoStageStatus.Failed)) list.Add($"{WarpTomoText.Name("miss")}: {miss.Error}");
+            int failed = Series.Completion.Dropped.Count(d => d.Reason == WarpTomoTiltExclusion.MovieFailed), missing = Series.Completion.Dropped.Count(d => d.Reason == WarpTomoTiltExclusion.MovieMissing);
+            if (failed > 0) list.Add($"{failed} {(failed == 1 ? "tilt" : "tilts")} left out: movie failed Motion & CTF");
+            if (missing > 0) list.Add($"{missing} {(missing == 1 ? "tilt" : "tilts")} left out: movie did not come");
+            return list;
+        }
+    }
+
+    /// <summary>A reading with its unit; muted with a tooltip when its step isn't current.</summary>
+    /// <param name="unit">Written right after the value: "°", " Å".</param>
+    private RenderFragment Reading(string label, double? value, string format, string unit, string step)
+    {
+        string stale = value == null ? null : WarpTomoText.StaleNote(WarpTomoText.Status(Series, step));
+        return @<div class="@(stale != null ? "stale-reading" : null)" title="@stale"><dt>@label</dt><dd>@(value is { } v ? v.ToString(format) : "—")@if (value != null) { <span>@unit</span> }</dd></div>;
+    }
+}

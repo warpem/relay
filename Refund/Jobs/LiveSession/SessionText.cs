@@ -51,6 +51,13 @@ public static class SessionText
         !running ? $"{pending:N0} waiting" + (outdated > 0 ? $", {outdated:N0} outdated" : "")
         : pending == 0 && outdated == 0 ? "caught up" : $"{pending + outdated:N0} waiting";
 
+    /// <summary>The session's name in its header: its microscope preset, else its movie folder's last part.</summary>
+    public static string Identity(string preset, string folder) => !string.IsNullOrWhiteSpace(preset) ? preset
+        : string.IsNullOrWhiteSpace(folder) ? "" : Path.GetFileName(folder.TrimEnd('/', '\\')) is { Length: > 0 } leaf ? leaf : folder;
+
+    /// <summary>What <see cref="Identity"/> names, for its tooltip.</summary>
+    public static string IdentityTitle(string preset, string folder) => !string.IsNullOrWhiteSpace(preset) ? "Microscope preset" : $"Movie folder: {folder}";
+
     /// <summary>Items processed per hour, e.g. "1,290 / h"; null without an estimate.</summary>
     public static string Rate(double? perHour) => perHour is { } rate ? $"{rate:N0} / h" : null;
 }

@@ -35,21 +35,6 @@ public partial class WarpExpandedView
     private WarpTrends _trends;
     private WarpTrends.ViewState _trendState = new();
     private WarpTrends.IndexRange _window;
-    // Why an error stopped processing when the session has no problem to show (an error before processing started, or
-    // before the session was last loaded): the job's error log.
-    private string FailureProblem => Job.Status != JobStatus.Failed || !string.IsNullOrEmpty(Session.Problem) ? null
-        : _failure is { Length: > 0 } ? "Processing stopped: " + _failure : "An error stopped processing; the job's error log has the details.";
-    private string _failure;
-    // A failed run's error log ends with the error's message, after its stack trace; one that ends in the trace (a failed
-    // clear, or a restart before the message was written) has no headline.
-    private void LoadFailure()
-    {
-        _failure = null;
-        if (Job.Status != JobStatus.Failed) return;
-        try { if (File.Exists(Job.ErrorFilePath)) _failure = File.ReadLines(Job.ErrorFilePath).LastOrDefault(line => !string.IsNullOrWhiteSpace(line))?.Trim(); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
-        if (_failure != null && (_failure.StartsWith("at ", StringComparison.Ordinal) || _failure.StartsWith("---", StringComparison.Ordinal))) _failure = null;
-    }
     private bool Dirty => _draft != Session.Settings;
     private bool BoundsDirty => _bounds != Session.Settings.ParticleBounds;
     private bool InputLate => Session.Running && InputReference.HasValue && DateTime.UtcNow - InputReference.Value > TimeSpan.FromMinutes(3);
@@ -93,7 +78,7 @@ public partial class WarpExpandedView
         _exportSubscriptions.Add(DataManager.JobCreated.Add(spaceJobs, exportChanged));
         _exportSubscriptions.Add(DataManager.JobDeleted.Add(spaceJobs, exportChanged));
     }
-    protected override void JobChanged() { LoadFailure(); if (ExecutionActive) _resourcesOpen = false; _poolSize = Math.Max(1, Job.PoolDesiredSize ?? Job.PoolSize); }
+    protected override void JobChanged() { if (ExecutionActive) _resourcesOpen = false; _poolSize = Math.Max(1, Job.PoolDesiredSize ?? Job.PoolSize); }
     protected override void SessionLeased(bool opening)
     {
         _draft = _lastSettings = Session.Settings; _bounds = _lastBounds = Session.Settings.ParticleBounds;

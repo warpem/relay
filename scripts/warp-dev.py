@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Run actual Relay + disk queue + WarpWorker2 in an isolated workspace: --mock workers on synthetic movies by
 default, or real GPU workers on a real movie folder with --settings (a JSON file of Warp settings overrides, kept
-outside the repository because it names data locations)."""
+outside the repository because it names data locations). With --tomo, a Warp Tomo session on --mock workers takes
+synthetic tilt series: their tilt movies and a growing mdoc each, written over time."""
 from __future__ import annotations
 import argparse
 import array
@@ -84,6 +85,39 @@ def write_movie(path, index, size=256, frames=4):
     temporary.replace(path)
 
 
+# Dose-symmetric acquisition order around 0°, in degrees.
+def tilt_angles(count, step=10):
+    angles = [0.]
+    for k in range(1, count):
+        angles.append(((k + 1) // 2) * step * (1 if k % 2 else -1))
+    return angles
+
+
+MDOC_TIME = '%d-%b-%y  %H:%M:%S'
+
+
+def write_mdoc(path, name, tilts):
+    """A SerialEM-style mdoc listing the tilts acquired so far, each (angle, acquisition time in epoch seconds), naming
+    the movies the launcher writes; the tilt axis is the one the mock's search starts from."""
+    sections = ''.join(f'[ZValue = {t}]\nTiltAngle = {a:.2f}\nSubFramePath = D:\\frames\\{name}_{t:03d}.mrc\n'
+                       f'DateTime = {time.strftime(MDOC_TIME, time.localtime(at))}\n\n' for t, (a, at) in enumerate(tilts))
+    temporary = path.with_suffix('.arriving')
+    temporary.write_text('PixelSpacing = 1.0\n[T = Tilt axis angle = 85.0, binning = 1]\n\n' + sections)
+    temporary.replace(path)
+
+
+def mdoc_times(path):
+    """The acquisition times of the tilts an mdoc lists, in its order; none without the file."""
+    if not path.exists():
+        return []
+    return [time.mktime(time.strptime(line.split('=', 1)[1].strip(), MDOC_TIME)) for line in path.read_text().splitlines() if line.startswith('DateTime')]
+
+
+def minimum_tilts(tilts):
+    """The session's minimum tilts: the short series' count, so its quiet time completes it."""
+    return max(3, tilts - 2)
+
+
 def terminate(process):
     # Handles belong to this live supervisor. No PID is loaded from persistent state.
     # A pool script exits at once, but its workers finish their current task before honoring SIGTERM, and a
@@ -162,12 +196,17 @@ class Supervisor:
                 self.stop.set()
                 return 'Development host stopping'
             if operation == 'status':
+                if self.args.tomo:
+                    return dict(sourcePaused=self.paused, series=len(list((self.state / 'input').glob('*/*.mdoc'))), seriesTarget=self.args.series,
+                                tilts=len(list((self.state / 'input').glob('*/*.mrc'))), jobs={key: self.status(key) for key in self.jobs})
                 return dict(sourcePaused=self.paused, inputs=len(list((self.state / 'input').glob('*.mrc'))), inputTarget=self.args.count, jobs={key: self.status(key) for key in self.jobs})
         if operation == 'inject':
             return str(self.inject(request.get('condition', 'normal')))
         raise ValueError('Unknown development operation: ' + operation)
 
     def inject(self, condition):
+        if self.args.tomo:
+            raise ValueError('A tilt-series session streams whole series; inject is for movies')
         if condition not in CONDITIONS:
             raise ValueError('Unknown mock condition')
         with self.source_lock:
@@ -176,6 +215,32 @@ class Supervisor:
             path = self.state / 'input' / f'mock_{index:06d}_{condition}.mrc'
             write_movie(path, index, self.args.size, self.args.frames)
             return path
+
+    def stream_series(self):
+        """One series at a time, a tilt movie and the mdoc listing it every --interval seconds, each tilt stamped with the
+        time it was written. A restart continues each series where its mdoc ends. The --short-series stops two tilts
+        early, so the quiet time completes it; the --missing-movie-series lists its last tilt without writing the movie,
+        so it waits for missing movies."""
+        angles = tilt_angles(self.args.tilts)
+        for number in range(1, self.args.series + 1):
+            name = f'TS_{number:02d}'
+            folder = self.state / 'input' / name
+            folder.mkdir(exist_ok=True)
+            mdoc = folder / (name + '.mdoc')
+            acquired = mdoc_times(mdoc)
+            count = len(angles) - 2 if number == self.args.short_series else len(angles)
+            for t in range(len(acquired), count):
+                while self.paused and not self.stop.is_set():
+                    self.stop.wait(.25)
+                if self.stop.is_set():
+                    return
+                movie = folder / f'{name}_{t:03d}.mrc'
+                if not movie.exists() and not (number == self.args.missing_movie_series and t == count - 1):
+                    write_movie(movie, number * 100 + t, self.args.size, self.args.frames)
+                acquired.append(time.time())
+                write_mdoc(mdoc, name, list(zip(angles, acquired)))
+                if self.stop.wait(.05 if number <= self.args.initial else self.args.interval):
+                    return
 
     def stream(self):
         while not self.stop.is_set():
@@ -248,7 +313,13 @@ def run(args, state):
     command = shlex.join([sys.executable, script, '--state', str(state)])
     metadata_path = state / 'dev-session.json'
     metadata = json.loads(metadata_path.read_text()) if metadata_path.exists() else dict(username=DEV_USERNAME, password=DEV_PASSWORD)
+    # A state keeps the mode it was made in.
+    if 'tomo' in metadata:
+        args.tomo = metadata['tomo']
+    metadata['tomo'] = args.tomo
     real = args.settings is not None
+    if real and args.tomo:
+        raise ValueError('--tomo runs mock workers only')
     settings = json.loads(args.settings.expanduser().read_text()) if real else None
     if real and not isinstance(settings, dict):
         raise ValueError('--settings must hold a JSON object of Warp settings')
@@ -272,7 +343,8 @@ def run(args, state):
     try:
         if not (state / 'bootstrap-result.json').exists():
             save_json(state / 'bootstrap.json', dict(state=str(state), schedulerCommand=command, username=metadata['username'], password=metadata['password'],
-                                                     settings=settings, pool=dict(size=args.pool, perDevice=args.per_device)))
+                                                     settings=settings, pool=dict(size=args.pool, perDevice=args.per_device),
+                                                     tomo=dict(tilts=args.tilts, minimumTilts=minimum_tilts(args.tilts)) if args.tomo else None))
             seeder = repo / 'scripts' / 'warp-dev' / 'Seeder' / 'Seeder.csproj'
             subprocess.run([dotnet, 'build', str(seeder), '-o', str(state / 'build'), '-p:RelayBuildDir=' + str(build), '-p:BaseIntermediateOutputPath=' + str(state / 'build' / 'obj') + '/', '--nologo', '-v', 'minimal'], check=True)
             subprocess.run([dotnet, 'exec', '--runtimeconfig', str(build / 'Relay.runtimeconfig.json'), '--depsfile', str(build / 'Relay.deps.json'), str(state / 'build' / 'Seeder.dll'), str(build), str(state / 'bootstrap.json')], cwd=state, env=supervisor.env, check=True)
@@ -283,7 +355,7 @@ def run(args, state):
         with (state / 'logs' / 'relay.log').open('ab') as log:
             relay = subprocess.Popen([dotnet, str(build / 'Relay.dll')], cwd=state, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
         if not real:
-            threading.Thread(target=supervisor.stream, daemon=True).start()
+            threading.Thread(target=supervisor.stream_series if args.tomo else supervisor.stream, daemon=True).start()
         for _ in range(180):
             if relay.poll() is not None:
                 raise RuntimeError('Relay exited; see ' + str(state / 'logs' / 'relay.log'))
@@ -294,9 +366,9 @@ def run(args, state):
                 time.sleep(.5)
         else:
             raise RuntimeError('Relay did not become ready; see logs/relay.log')
-        print(('\nWarp session with real GPU workers: ' if real else '\nMOCK Warp session: ') + metadata['url'] + metadata['route'], flush=True)
+        print(('\nWarp session with real GPU workers: ' if real else '\nMOCK Warp Tomo session: ' if args.tomo else '\nMOCK Warp session: ') + metadata['url'] + metadata['route'], flush=True)
         print('Login: ' + metadata['username'] + ' / ' + metadata['password'], flush=True)
-        print('Click Start processing in the Warp view. Ctrl+C stops this host and its owned workers.', flush=True)
+        print('Click Start processing in the session view. Ctrl+C stops this host and its owned workers.', flush=True)
         print('Runtime metadata: ' + str(metadata_path), flush=True)
         while relay.poll() is None and not supervisor.stop.is_set():
             time.sleep(.5)
@@ -327,6 +399,11 @@ def main():
     parser.add_argument('--settings', type=Path, help='Real GPU workers: JSON object of Warp settings for a new state (input folder, gain, microscope)')
     parser.add_argument('--pool', type=int, default=1, help='Worker processes in the pool (new state only)')
     parser.add_argument('--per-device', type=int, default=1, help='Worker processes per GPU (new state only)')
+    parser.add_argument('--tomo', action='store_true', help='A Warp Tomo session on synthetic tilt series (new state only)')
+    parser.add_argument('--series', type=int, default=8, help='Tilt series to write (--tomo)')
+    parser.add_argument('--tilts', type=int, default=9, help='Tilts per series (--tomo)')
+    parser.add_argument('--short-series', type=int, default=3, help='The series that stops two tilts early, 0 for none (--tomo)')
+    parser.add_argument('--missing-movie-series', type=int, default=5, help='The series whose last tilt movie never comes, 0 for none (--tomo)')
     parser.add_argument('action', nargs='?', default='run', choices=('run', 'status', 'pause', 'resume', 'stop', 'inject', 'submit', 'job-status', 'cancel', 'list', 'worker'))
     parser.add_argument('value', nargs='?')
     parser.add_argument('--condition', choices=CONDITIONS, default='normal')
@@ -345,6 +422,8 @@ def main():
         config = json.loads((state / 'worker.json').read_text())
         os.execv(config['dotnet'], [config['dotnet'], config['dll'], *config['args'], *worker_args])
     if args.action == 'run':
+        if args.tomo and (args.series < 0 or args.tilts < 5 or args.size > 512):
+            parser.error('Use series >= 0, tilts >= 5 and size <= 512 with --tomo')
         if args.count < 0 or args.interval <= 0 or args.size < 64 or args.size > 2048 or args.frames < 1 or args.frames > 64:
             parser.error('Use count >= 0, interval > 0, size 64..2048, frames 1..64')
         run(args, state)

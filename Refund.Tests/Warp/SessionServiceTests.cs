@@ -382,14 +382,14 @@ public sealed partial class SessionServiceTests
     public void ProcessingRateCountsTheLastTenMinutesOrTheRunSoFar()
     {
         var now=new DateTime(2026,11,13,12,0,0,DateTimeKind.Utc);
-        Queue<DateTime> Ago(params double[] minutes)=>new(minutes.OrderByDescending(m=>m).Select(m=>now.AddMinutes(-m)));
-        Assert.Null(WarpSession.Rate(Ago(1,2),now,null));
-        Assert.Null(WarpSession.Rate(Ago(.2),now,now.AddSeconds(-30)));
+        EventRate Ago(params double[] minutes){var rate=new EventRate();foreach(double m in minutes.OrderByDescending(m=>m))rate.Add(now.AddMinutes(-m));return rate;}
+        Assert.Null(Ago(1,2).PerHour(now,null));
+        Assert.Null(Ago(.2).PerHour(now,now.AddSeconds(-30)));
         // Five minutes into a run, ten movies are 120 an hour.
-        Assert.Equal(120,WarpSession.Rate(Ago(Enumerable.Range(0,10).Select(i=>i*.4).ToArray()),now,now.AddMinutes(-5))!.Value,6);
+        Assert.Equal(120,Ago(Enumerable.Range(0,10).Select(i=>i*.4).ToArray()).PerHour(now,now.AddMinutes(-5))!.Value,6);
         // An hour in, only the last ten minutes count, and older completions are dropped.
-        var queue=Ago(30,20,9,5,1);
-        Assert.Equal(18,WarpSession.Rate(queue,now,now.AddHours(-1))!.Value,6);Assert.Equal(3,queue.Count);
+        var rate=Ago(30,20,9,5,1);
+        Assert.Equal(18,rate.PerHour(now,now.AddHours(-1))!.Value,6);Assert.Equal(3,rate.Count);
     }
     [Fact]
     public void OnlyMoviesFinishingDuringARunCountTowardsTheRate()
@@ -397,11 +397,11 @@ public sealed partial class SessionServiceTests
         using var f=new Fixture();f.AddMovie();var redone=f.AddMovie();redone.Completed["ctf"]^=1;
         Invoke(f.Session,"RefreshStates");
         f.SetRunning(true);
-        var completions=Field<Queue<DateTime>>(f.Session,"_completions");
-        Invoke(f.Session,"RefreshStates");Assert.Empty(completions);
+        var completions=Field<EventRate>(f.Session,"_completions");
+        Invoke(f.Session,"RefreshStates");Assert.Equal(0,completions.Count);
         redone.Completed["ctf"]^=1;
         Invoke(f.Session,"RefreshStates");Invoke(f.Session,"RefreshStates");
-        Assert.Single(completions);
+        Assert.Equal(1,completions.Count);
     }
     [Fact]
     public void ParticleLimitsDoNotApplyWithoutPicking()

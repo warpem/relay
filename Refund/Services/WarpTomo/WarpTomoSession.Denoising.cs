@@ -93,7 +93,7 @@ public sealed partial class WarpTomoSession
     private int? NextTrainingAt(WarpTomoSettings s) =>
         !s.Denoising.Enabled ? null : !_models.HasModel ? s.Denoising.FirstTrainingAfterTomograms
         : s.Denoising.KeepRetraining ? _models.LastTrainingCount + s.Denoising.RetrainEveryTomograms : null;
-    private bool TrainingInFlight => _dispatchers[Denoiser].InFlight.Values.Any(t => t is TrainTask);
+    private bool TrainingInFlight => _dispatchers[TrainingLane].InFlight.Values.Any(t => t is TrainTask);
 
     /// <summary>
     /// Whether the series' denoised tomogram is due again with the current version: it was made with a dropped version, is
@@ -131,7 +131,7 @@ public sealed partial class WarpTomoSession
             Main = [WorkerCommands.TrainTomoDenoiser(sample, pixel, output, _models.HasModel ? _models.CurrentFile : start, d.TrainingIterations, DenoiserArchitecture)]
         };
         item.ComputeInitFingerprint();
-        _dispatchers[Denoiser].Enqueue(item, new TrainTask(output));
+        _dispatchers[TrainingLane].Enqueue(item, new TrainTask(output));
         // Saved with the state: a training that finishes while Relay is away is taken up at the next start (ResumeTraining).
         _models.RecordTraining(output, key, start, ready.Length, false);
         _trainingPercent = 0; _seriesChanged = true;
@@ -159,7 +159,7 @@ public sealed partial class WarpTomoSession
     private void AdoptModel(string path, ulong key)
     {
         _models.Adopt(path, key); _trainingPercent = 0;
-        foreach (var task in _dispatchers[Denoiser].Withdraw(t => t is SeriesTask { Model: > 0 }).OfType<SeriesTask>()) task.Series.ActiveStage = "";
+        foreach (var task in _dispatchers[RunsOn("denoise")].Withdraw(t => t is SeriesTask { Model: > 0 }).OfType<SeriesTask>()) task.Series.ActiveStage = "";
         _seriesChanged = _seriesViewDirty = true;
         _logger.Information("Warp Tomo session {Session}: denoiser version {Version} trained", Identity.Key, _models.Version);
     }
@@ -211,7 +211,7 @@ public sealed partial class WarpTomoSession
     private void UpdateTrainingProgress()
     {
         string output;
-        lock (_sync) output = _dispatchers[Denoiser].InFlight.Values.OfType<TrainTask>().FirstOrDefault()?.Output;
+        lock (_sync) output = _dispatchers[TrainingLane].InFlight.Values.OfType<TrainTask>().FirstOrDefault()?.Output;
         if (output == null || TrainingProgress.TryRead(TrainingProgress.PathFor(output)) is not { } progress) return;
         lock (_sync) if (_models.Pending?.OutputModel == output && progress.Percent != _trainingPercent) { _trainingPercent = progress.Percent; _seriesViewDirty = true; }
     }

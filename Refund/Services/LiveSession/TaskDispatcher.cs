@@ -31,6 +31,17 @@ internal sealed class TaskDispatcher<TTask>
     }
     public IReadOnlyDictionary<string,TTask> InFlight=>_inflight;
     public string LogFile(string id)=>Path.Combine(_logDirectory,id+".log");
+    /// <summary>
+    /// The ids of the tasks workers have claimed and not yet finished, as the queue's running folder lists them now; it
+    /// reads the queue, so outside the session's lock. A queue it cannot read lists none.
+    /// </summary>
+    public HashSet<string> Claimed()
+    {
+        var ids=new HashSet<string>(StringComparer.Ordinal);
+        try{foreach(string file in Directory.EnumerateFiles(_layout.Running,"*.json",SearchOption.AllDirectories))ids.Add(Path.GetFileNameWithoutExtension(file));}
+        catch(Exception ex) when(ex is IOException or UnauthorizedAccessException){}
+        return ids;
+    }
     /// <summary>Writes the task for workers, then records it as in flight: one that cannot be written is not.</summary>
     public void Enqueue(TaskItem task,TTask record){_queue.Enqueue(task);_inflight[task.TaskId]=record;}
     /// <summary>A collected task is no longer in flight.</summary>

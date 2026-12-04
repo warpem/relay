@@ -258,10 +258,9 @@ public sealed partial class WarpTomoSession
             : EstimateSettled() && memberAligns ? WarpTomoCheckpointEffect.OffersReestimate
             : WarpTomoCheckpointEffect.None;
 
-        static string Lane(string stage, bool tilts) => tilts ? Live : stage switch { "import" => "", "match" => Heavy, "export" => Live, _ => StageLane(stage).Lane };
         var order = TiltStages.Select(x => (x.Stage, Tilts: true)).Concat(SeriesChain(settings).Order.Union(chainDraft.Order).OrderBy(stage => Array.IndexOf(SeriesStageNames, stage))
             .Select(stage => (Stage: stage, Tilts: false)));
-        var redo = order.Where(stages.ContainsKey).Select(k => new WarpTomoStageImpact(k.Stage, k.Tilts, Lane(k.Stage, k.Tilts), stages[k].Count)).ToArray();
+        var redo = order.Where(stages.ContainsKey).Select(k => new WarpTomoStageImpact(k.Stage, k.Tilts, RunsOn(k.Stage, k.Tilts), stages[k].Count)).ToArray();
         var left = discards.Select(d => new WarpTomoDiscard(d.Key.Task, d.Key.Tilts, d.Key.Lane, d.Value)).ToArray();
         bool trainingLeftOut = retrains && inFlight.Any(x => x.Task is TrainTask);
         int waiting = waits ? imported.Length : 0, held = holds ? imported.Length - waiting : 0;
@@ -273,11 +272,11 @@ public sealed partial class WarpTomoSession
     private static string TaskLabel(LaneTask task) => task switch
     {
         TiltTask t => string.Join(" → ", t.Stages.Select(x => StageLabel(x.Stage))),
-        SeriesTask s => string.Join(" → ", s.Stages.Select(x => SeriesStageLabel(x.Stage))),
-        MatchTask => SeriesStageLabel("match"),
-        ExportTask => SeriesStageLabel("export"),
-        HandTask => "defocus handedness",
-        TrainTask => "denoiser training",
+        SeriesTask s => string.Join(" → ", s.Stages.Select(x => StageName(x.Stage)).Distinct()),
+        MatchTask => StageName("match"),
+        ExportTask => StageName("export"),
+        HandTask => "Defocus handedness",
+        TrainTask => "Denoiser training",
         _ => task.GetType().Name
     };
 
@@ -384,7 +383,7 @@ public sealed partial class WarpTomoSession
     /// imports it again.
     /// </summary>
     public WarpTomoImpact RedoSeriesFrom(string series, string stage, string by = "") =>
-        RedoSeriesFrom(series, stage, by, $"Made {series} anew from the {(stage == "import" ? "import" : SeriesStageLabel(stage))}");
+        RedoSeriesFrom(series, stage, by, $"Made {series} anew from {StageName(stage)}");
     private WarpTomoImpact RedoSeriesFrom(string series, string stage, string by, string action)
     {
         WarpTomoImpact impact;

@@ -126,13 +126,13 @@ public sealed partial class WarpTomoSession
             // Picks counted since the stages were last decided change the export keys.
             if (_seriesChanged) DecideSeries(Clock());
             settings = Settings;
-            _dispatchers[Live].Withdraw(t => t is ExportTask e && !ExportStillDue(e.Series, e.ImportKey, e.CtfKey, e.Key));
-            var exporting = _dispatchers[Live].InFlight.Values.OfType<ExportTask>().ToArray();
+            _dispatchers[RunsOn("export")].Withdraw(t => t is ExportTask e && !ExportStillDue(e.Series, e.ImportKey, e.CtfKey, e.Key));
+            var exporting = _dispatchers[RunsOn("export")].InFlight.Values.OfType<ExportTask>().ToArray();
             var writing = exporting.Select(e => e.Folder).ToHashSet(StringComparer.Ordinal);
             bool read = _exports.Active;
             forgotten = read ? [] : _forgottenExports.Where(folder => !writing.Contains(folder)).ToArray();
             _forgottenExports.ExceptWith(forgotten);
-            int room = LowPriorityRoom(Live);
+            int room = LowPriorityRoom(RunsOn("export"));
             foreach (var s in _series.Where(s => s.ExportDue && exporting.All(e => e.Series != s)).OrderBy(s => s.ImportedAt))
             {
                 ulong key = s.StageKeys["export"], ctf = s.Completed["ctf"], within = _keyInputs[s].Picks!.WithinKey, base_ = ExportBase(settings, ctf);
@@ -199,7 +199,7 @@ public sealed partial class WarpTomoSession
                 _logger.Warning("Warp Tomo series {Series}: particle export could not be issued: {Error}", plan.Series.Name, error);
             }
             foreach (var (plan, item, task) in ready)
-                if (ExportStillDue(plan.Series, plan.ImportKey, plan.CtfKey, plan.Key)) _dispatchers[Live].Enqueue(item, task);
+                if (ExportStillDue(plan.Series, plan.ImportKey, plan.CtfKey, plan.Key)) _dispatchers[RunsOn("export")].Enqueue(item, task);
                 else _forgottenExports.Add(plan.Folder);
             foreach (var plan in plans.Where(p => ready.All(r => r.Plan != p))) _forgottenExports.Add(plan.Folder);
             _seriesChanged = true; DecideSeries(now);

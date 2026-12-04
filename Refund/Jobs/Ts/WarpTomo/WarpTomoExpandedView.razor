@@ -7,27 +7,125 @@
 @inject DataManager DataManager
 @inject RelaySession RelaySession
 
-@if (!IsInitializing && Session == null && LeaseError != null) { <div class="tomo"><div class="message-bar danger" role="alert"><span>@LeaseError</span></div></div> }
+@if (!IsInitializing && Session == null && LeaseError != null) { <div class="study-page"><div class="warp"><div class="message-bar danger session-problem" role="alert"><span>@LeaseError</span></div></div></div> }
 else if (IsInitializing || Session == null) { <Refund.Components.Jobs.ExpandedView.ExpandedViewLoading /> }
 else {
-var counts = Session.Counts;
-<div class="tomo">
+// Read once per render: the summary walks every series.
+var summary = Session.Summary; var checkpoint = Session.Checkpoint; var denoiser = Session.DenoiserStatus; var picking = Session.Picking;
+var pickingGate = PickingGate(Session, picking);
+<div class="study-page">
+<div class="warp">
     <header class="session-header">
-        <div class="run-state @RunStateClass"><span class="run-label"><i aria-hidden="true"></i>@ExecutionLabel</span></div>
+        <div class="run-state @RunStateClass">
+            <span class="run-label"><i aria-hidden="true"></i>@ExecutionLabel</span>
+            <span class="session-identity" title="@SessionText.IdentityTitle(null, Session.Settings.Input.MovieFolder)">@SessionText.Identity(null, Session.Settings.Input.MovieFolder)</span>
+        </div>
         <dl class="telemetry" aria-label="Session status">
-            <div class="stat"><dt>Last input</dt><dd>@SessionText.Age(Session.LastInputAt)</dd></div>
-            <div class="stat" title="Tilts waiting for processing with the current settings"><dt>Queue</dt><dd>@SessionText.Queue(Session.Running, counts.Pending, counts.Outdated)</dd></div>
-            @if (SessionText.Workers(Job) is { } workers) { <div class="stat @(SessionText.WorkersShort(Job) ? "warning" : "")" title="@SessionText.WorkerDetail(Job)"><dt>Workers</dt><dd>@workers</dd></div> }
-            <div class="stat" title="Tilt movies in the session"><dt>Tilts</dt><dd id="tilt-count">@Session.Tilts.Count.ToString("N0")</dd></div>
-            <div class="stat" title="Tilts with current Motion &amp; CTF results"><dt>Processed</dt><dd>@counts.Processed.ToString("N0")</dd></div>
-            <div class="stat" title="Tilt series imported with their current tilts and settings, of all series"><dt>Series</dt><dd>@Session.Series.Count(s => s.State == WarpTomoSeriesState.Imported).ToString("N0") / @Session.Series.Count.ToString("N0") imported</dd></div>
-            @if (counts.Failed > 0) { <div class="stat danger"><dt>Failed</dt><dd>@counts.Failed.ToString("N0")</dd></div> }
+            <div class="stat @(InputLate ? "warning" : null)" title="Time since the last tilt movie arrived">
+                <dt>Last tilt</dt><dd>@SessionText.Age(Session.LastInputAt)</dd>
+                <dd class="stat-rate" id="tilt-count" title="Tilt movies in the session, those arriving per hour over the last 10 minutes, and those waiting for Motion & CTF">@string.Join(" · ", new[] { $"{summary.Tilts:N0} movies", SessionText.Rate(summary.TiltRate), SessionText.Queue(summary.Running, summary.Pending, summary.Outdated) }.Where(p => p != null))</dd>
+            </div>
+            <div class="stat" title="Tilt series imported with their current tilts and settings">
+                <dt>Series</dt><dd id="series-count">@(summary.Series == 0 ? "—" : $"{summary.Imported:N0} imported")</dd>
+                <dd class="stat-rate @(summary.Held > 0 ? "attention" : null)">@SeriesLine(summary)</dd>
+            </div>
+            <div class="stat">
+                <dt>Tomograms</dt><dd id="tomogram-count">@(summary.Tomograms > 0 ? summary.Tomograms.ToString("N0") : "—")</dd>
+                <dd class="stat-rate">@(summary.LastTomogramAt is { } t ? $"latest {SessionText.Age(t)}" : " ")</dd>
+            </div>
+            <div class="stat">
+                <dt>Denoiser</dt><dd>@(!denoiser.Enabled ? "off" : denoiser.Version > 0 ? $"v{denoiser.Version}" : "—")</dd>
+                <dd class="stat-rate">@DenoiserLine(denoiser)</dd>
+            </div>
+            <div class="stat" title="Picks within the applied score bounds of the series not excluded">
+                <dt>Particles</dt><dd id="particle-count">@(summary.Particles?.ToString("N0") ?? "—")</dd>
+                <dd class="stat-rate @(ParticleAttention ? "attention" : null)">@ParticleLine(Session, picking)</dd>
+            </div>
+            @if (checkpoint.Phase != WarpTomoCheckpointPhase.Manual)
+            {
+                <div class="stat checkpoint @CheckpointTone(checkpoint)" title="@CheckpointTitle(checkpoint)">
+                    <dt>Checkpoint</dt>
+                    <dd><span class="status-chip"><i aria-hidden="true"></i>@CheckpointText(checkpoint)</span></dd>
+                    <dd class="stat-rate">@(checkpoint.Holds && summary.Held > 0 ? $"holds {summary.Held:N0} series" : " ")</dd>
+                </div>
+            }
+            @if (summary.FailedSeries.Count > 0 || summary.Failed > 0)
+            {
+                <div class="stat danger" title="@FailedTitle(summary)">
+                    <dt>Failed</dt>
+                    <dd>
+                        @if (summary.FailedSeries.Count > 0) { <button class="error-link" @onclick="@(() => ShowFailures("failed"))" title="Show the failed series">@summary.FailedSeries.Count.ToString("N0") series</button> }
+                        else { <button class="error-link" @onclick="@(() => ShowFailures("failed-tilts"))" title="Show the series with failed tilt movies">@TiltMovies(summary.Failed)</button> }
+                    </dd>
+                    <dd class="stat-rate">@FailedLine(summary)</dd>
+                </div>
+            }
         </dl>
-        <FluentSelect TOption="SelectOption<string>" TValue="string" Items="QueueOptions" OptionText="@(q => q.Text)" OptionValue="@(q => q.Value)" Value="@_queueId.ToString()" ValueChanged="@(v => _queueId = int.Parse(v))" Disabled="@(ExecutionActive || !HasWorkerQueues)" Width="200px" aria-label="Live lane worker queue" title="Live lane worker queue" />
+        <div class="worker-controls">
+            @* The queue can change only while stopped; running, each lane's popover names it. *@
+            @if (!ExecutionActive)
+            {
+                <FluentSelect TOption="SelectOption<string>" TValue="string" Items="QueueOptions" OptionText="@(q => q.Text)" OptionValue="@(q => q.Value)" Value="@_queueId.ToString()" ValueChanged="@(v => _queueId = int.Parse(v))" Disabled="@(!HasWorkerQueues)" Width="180px" aria-label="Worker queue" title="Worker queue" />
+            }
+            <div class="lanes" role="group" aria-label="Workers per lane">
+                @foreach (var lane in Lanes(Session.LaneTasks)) { <WarpTomoLaneControl Lane="lane" Busy="_busy" OnResize="@(size => Resize(lane.Name, size))" /> }
+            </div>
+        </div>
         <SessionRunToggle Active="ExecutionActive" Stopping="Stopping" Busy="_busy" BlockedReason="@StartBlockedReason" OnToggle="ToggleProcessing" />
     </header>
-    @if (!string.IsNullOrEmpty(Session.Problem)) { <div class="message-bar danger" role="alert"><span>@Session.Problem</span></div> }
-    @if (!string.IsNullOrEmpty(_actionError)) { <div class="message-bar danger" role="alert"><span>@_actionError</span></div> }
-    @if (ExecutionActive && !string.IsNullOrWhiteSpace(Job.ExecutionWarning)) { <div class="message-bar warning" role="status"><span>@Job.ExecutionWarning</span></div> }
+    <nav class="workspace-nav" aria-label="Warp Tomo workspace">
+        @foreach (var view in Views)
+        {
+            bool selected = CurrentView == view, disabled = view == "Picking" && pickingGate != null;
+            <span class="tab-slot">
+                <button id="@(view == "Picking" ? _pickingAnchor : null)" class="tab @(selected ? "selected" : null) @(disabled ? "disabled" : null)" aria-current="@(selected ? "page" : null)" aria-disabled="@(disabled ? "true" : null)"
+                        aria-expanded="@(disabled ? (_pickingPopover ? "true" : "false") : null)" title="@(disabled ? pickingGate : null)"
+                        @onclick="@(() => OpenView(view, disabled))" @onkeydown="@(e => { if (e.Key == "Escape") _pickingPopover = false; })">
+                    @ViewLabel(view)
+                    @if (view == "Series" && summary.FailedSeries.Count > 0) { <i class="tab-error" aria-hidden="true"></i> }
+                    @if (view == "Series" && summary.Series > 0) { <span class="tab-count">@summary.Series.ToString("N0")</span> }
+                </button>
+                @if (disabled)
+                {
+                    <RelayPopover AnchorId="@_pickingAnchor" @bind-Opened="_pickingPopover" Style="width:280px">
+                        @if (_pickingPopover) { <div class="tab-popover" role="dialog" aria-label="Inspect picking"><p>@pickingGate</p></div> }
+                    </RelayPopover>
+                }
+            </span>
+        }
+    </nav>
+    @if (CheckpointBarShows(checkpoint, summary))
+    {
+        <div class="message-bar @(checkpoint.Phase == WarpTomoCheckpointPhase.Failed ? "danger" : "warning") session-banner checkpoint-banner" role="status">
+            <strong class="banner-title">@CheckpointBarTitle(checkpoint)</strong>
+            @if (checkpoint.Phase is WarpTomoCheckpointPhase.Collecting or WarpTomoCheckpointPhase.Estimating)
+            {
+                <span class="banner-figure">
+                    <progress max="@checkpoint.Needed" value="@checkpoint.Collected" aria-label="Series aligned for the checkpoint"></progress>
+                    <span>@($"{checkpoint.Collected:N0} of {checkpoint.Needed:N0} aligned")</span>
+                </span>
+            }
+            <span class="banner-text">@CheckpointBarText(checkpoint, summary)</span>
+            @if (checkpoint.Phase == WarpTomoCheckpointPhase.Failed)
+            {
+                <span class="banner-actions"><FluentButton Appearance="ButtonAppearance.Subtle" Disabled="_busy" OnClick="@(() => Run(() => DataManager.RetryWarpTomoDefocusHandedness(RelaySession.User, Job)))">Retry defocus handedness</FluentButton></span>
+            }
+        </div>
+    }
+    @if (!string.IsNullOrEmpty(Session.Problem)) { <div class="message-bar danger session-problem" role="alert"><span>@Session.Problem</span></div> }
+    else if (FailureProblem() is { } failure) { <div class="message-bar danger session-problem" role="alert"><span>@failure</span></div> }
+    @if (ExecutionActive && !string.IsNullOrWhiteSpace(Job.ExecutionWarning)) { <div class="message-bar warning execution-warning" role="status"><span>@Job.ExecutionWarning</span></div> }
+    @if (!string.IsNullOrEmpty(_actionError)) { <div class="message-bar danger action-error" role="alert"><span>@_actionError</span><span class="spacer"></span><FluentButton Appearance="ButtonAppearance.Subtle" OnClick="@(() => _actionError = null)">Dismiss</FluentButton></div> }
+    <main class="workspace @CurrentView.ToLowerInvariant()">
+        @if (CurrentView == "Series")
+        {
+            <WarpTomoSeriesTab Session="Session" State="_seriesState" Commands="_commands" Run="Run" Busy="_busy" Running="Session.Running" />
+        }
+        else
+        {
+            <div class="empty-session"><h2>@ViewLabel(CurrentView)</h2><p>Not available yet.</p></div>
+        }
+    </main>
+</div>
 </div>
 }

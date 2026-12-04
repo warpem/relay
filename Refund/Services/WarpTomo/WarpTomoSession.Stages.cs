@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Text.RegularExpressions;
 using Refund.Services.LiveSession;
 using Refund.Services.Warp;
 using VYaml.Serialization;
@@ -238,11 +240,31 @@ public sealed partial class WarpTomoSession
     {
         "stack" => "import", "align" => "stack", "miss" => "align", "ctf" => missApplied ? "miss" : "align", "reconstruct" => "ctf", _ => null
     };
-    /// <summary>The worker lane each stage runs on, and the stages that share a task: a batch is the leading pending stages of one group.</summary>
+    /// <summary>
+    /// The worker lane each series stage runs on, and the stages that share a task: a batch is the leading pending stages
+    /// of one group. Template matching and particle export are tasks of their own.
+    /// </summary>
     private static (string Lane, int Group) StageLane(string stage) => stage switch
     {
-        "stack" or "align" => (Live, 0), "miss" => (Heavy, 1), "denoise" => (Denoiser, 3), _ => (Live, 2)
+        "stack" or "align" => (Live, 0), "miss" => (Heavy, 1), "denoise" => (Denoiser, 3), "match" => (Heavy, 4), "export" => (Live, 5), _ => (Live, 2)
     };
+    /// <summary>The lane a stage runs on: a tilt's (<see cref="TiltStages"/>) on Live; "" for the import, which the session makes itself.</summary>
+    internal static string RunsOn(string stage, bool tilts = false) => tilts ? Live : stage == "import" ? "" : StageLane(stage).Lane;
+    /// <summary>The lanes of the checkpoint's defocus handedness estimate and of denoiser training.</summary>
+    private const string HandLane = Live, TrainingLane = Denoiser;
+    /// <summary>
+    /// What <paramref name="lane"/> runs with <paramref name="settings"/>, as its workers' popover lists it: the steps of
+    /// its stages that are on, in pipeline order, then the defocus handedness estimate or denoiser training it makes.
+    /// </summary>
+    public static string LaneRuns(WarpTomoSettings settings, string lane)
+    {
+        var on = SeriesChain(settings).Order;
+        var steps = Steps.Where(step => step.Key == "tilts" ? RunsOn("", tilts: true) == lane : step.Stages.Any(stage => on.Contains(stage) && RunsOn(stage) == lane))
+            .Select(step => step.Name).ToList();
+        if (lane == HandLane) steps.Add("Defocus handedness");
+        if (lane == TrainingLane && settings.Denoising.Enabled) steps.Add("Denoiser training");
+        return string.Join(", ", steps);
+    }
     /// <summary>Under the lock: the tasks a lane holds at once, two per worker process and one more, at least 4.</summary>
     private int LaneCapacity(string lane) => Math.Max(4, 2 * (WorkerProcesses?.Invoke(lane) ?? 0) + 1);
     /// <summary>
@@ -267,11 +289,6 @@ public sealed partial class WarpTomoSession
     /// </summary>
     private DateTime? FailureRetryAt(WarpTomoStageFailure earlier, ulong key, bool transient, bool missing) =>
         transient && !(missing && earlier is { RetryAt: not null } e && e.Key == key) ? Clock() + StageRetryInterval : null;
-    private static string SeriesStageLabel(string stage) => stage switch
-    {
-        "stack" => "stack", "align" => "alignment", "miss" => "MissAlignment", "ctf" => "CTF", "reconstruct" => "reconstruction", "thumbnail" => "thumbnail",
-        "denoise" => "denoising", "match" => "template matching", "export" => "particle export", _ => stage
-    };
     private string MissConfigDirectory => Path.Combine(Identity.SessionDirectory, "missalignment");
     /// <summary>One file per configuration, so a task waiting for a worker keeps the one it was issued with.</summary>
     private string MissConfigPath(string config) => Path.Combine(MissConfigDirectory, $"infer-{StageKey.Fingerprint(config):x16}.yaml");
@@ -297,9 +314,11 @@ public sealed partial class WarpTomoSession
     /// Deletes what the aligners left in a series' tilt-stack folder, everything but the stack, its tilt angles and its
     /// thumbnails, so that the alignment imported next is the one just made.
     /// </summary>
+    /// <summary>The series' tilt-stack folder, where the aligner works.</summary>
+    private string AlignerDirectory(string name) => Path.Combine(SeriesDirectory, TiltSeries.TiltStackDirName, name);
     private void DeleteAlignerFiles(string name)
     {
-        string directory = Path.Combine(SeriesDirectory, TiltSeries.TiltStackDirName, name);
+        string directory = AlignerDirectory(name);
         if (!Directory.Exists(directory)) return;
         var keep = new HashSet<string>(StringComparer.Ordinal) { name + ".st", name + ".rawtlt", TiltSeries.TiltStackThumbnailDirName };
         foreach (var entry in new DirectoryInfo(directory).EnumerateFileSystemInfos())
@@ -334,7 +353,7 @@ public sealed partial class WarpTomoSession
             var room = Lanes.ToDictionary(l => l.Name, l => SeriesRoom(l.Name));
             var candidates = _series.Where(s => s.State == WarpTomoSeriesState.Imported && s.ActiveStage.Length == 0 && s.PendingStages.Length > 0)
                 .Select(s => (Series: s, Redenoise: s.PendingStages[0] == "denoise" && Redenoising(s, settings))).OrderBy(c => c.Redenoise).ThenBy(c => c.Series.ImportedAt).ToArray();
-            var denoising = _dispatchers[Denoiser].InFlight.Values.OfType<SeriesTask>().Where(t => t.Model > 0).ToArray();
+            var denoising = _dispatchers[RunsOn("denoise")].InFlight.Values.OfType<SeriesTask>().Where(t => t.Model > 0).ToArray();
             int redenoiseRoom = denoising.Any(t => !t.Redenoise) || candidates.Any(c => c.Series.PendingStages[0] == "denoise" && !c.Redenoise) ? 0
                 : Math.Max(1, WorkerProcesses?.Invoke(Denoiser) ?? 0) - denoising.Count(t => t.Redenoise);
             foreach (var (s, redenoise) in candidates)
@@ -362,7 +381,7 @@ public sealed partial class WarpTomoSession
                 if (stages.Contains("reconstruct")) { s.TomogramPath = ""; s.Halves = null; }
                 if (stages.Contains("reconstruct") || stages.Contains("thumbnail")) s.ThumbnailPath = "";
             }
-            if (_handDue is { } due && !_dispatchers[Live].InFlight.Values.Any(t => t is HandTask))
+            if (_handDue is { } due && !_dispatchers[HandLane].InFlight.Values.Any(t => t is HandTask))
             {
                 hand = due; generation = _checkpoint.Generation;
                 handMembers = due.Members.Select(name => _series.First(x => x.Name == name)).Select(x => (x, x.Completed["import"])).ToArray();
@@ -500,10 +519,10 @@ public sealed partial class WarpTomoSession
                 if (!ImportCurrent(s, plan.ImportKey) || s.ActiveStage.Length > 0 || !plan.Stages.All(stage => s.StageKeys.TryGetValue(stage, out ulong key) && key == plan.Keys[stage])
                     || plan.Model > 0 && (plan.Model != _models.Version || plan.ModelFile != _models.CurrentFile)) continue;
                 _dispatchers[plan.Lane].Enqueue(item, task);
-                s.ActiveStage = string.Join(" → ", plan.Stages.Select(SeriesStageLabel));
+                s.ActiveStage = string.Join(" → ", plan.Stages.Select(StageName).Distinct());
             }
             if (handItem != null && hand is { } issued && _handDue is { } due && due.Inputs == issued.Inputs && _checkpoint.Generation == generation)
-                _dispatchers[Live].Enqueue(handItem, new HandTask(generation, issued.Inputs, HandOutputPath(generation, issued.Inputs)));
+                _dispatchers[HandLane].Enqueue(handItem, new HandTask(generation, issued.Inputs, HandOutputPath(generation, issued.Inputs)));
             DecideSeries(now);
         }
     }
@@ -514,7 +533,7 @@ public sealed partial class WarpTomoSession
     /// version's file is gone (<see cref="ModelGone"/>) waits for the next version instead.
     /// </summary>
     private sealed record StageOutcome(TaskStage Stage, string Error, bool Transient = false, double? AxisDegrees = null, string AxisProblem = "", WarpTomoMissOutcome Miss = null,
-        bool ModelGone = false);
+        bool ModelGone = false, double? CtfResolutionAngstrom = null, double? DefocusMicrometer = null, double? ResidualNanometer = null);
 
     /// <summary>
     /// Collects the series and checkpoint tasks workers finished: what each stage left is read and checked outside the
@@ -603,11 +622,13 @@ public sealed partial class WarpTomoSession
                         SaveSnapshot(name, "stack"); outcomes.Add(new(stage, null)); break;
                     case "align":
                         var (axis, problem) = ImportAlignment(path, task.Settings);
+                        // Read before the aligner's files go.
+                        double? residual = AlignmentResidualNanometer(AlignerDirectory(name));
                         SaveSnapshot(name, "align");
                         if (task.Settings.Alignment.DeleteIntermediateFiles)
                             try { DeleteAlignerFiles(name); }
                             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { _logger.Warning(ex, "Warp Tomo could not delete the aligner's files of {Series}", name); }
-                        outcomes.Add(new(stage, null, AxisDegrees: axis, AxisProblem: problem ?? "")); break;
+                        outcomes.Add(new(stage, null, AxisDegrees: axis, AxisProblem: problem ?? "", ResidualNanometer: residual)); break;
                     case "miss":
                         var result = MissAlignmentResult.Load(task.Outputs.MissResult) ?? throw new InvalidDataException("MissAlignment's result is empty.");
                         var miss = new WarpTomoMissOutcome(result.StepsTotal, result.StepsFailed, result.FailedSteps, result.MedianCorrectionAngstrom, result.Error ?? "");
@@ -616,7 +637,9 @@ public sealed partial class WarpTomoSession
                     case "ctf":
                         var series = new TiltSeries(path); series.ThrowIfMetaUnreadable();
                         if (series.OptionsCTF == null) throw NotWritten("the tilt-series CTF");
-                        SaveSnapshot(name, "ctf"); outcomes.Add(new(stage, null)); break;
+                        SaveSnapshot(name, "ctf");
+                        var (resolution, defocus) = CtfReadings(series);
+                        outcomes.Add(new(stage, null, CtfResolutionAngstrom: resolution, DefocusMicrometer: defocus)); break;
                     case "reconstruct":
                         if (!File.Exists(task.Outputs.Tomogram)) throw NotWritten("the tomogram");
                         if (task.Outputs.Halves.FirstOrDefault(h => !File.Exists(h)) is { } half) throw NotWritten("the half-tomogram " + Path.GetFileName(half));
@@ -663,6 +686,58 @@ public sealed partial class WarpTomoSession
         return TiltAxisConsensus.MemberAxis(series);
     }
 
+    /// <summary>
+    /// The mean residual error IMOD's tiltalign reported (nm), its last fit's, from the align.log an Etomo alignment
+    /// leaves in <paramref name="alignerDirectory"/>; null without one (AreTomo reports none), or in other units.
+    /// </summary>
+    internal static double? AlignmentResidualNanometer(string alignerDirectory)
+    {
+        string log = Path.Combine(alignerDirectory, "align.log");
+        if (!File.Exists(log)) return null;
+        double? residual = null;
+        foreach (string line in File.ReadLines(log))
+            if (ResidualLine().Match(line) is { Success: true } m && double.TryParse(m.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double value)) residual = value;
+        return residual;
+    }
+    [GeneratedRegex(@"Residual error mean and sd:\s*([-+0-9.eE]+)\s+[-+0-9.eE]+\s*\(?nm\)?", RegexOptions.IgnoreCase)]
+    private static partial Regex ResidualLine();
+
+    /// <summary>
+    /// A tilt-series CTF fit's resolution (Å) and its defocus at the tilt nearest 0° (µm), as the series' metadata holds
+    /// them; each null where it holds none.
+    /// </summary>
+    internal static (double? ResolutionAngstrom, double? DefocusMicrometer) CtfReadings(TiltSeries series)
+    {
+        double? resolution = series.CTFResolutionEstimate > 0 ? (double)series.CTFResolutionEstimate : null;
+        if (series.NTilts == 0 || series.GridCTFDefocus is not { } grid) return (resolution, null);
+        int untilted = Enumerable.Range(0, series.NTilts).MinBy(t => Math.Abs(series.Angles[t]));
+        float defocus = grid.FlatValues.Length > untilted ? grid.FlatValues[untilted] : float.NaN;
+        return (resolution, float.IsFinite(defocus) && defocus != 0 ? defocus : null);
+    }
+    /// <summary>
+    /// While restoring: the CTF readings of series whose state has a fitted CTF without them, as states saved before the
+    /// session kept them (with an unknown defocus saved as 0), read from the series' metadata; a series whose metadata
+    /// cannot be read keeps none.
+    /// </summary>
+    private void BackfillCtfReadings()
+    {
+        foreach (var s in _series.Where(s => s.Completed.ContainsKey("ctf") && s.CtfResolutionAngstrom == null && s.DefocusMicrometer is null or 0))
+        {
+            var saved = (s.CtfResolutionAngstrom, s.DefocusMicrometer);
+            s.DefocusMicrometer = null;
+            try
+            {
+                var series = new TiltSeries(SeriesPath(s.Name)); series.ThrowIfMetaUnreadable();
+                (s.CtfResolutionAngstrom, s.DefocusMicrometer) = CtfReadings(series);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or System.Xml.XmlException)
+            {
+                _logger.Warning(ex, "Warp Tomo could not read the CTF of series {Series}", s.Name);
+            }
+            if ((s.CtfResolutionAngstrom, s.DefocusMicrometer) != saved) _stateFile.MarkChanged();
+        }
+    }
+
     /// <summary>Under the lock: the series is still the session's, imported under <paramref name="importKey"/>.</summary>
     private bool ImportCurrent(WarpTomoSeries s, ulong importKey) => _series.Contains(s) && s.Completed.TryGetValue("import", out ulong import) && import == importKey;
     /// <summary>
@@ -707,10 +782,11 @@ public sealed partial class WarpTomoSession
             if (s.StageFailure?.Stage == stage.Stage) s.StageFailure = null;
             switch (stage.Stage)
             {
-                case "align": s.AlignedAt = now; s.AlignedAxisDegrees = outcome.AxisDegrees; s.AlignedAxisProblem = outcome.AxisProblem; break;
+                case "align": s.AlignedAt = now; s.AlignedAxisDegrees = outcome.AxisDegrees; s.AlignedAxisProblem = outcome.AxisProblem; s.AlignedResidualNanometer = outcome.ResidualNanometer; break;
                 case "miss": s.Miss = outcome.Miss; break;
+                case "ctf": s.CtfResolutionAngstrom = outcome.CtfResolutionAngstrom; s.DefocusMicrometer = outcome.DefocusMicrometer; break;
                 case "reconstruct":
-                    s.TomogramPath = task.Outputs.Tomogram;
+                    s.TomogramPath = task.Outputs.Tomogram; s.ReconstructedAt = now;
                     s.Halves = task.Settings.Denoising.Enabled ? task.Settings.Reconstruction.HalvesFrom : null; break;
                 case "thumbnail": s.ThumbnailPath = task.Outputs.Thumbnail; break;
                 case "denoise":
@@ -730,7 +806,7 @@ public sealed partial class WarpTomoSession
         {
             var s = SeriesNamed(series);
             if (s.StageFailure is not { } failure) throw new InvalidOperationException($"No stage of {series} failed.");
-            s.StageFailure = null; RecordSeriesAction(by, $"Retried the {SeriesStageLabel(failure.Stage)} of {series}", WarpTomoImpact.None);
+            s.StageFailure = null; RecordSeriesAction(by, $"Retried {StageName(failure.Stage)} of {series}", WarpTomoImpact.None);
             _seriesChanged = _seriesViewDirty = true; Commanded(); PublishSetup();
         }
         Publish();
@@ -751,8 +827,8 @@ public sealed partial class WarpTomoSession
     /// </summary>
     private void ClearSeriesResults(WarpTomoSeries s)
     {
-        s.AlignedAt = null; s.AlignedAxisDegrees = null; s.AlignedAxisProblem = ""; s.Miss = null; s.StageFailure = null; s.TomogramPath = s.ThumbnailPath = "";
-        s.Halves = null; ForgetDenoised(s); ForgetMatching(s);
+        s.AlignedAt = null; s.AlignedAxisDegrees = null; s.AlignedAxisProblem = ""; s.AlignedResidualNanometer = null; s.Miss = null; s.StageFailure = null; s.TomogramPath = s.ThumbnailPath = "";
+        s.CtfResolutionAngstrom = s.DefocusMicrometer = null; s.ReconstructedAt = null; s.Halves = null; ForgetDenoised(s); ForgetMatching(s);
     }
     /// <summary>Under the lock: makes the stage whose metadata snapshot is gone or unreadable anew, with the stages made from it.</summary>
     private void RedoFrom(WarpTomoSeries s, string stage)

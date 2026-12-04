@@ -5,10 +5,12 @@ using System.Text.Json;
 using Refund.Configuration;
 using Refund.DataModel;
 using Refund.Jobs.Fs.Warp;
+using Refund.Jobs.Ts.WarpTomo;
 using Refund.JobQueues;
 using Refund.JobExecution;
 using Refund.Services.Core.DataManager;
 using Refund.Services.Warp;
+using Refund.Services.WarpTomo;
 
 // Load the already-built application, rather than rebuilding or starting a second web host.
 string buildDirectory = Path.GetFullPath(args[0]);
@@ -32,6 +34,8 @@ static async Task Seed(string bootstrapFile)
     bool real = config.TryGetProperty("settings", out var overrides) && overrides.ValueKind == JsonValueKind.Object;
     int poolSize = config.TryGetProperty("pool", out var pool) ? pool.GetProperty("size").GetInt32() : 1;
     int perDevice = config.TryGetProperty("pool", out pool) ? pool.GetProperty("perDevice").GetInt32() : 1;
+    // Tilt-series mode: a Warp Tomo session on mock workers, its tilt movies and mdocs written by the launcher.
+    bool tomo = config.TryGetProperty("tomo", out var tilts) && tilts.ValueKind == JsonValueKind.Object;
     string label = real ? "GPU test" : "MOCK";
     var paths = new RelayConfiguration
     {
@@ -47,7 +51,7 @@ static async Task Seed(string bootstrapFile)
         if (manager.Users.Count != 0 || manager.Projects.Count != 0)
             throw new InvalidOperationException("Bootstrap requires an empty development state; existing collections are never replaced.");
         var user = await manager.CreateUser(new User { Username = username, Name = $"Warp {label} development", Role = UserRole.Admin, PasswordHash = User.HashPassword(password) });
-        var project = await manager.CreateProject(user, new Project { Alias = $"{label} · Warp development" });
+        var project = await manager.CreateProject(user, new Project { Alias = $"{label} · Warp {(tomo ? "Tomo " : "")}development" });
         var space = await manager.CreateSpace(user, project, new Space { Alias = $"{label} · local workers", RootDirectory = Path.Combine(state, "space") });
         var view = space.Views.FirstOrDefault() ?? await manager.CreateView(user, space, new View { Alias = "Sessions" });
         var queueTemplate = new ClusterQueue
@@ -71,17 +75,43 @@ static async Task Seed(string bootstrapFile)
         if (probe.Kind != BackendObservationKind.Canceled)
             throw new InvalidOperationException($"Development scheduler preflight expected Canceled, got {probe.Kind}.");
         var queue = await manager.CreateClusterQueue(queueTemplate);
-        var job = (ReadOnlyWarpJob)await manager.CreateJob(user, view, WarpJob.GuidString);
-        var settings = real
-            ? Overlay(new WarpSettings { Preset = "GPU test · local workers" }, overrides)
-            : new WarpSettings
+        int jobId;
+        if (tomo)
+        {
+            var job = (ReadOnlyWarpTomoJob)await manager.CreateJob(user, view, WarpTomoJob.GuidString);
+            int minimum = tilts.GetProperty("minimumTilts").GetInt32();
+            await manager.ApplyWarpTomoSettings(user, job, new WarpTomoSettings
             {
-                Preset = "MOCK · local development", InputPath = Path.Combine(state, "input"), InputPattern = "*.mrc",
-                Pixel = 2, TargetPixelSize = 2, TotalDose = 40, TrainCount = 4,
-                TrainingEpochs = 10, Diameter = 80, Box = 64, PickingEnabled = true, FitThickness = true
-            };
-        await manager.ApplyWarpSettings(user, job, settings);
-        await manager.ConfigureLiveSessionWorkers(user, job, queue.Id, poolSize, perDevice, 2);
+                Input = new() { MovieFolder = Path.Combine(state, "input"), MoviePattern = "*.mrc", MovieSubfolders = true, MdocSubfolders = true },
+                Microscope = new() { PixelSizeAngstrom = 1, BinnedPixelSizeAngstrom = 2, DosePerTiltElectronsPerA2 = 2.5m },
+                MotionAndCtf = new() { CtfHighResolutionAngstrom = 5, CtfWindowPx = 64 },
+                Completion = new() { MinimumTilts = minimum, QuietFloorMinutes = .05m },
+                Import = new() { TomogramXAngstrom = 256, TomogramYAngstrom = 256, TomogramZAngstrom = 256, MinUsableTilts = 3 },
+                Alignment = new() { AlignmentPixelSizeAngstrom = 4 },
+                Checkpoint = new() { SeriesForEstimate = 2 },
+                Reconstruction = new() { PixelSizeAngstrom = 4 },
+                Denoising = new() { FirstTrainingAfterTomograms = 3, RetrainEveryTomograms = 4, TrainingIterations = 100 }
+            });
+            await manager.ConfigureLiveSessionWorkers(user, job, queue.Id, poolSize, perDevice, 2, WarpTomoSession.Live);
+            foreach (string lane in new[] { WarpTomoSession.Heavy, WarpTomoSession.Denoiser })
+                await manager.ConfigureLiveSessionWorkers(user, job, null, 1, 1, 4, lane);
+            jobId = job.Id;
+        }
+        else
+        {
+            var job = (ReadOnlyWarpJob)await manager.CreateJob(user, view, WarpJob.GuidString);
+            var settings = real
+                ? Overlay(new WarpSettings { Preset = "GPU test · local workers" }, overrides)
+                : new WarpSettings
+                {
+                    Preset = "MOCK · local development", InputPath = Path.Combine(state, "input"), InputPattern = "*.mrc",
+                    Pixel = 2, TargetPixelSize = 2, TotalDose = 40, TrainCount = 4,
+                    TrainingEpochs = 10, Diameter = 80, Box = 64, PickingEnabled = true, FitThickness = true
+                };
+            await manager.ApplyWarpSettings(user, job, settings);
+            await manager.ConfigureLiveSessionWorkers(user, job, queue.Id, poolSize, perDevice, 2);
+            jobId = job.Id;
+        }
         // DataManager has no public flush operation. Flush only its normal repositories;
         // no synthetic processing state, results, worker receipts, or catalog rows are injected.
         foreach (string field in new[] { "_userRepository", "_dataRepository" })
@@ -89,8 +119,8 @@ static async Task Seed(string bootstrapFile)
             object repository = typeof(DataManager).GetField(field, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(manager)!;
             repository.GetType().GetMethod("SaveChanges", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(repository, new object?[] { null });
         }
-        string route = $"/P{project.Id}/S{space.Id}/V{view.Id}/J{job.Id}";
-        File.WriteAllText(Path.Combine(state, "bootstrap-result.json"), JsonSerializer.Serialize(new { route, projectId = project.Id, spaceId = space.Id, jobId = job.Id, queueId = queue.Id }));
+        string route = $"/P{project.Id}/S{space.Id}/V{view.Id}/J{jobId}";
+        File.WriteAllText(Path.Combine(state, "bootstrap-result.json"), JsonSerializer.Serialize(new { route, projectId = project.Id, spaceId = space.Id, jobId, queueId = queue.Id }));
         Console.WriteLine($"Initialized empty {label} session " + route);
     }
     finally { await manager.ShutdownAsync(); }

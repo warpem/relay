@@ -371,11 +371,13 @@ public sealed partial class WarpTomoMockWorkerTests
         f.AddWorker("live", "--mock-hold-file", holdExport);
         f.AddWorker("heavy", "--mock-hold-file", holdMatch);
         await f.UntilAsync(() => Claimed(f, "heavy"), 120);
+        // The claimed matching runs: its lane counts it as running, not waiting, and so does the series' step.
+        await f.UntilAsync(() => f.Session.LaneTasks.GetValueOrDefault(WarpTomoSession.Heavy) == (0, 1) && Named(f, "A").Steps["match"] == WarpTomoStageStatus.Running, 30);
         var a = Named(f, "A");
         ulong matchKey = a.StageKeys["match"];
         var settings = f.Session.Settings;
         var impact = f.Session.Apply(settings with { TemplateMatching = settings.TemplateMatching with { LowpassSigmaNyquist = .2m } });
-        Assert.Equal(new WarpTomoDiscard("template matching", false, "Heavy", 1), Assert.Single(impact.Discards));
+        Assert.Equal(new WarpTomoDiscard("Template matching", false, "Heavy", 1), Assert.Single(impact.Discards));
         File.Delete(holdMatch);
         await f.UntilAsync(() => AllMatched(f, 1) && Finished(Named(f, "A")), 120);
         a = Named(f, "A");
@@ -388,7 +390,7 @@ public sealed partial class WarpTomoMockWorkerTests
         ulong exportKey = Named(f, "A").StageKeys["export"];
         settings = f.Session.Settings;
         impact = f.Session.Apply(settings with { ParticleExport = settings.ParticleExport with { BoxPx = 48 } });
-        Assert.Equal(new WarpTomoDiscard("particle export", false, "Live", 1), Assert.Single(impact.Discards));
+        Assert.Equal(new WarpTomoDiscard("Particle export", false, "Live", 1), Assert.Single(impact.Discards));
         File.Delete(holdExport);
         await f.UntilAsync(() => Exported(Named(f, "A")) && Named(f, "A").Completed["export"] != exportKey, 120);
         Assert.Equal(Named(f, "A").StageKeys["export"], Named(f, "A").Completed["export"]);
@@ -407,7 +409,7 @@ public sealed partial class WarpTomoMockWorkerTests
         string claimed = Directory.GetDirectories(Path.Combine(f.Identity.SessionDirectory, "checkpoint"), "defocus-handedness-*").Single();
         var settings = f.Session.Settings;
         var impact = f.Session.Apply(settings with { MotionAndCtf = settings.MotionAndCtf with { CtfHighResolutionAngstrom = 6 } });
-        Assert.Contains(new WarpTomoDiscard("defocus handedness", false, "Live", 1), impact.Discards);
+        Assert.Contains(new WarpTomoDiscard("Defocus handedness", false, "Live", 1), impact.Discards);
         // The handedness is being estimated already, so the change only holds the series a while longer.
         Assert.Equal((WarpTomoCheckpointEffect.None, 2), (impact.Checkpoint, impact.HeldSeries));
         await f.UntilAsync(() => f.Session.Checkpoint.Phase == WarpTomoCheckpointPhase.Settled && f.Session.Series.All(Finished), 240);

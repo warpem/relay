@@ -111,10 +111,10 @@ public sealed record WarpTomoPickingState
 /// <summary>
 /// The picking as published: the histograms over every tomogram with current matching that is not excluded, their count
 /// and picks, the score bounds, and their picks within the applied ones (null while none are applied, or a tomogram is
-/// not counted under them yet).
+/// not counted under them yet); and the tomograms with current matching whose series is excluded.
 /// </summary>
 public sealed record WarpTomoPickingStatus(WarpTomoPickAxis Score, WarpTomoPickAxis Depth, WarpTomoPickAxis Amplitude, int Tomograms, long Picks,
-    WarpTomoScoreBounds Draft, WarpTomoScoreBounds Applied, WarpTomoScoreBounds Kept, long? PicksWithinBounds)
+    WarpTomoScoreBounds Draft, WarpTomoScoreBounds Applied, WarpTomoScoreBounds Kept, long? PicksWithinBounds, int ExcludedTomograms)
 {
-    public static readonly WarpTomoPickingStatus Empty = new(new(1, []), new(1, []), new(1, []), 0, 0, new(), null, null, null);
+    public static readonly WarpTomoPickingStatus Empty = new(new(1, []), new(1, []), new(1, []), 0, 0, new(), null, null, null, 0);
 }

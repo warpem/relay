@@ -234,7 +234,7 @@ public sealed partial class WarpTomoSession
     {
         var p = _picking; var totalled = p.Members.Where(m => m.InTotals).ToArray();
         _pickingStatus = new(new(p.ScoreMaximum, (int[])_scoreCounts.Clone()), new(p.DepthMaximum, (int[])_depthCounts.Clone()), new(p.AmplitudeMaximum, (int[])_amplitudeCounts.Clone()),
-            totalled.Length, totalled.Sum(m => (long)m.Picks), p.Draft, p.Applied, p.Kept, CountedWithinBounds(totalled));
+            totalled.Length, totalled.Sum(m => (long)m.Picks), p.Draft, p.Applied, p.Kept, CountedWithinBounds(totalled), p.Members.Count - totalled.Length);
     }
     /// <summary>Under the lock: the picks within the applied bounds of the members given, once each is counted under them; null otherwise.</summary>
     private long? CountedWithinBounds(IEnumerable<WarpTomoPickMember> members)

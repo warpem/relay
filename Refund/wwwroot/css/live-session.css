@@ -1,0 +1,137 @@
+/* The design layer every live session view shares (Warp, Warp Tomo): tokens, type scale, the session header, the
+   workspace tabs, message bars and the common controls. A view's markup is .study-page > .warp; each rule here has the
+   specificity its view-scoped form would have, so a view's own scoped CSS overrides it as it would its own rules. Child
+   components inherit the custom properties. Everything is expressed in Fluent tokens so light and dark themes follow
+   Relay. */
+
+.study-page { container-type: inline-size; min-height: 100%; display: flex; flex-direction: column; }
+
+.study-page .warp {
+    /* Spacing on a 4px grid. */
+    --w-space-xs: 4px; --w-space-s: 8px; --w-space-m: 12px; --w-space: 16px; --w-space-l: 24px;
+    /* Three text sizes: body/controls, secondary, section titles. Fluent's own tokens are the source. */
+    --w-text: var(--fontSizeBase300); --w-text-s: var(--fontSizeBase200); --w-text-l: var(--fontSizeBase400);
+    --w-rule: var(--colorNeutralStroke2);
+    --w-muted: var(--colorNeutralForeground3);
+    --w-surface: var(--colorNeutralBackground1);
+    --w-bar: var(--colorNeutralBackground2);
+    /* Micrographs, tomograms and spectra sit on the same dark well in both themes. */
+    --w-well: #1f1f1f;
+    --w-ok: var(--colorStatusSuccessForeground1);
+    --w-warn: var(--colorStatusWarningForeground1); --w-warn-bg: var(--colorStatusWarningBackground1); --w-warn-line: var(--colorStatusWarningBorder1, var(--colorStatusWarningForeground1));
+    --w-bad: var(--colorStatusDangerForeground1); --w-bad-bg: var(--colorStatusDangerBackground1); --w-bad-line: var(--colorStatusDangerBorder1, var(--colorStatusDangerForeground1));
+    --w-selected-bg: var(--colorBrandBackground2); --w-selected-fg: var(--colorBrandForeground1);
+    --highlight-bg: var(--colorBrandBackground);
+    --text-secondary: var(--w-muted);
+
+    flex: 1; display: flex; flex-direction: column; min-width: 0;
+    background: var(--w-surface); color: var(--colorNeutralForeground1);
+    font-family: var(--fontFamilyBase); font-size: var(--w-text); line-height: var(--lineHeightBase300);
+    font-variant-numeric: tabular-nums;
+}
+
+/* Wall displays at the microscope: scale Fluent's tokens so components grow with the text. */
+@container (min-width: 2000px) {
+    .study-page .warp {
+        --fontSizeBase200: 14px; --lineHeightBase200: 20px;
+        --fontSizeBase300: 16px; --lineHeightBase300: 22px;
+        --fontSizeBase400: 18px; --lineHeightBase400: 26px;
+        --w-space: 24px; --w-space-l: 32px; --w-space-m: 16px;
+    }
+}
+
+/* Base element rules for the view and every child component. */
+.study-page .warp h1, .study-page .warp h2, .study-page .warp h3, .study-page .warp p, .study-page .warp dl, .study-page .warp dd { margin: 0; }
+.study-page .warp dt { font-weight: 400; }
+.study-page .warp h2 { font-size: var(--w-text-l); line-height: var(--lineHeightBase400); font-weight: 600; }
+.study-page .warp h3 { font-size: var(--w-text); line-height: var(--lineHeightBase300); font-weight: 600; }
+.study-page .warp button { font: inherit; }
+.study-page .warp :focus-visible { outline: 2px solid var(--colorStrokeFocus2); outline-offset: 1px; }
+.study-page .warp .spacer { flex: 1; min-width: 0; }
+
+/* ---------- Session header: run state, telemetry, workers, primary action ---------- */
+
+.warp .session-header {
+    display: flex; align-items: center; flex-wrap: wrap; gap: var(--w-space-s) var(--w-space-l);
+    padding: var(--w-space-m) var(--w-space); background: var(--w-bar); border-bottom: 1px solid var(--w-rule);
+}
+.warp .run-state { display: flex; flex-direction: column; min-width: 128px; }
+.warp .run-label { display: flex; align-items: center; gap: var(--w-space-s); font-size: var(--w-text-l); line-height: var(--lineHeightBase400); font-weight: 600; }
+.warp .run-label i { position: relative; width: 10px; height: 10px; border-radius: 50%; background: var(--colorNeutralForeground4); flex: none; }
+.warp .running .run-label i { background: var(--w-ok); }
+.warp .running .run-label i::after {
+    content: ""; position: absolute; inset: -4px; border-radius: 50%; border: 2px solid var(--w-ok); opacity: 0;
+    animation: warp-pulse 2.4s ease-out infinite;
+}
+.warp .pending .run-label i { background: var(--w-warn); }
+.warp .failed .run-label i { background: var(--w-bad); }
+@keyframes warp-pulse { 0% { transform: scale(.6); opacity: .6; } 100% { transform: scale(1.4); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .warp .running .run-label i::after { animation: none; } }
+.warp .session-identity { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--w-text-s); color: var(--w-muted); }
+
+.warp .telemetry { display: flex; flex-wrap: nowrap; gap: var(--w-space-l); margin: 0; flex: 1; min-width: 0; }
+.warp .stat { display: flex; flex-direction: column; min-width: 0; }
+.warp .stat dt { font-size: var(--w-text-s); color: var(--w-muted); white-space: nowrap; }
+.warp .stat dd { margin: 0; font-weight: 600; white-space: nowrap; }
+/* A figure's second line (rate, detail); kept while empty so the header does not jump. */
+.warp .stat dd.stat-rate { font-size: var(--w-text-s); font-weight: 400; color: var(--w-muted); }
+.warp .stat.warning dd, .warp .stat.warning dt { color: var(--w-warn); }
+.warp .stat.danger dd, .warp .stat.danger dt { color: var(--w-bad); }
+.warp .error-link { border: 0; padding: 0; background: none; color: inherit; font-weight: inherit; cursor: pointer; text-align: left; }
+.warp .error-link:hover { text-decoration: underline; }
+
+.warp .worker-controls { display: flex; align-items: center; gap: var(--w-space-s); }
+
+/* ---------- Workspace tabs: plain buttons, or .tab buttons in slots that anchor a popover ---------- */
+
+.warp .workspace-nav { display: flex; align-items: stretch; gap: var(--w-space-xs); min-height: 44px; padding: 0 var(--w-space-s); border-bottom: 1px solid var(--w-rule); }
+.warp .workspace-nav > button, .warp .workspace-nav .tab {
+    position: relative; display: flex; align-items: center; gap: 6px; padding: 0 var(--w-space-m);
+    border: 0; background: none; color: var(--colorNeutralForeground2); cursor: pointer;
+}
+.warp .workspace-nav > button:hover, .warp .workspace-nav .tab:hover { color: var(--colorNeutralForeground1); background: var(--colorSubtleBackgroundHover); }
+.warp .workspace-nav > button.selected, .warp .workspace-nav .tab.selected { color: var(--colorNeutralForeground1); font-weight: 600; }
+.warp .workspace-nav > button.selected::after, .warp .workspace-nav .tab.selected::after { content: ""; position: absolute; left: var(--w-space-m); right: var(--w-space-m); bottom: 0; height: 3px; border-radius: 2px 2px 0 0; background: var(--colorCompoundBrandStroke); }
+
+/* ---------- Message bars ---------- */
+
+.warp .message-bar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--w-space-s) var(--w-space); padding: var(--w-space-s) var(--w-space); border-bottom: 1px solid var(--w-rule); }
+.warp .message-bar.warning { background: var(--w-warn-bg); }
+.warp .message-bar.danger { background: var(--w-bad-bg); color: var(--w-bad); }
+/* Neutral news on the brand tint. */
+.warp .message-bar.info { background: var(--w-selected-bg); }
+.warp .message-bar progress { width: 160px; height: 6px; accent-color: var(--w-warn); }
+.warp .message-bar > span:not(.spacer) { color: var(--colorNeutralForeground2); }
+.warp .message-bar.danger > span:not(.spacer) { color: inherit; }
+
+.warp .empty-session { display: flex; flex-direction: column; align-items: flex-start; gap: var(--w-space-s); max-width: 520px; padding: 48px var(--w-space-l); }
+.warp .empty-session p { color: var(--colorNeutralForeground2); margin-bottom: var(--w-space-s); }
+
+/* ---------- Shared controls for child components ---------- */
+
+/* Either/or choices everywhere: one bordered group, selected option tinted with brand. */
+.study-page .warp .segmented { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border: 1px solid var(--colorNeutralStroke1); border-radius: var(--borderRadiusMedium); background: var(--w-surface); flex: none; }
+.study-page .warp .segmented fluent-button { min-width: 0; min-height: 26px; height: 26px; padding-inline: 10px; border-radius: 3px; font-weight: 400; }
+.study-page .warp .segmented fluent-button.selected { background: var(--w-selected-bg); color: var(--w-selected-fg); font-weight: 600; }
+.study-page .warp .segmented-label { font-size: var(--w-text-s); color: var(--w-muted); margin-right: var(--w-space-xs); }
+
+.study-page .warp .status-chip { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; font-size: var(--w-text-s); color: var(--colorNeutralForeground2); }
+.study-page .warp .status-chip i { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+
+/* ---------- Narrower containers ---------- */
+
+@container (max-width: 1240px) {
+    .warp .telemetry { gap: var(--w-space); }
+}
+@container (max-width: 1000px) {
+    .warp .telemetry { flex-wrap: wrap; row-gap: var(--w-space-xs); }
+}
+/* Narrow: run state and the primary action share the top row; the workers go below, and the tabs scroll sideways. */
+@container (max-width: 640px) {
+    .warp .session-header #processing-toggle { order: 1; margin-left: auto; }
+    /* Over a view's own wider-container margin for its workers. */
+    .study-page .warp .worker-controls { order: 2; flex-basis: 100%; flex-wrap: wrap; margin-left: 0; }
+    .warp .workspace-nav { overflow-x: auto; padding: 0 var(--w-space-xs); gap: 0; }
+    .warp .workspace-nav > button, .warp .workspace-nav .tab { padding: 0 var(--w-space-s); }
+    .warp .workspace-nav > button.selected::after, .warp .workspace-nav .tab.selected::after { left: var(--w-space-s); right: var(--w-space-s); }
+}

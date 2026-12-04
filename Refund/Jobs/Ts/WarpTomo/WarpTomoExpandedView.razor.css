@@ -1,20 +1,81 @@
-.tomo { display: flex; flex-direction: column; height: 100%; min-height: 0; }
-.session-header {
-    display: flex; align-items: center; flex-wrap: wrap; gap: 8px 24px; padding: 12px 16px;
-    border-bottom: 1px solid var(--colorNeutralStroke2);
+/* The tilt-series session view. The shared live-session layer (tokens, header, tabs, message bars, common controls) is
+   wwwroot/css/live-session.css; this file holds what only the tilt-series session shows. Child components inherit the
+   custom properties. */
+
+.warp {
+    /* Small red text (11–12 px captions, plot ticks) at 4.5:1 in both themes: the danger colour mixed 30 % toward the text colour. */
+    --w-bad-text: color-mix(in srgb, var(--w-bad) 70%, var(--colorNeutralForeground1));
+    /* Accent text on tinted grounds (a selected segment, links on the bars) reaches 4.5:1 in both themes: the brand colour
+       mixed 18 % toward the text colour (darker in light, lighter in dark). */
+    --w-accent-text: color-mix(in srgb, var(--colorBrandForeground1) 82%, var(--colorNeutralForeground1));
+    --w-selected-fg: var(--w-accent-text);
+    --colorBrandForegroundLink: var(--w-accent-text);
 }
-.run-state { display: flex; flex-direction: column; min-width: 128px; }
-.run-label { display: flex; align-items: center; gap: 8px; font-size: var(--type-ramp-plus-1-font-size); font-weight: 600; }
-.run-label i { width: 10px; height: 10px; border-radius: 50%; background: var(--colorNeutralForeground4); flex: none; }
-.running .run-label i { background: var(--colorStatusSuccessForeground1); }
-.pending .run-label i { background: var(--colorStatusWarningForeground1); }
-.failed .run-label i { background: var(--colorStatusDangerForeground1); }
-.telemetry { display: flex; flex-wrap: wrap; gap: 4px 24px; margin: 0; flex: 1; min-width: 0; }
-.stat { display: flex; flex-direction: column; min-width: 0; }
-.stat dt { font-size: var(--type-ramp-minus-1-font-size); color: var(--colorNeutralForeground3); white-space: nowrap; }
-.stat dd { margin: 0; font-weight: 600; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.stat.warning dd, .stat.warning dt { color: var(--colorStatusWarningForeground1); }
-.stat.danger dd, .stat.danger dt { color: var(--colorStatusDangerForeground1); }
-.message-bar { margin: 8px 16px 0; padding: 8px 12px; border-radius: 4px; }
-.message-bar.danger { background: var(--colorStatusDangerBackground1); color: var(--colorStatusDangerForeground1); }
-.message-bar.warning { background: var(--colorStatusWarningBackground1); color: var(--colorStatusWarningForeground1); }
+
+/* ---------- Session header ---------- */
+
+.run-label { white-space: nowrap; }
+.session-identity { max-width: 260px; min-height: var(--lineHeightBase200); }
+.stat dd.stat-rate { max-width: 19em; overflow: hidden; text-overflow: ellipsis; }
+.stat dd.stat-rate.attention { color: var(--w-warn); }
+
+.lanes { display: flex; align-items: center; gap: var(--w-space-s); white-space: nowrap; }
+
+/* The checkpoint's state as a chip: grey while collecting, green once settled, amber or red when it needs the user. */
+.stat.checkpoint .status-chip { font-size: var(--w-text); font-weight: 600; color: inherit; }
+.stat.checkpoint .status-chip i { background: #9aa0a6; }
+.stat.checkpoint.settled .status-chip i { background: var(--w-ok); }
+.stat.checkpoint.warning .status-chip i { background: var(--w-warn); }
+.stat.checkpoint.danger .status-chip i { background: var(--w-bad); }
+
+/* The controls and up to seven figures need about 1900 px in one row; below the wall-display size, the controls stay on
+   top and the figures get their own row. */
+@container (max-width: 1999px) {
+    .telemetry { order: 3; flex-basis: 100%; padding-top: var(--w-space-s); border-top: 1px solid var(--w-rule); }
+    .worker-controls { margin-left: auto; }
+}
+/* Narrow: the lanes keep one compact row, scrolling inside it if they must (the row's own minimum width would otherwise
+   widen the header). */
+@container (max-width: 640px) {
+    .worker-controls { min-width: 0; }
+    .lanes { gap: var(--w-space-xs); max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+}
+
+/* ---------- Workspace tabs ---------- */
+
+.workspace-nav > .tab-slot { display: flex; }
+.workspace-nav .tab { white-space: nowrap; }
+/* Disabled (only Inspect picking can be): muted, no hover fill; still focusable, and a click toggles its popover. */
+.workspace-nav .tab.disabled, .workspace-nav .tab.disabled:hover { color: var(--colorNeutralForegroundDisabled); background: none; cursor: default; }
+.tab-error { width: 7px; height: 7px; border-radius: 50%; background: var(--w-bad); flex: none; }
+.tab-count { margin-left: -2px; font-size: var(--w-text-s); font-weight: 400; color: var(--colorNeutralForeground2); }
+.tab-popover { padding: var(--w-space-m); color: var(--colorNeutralForeground1); white-space: normal; }
+
+/* ---------- Message bars ---------- */
+
+/* The checkpoint bar: one row of fixed parts (title, progress, action) around a text that wraps in place, so the action
+   stays at the right end of the first row; narrow, the text takes its own row. */
+.message-bar.checkpoint-banner { flex-wrap: nowrap; align-items: flex-start; }
+.banner-title { flex: none; white-space: nowrap; line-height: 32px; }
+.message-bar > .banner-figure { flex: none; display: inline-flex; align-items: center; gap: var(--w-space-s); min-height: 32px; white-space: nowrap; }
+.message-bar > .banner-text { flex: 1 1 auto; min-width: 0; padding-block: 6px; line-height: 20px; }
+.banner-actions { flex: none; display: inline-flex; align-items: center; gap: var(--w-space-xs); margin-left: auto; }
+@container (max-width: 1240px) {
+    .message-bar.checkpoint-banner { flex-wrap: wrap; row-gap: 0; }
+    .banner-title { white-space: normal; }
+    .banner-actions { order: 2; }
+    .message-bar > .banner-text { order: 3; flex-basis: 100%; padding-block: 0 4px; }
+}
+
+/* ---------- Workspace ---------- */
+
+/* A column, so a tab whose root has flex: 1 fills the height (e.g. to keep an apply bar at the bottom). */
+main.workspace { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; }
+
+/* Readings: 12 px label over a 600 value, unit in a muted span (WarpEvidence.razor.css's .readings). */
+.warp ::deep .failed-value { color: var(--w-bad-text, var(--w-bad)); }
+.warp ::deep .readings { display: flex; flex-wrap: wrap; gap: var(--w-space-xs) var(--w-space-l); margin: 0 0 var(--w-space-m); }
+.warp ::deep .readings > div { display: flex; flex-direction: column; }
+.warp ::deep .readings dt { font-size: var(--w-text-s); color: var(--w-muted); }
+.warp ::deep .readings dd { margin: 0; font-weight: 600; white-space: nowrap; }
+.warp ::deep .readings dd span { font-weight: 400; color: var(--w-muted); }

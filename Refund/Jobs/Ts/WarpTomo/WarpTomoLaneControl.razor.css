@@ -1,0 +1,32 @@
+/* The movie session's pool size group (− count +), the count opening the lane's popover. */
+.lane-control {
+    display: inline-flex; align-items: center; border: 1px solid var(--colorNeutralStroke1); border-radius: var(--borderRadiusMedium);
+    background: var(--w-surface); white-space: nowrap;
+}
+.lane-control ::deep fluent-button { min-width: 30px; border-radius: 0; }
+.lane-control ::deep fluent-button.lane-count { min-width: 0; padding-inline: 8px; border-inline: 1px solid var(--w-rule); font-weight: 400; color: var(--colorNeutralForeground2); }
+.lane-count-inner { display: inline-flex; align-items: center; gap: 4px; line-height: 20px; }
+.lane-figure { color: var(--colorNeutralForeground2); }
+.lane-figure b { font-weight: 600; color: var(--colorNeutralForeground1); }
+.lane-control.short .lane-figure b { color: var(--w-warn); }
+
+/* Lane colours, the same wherever a lane is drawn. */
+.lane-swatch { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 2px; flex: none; align-self: center; }
+.lane-swatch.lane-live { background: #1a9b8f; }
+.lane-swatch.lane-heavy { background: #8661c5; }
+.lane-swatch.lane-denoiser { background: #d4579b; }
+
+.lane-popover { display: flex; flex-direction: column; align-items: flex-start; gap: var(--w-space-s); padding: var(--w-space-m) var(--w-space); white-space: normal; }
+.lane-popover-title { display: flex; align-items: center; gap: 4px; }
+.lane-popover-title strong { font-size: var(--w-text-l); font-weight: 600; }
+.lane-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 2px var(--w-space-m); align-self: stretch; margin: 0; font-size: var(--w-text-s); }
+.lane-facts dt { color: var(--w-muted); white-space: nowrap; }
+.lane-facts dd { margin: 0; min-width: 0; color: var(--colorNeutralForeground1); overflow-wrap: anywhere; }
+.lane-shape-note { color: var(--w-muted); }
+
+/* Narrow: a compact control, the swatch standing for the lane's name (its group and buttons still name it). */
+@container (max-width: 640px) {
+    .lane-control ::deep fluent-button { min-width: 26px; }
+    .lane-control ::deep fluent-button.lane-count { padding-inline: 6px; }
+    .lane-name { display: none; }
+}

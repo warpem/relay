@@ -57,7 +57,9 @@ public abstract class LiveSessionJob : WarpToolsJobGpu, ILocalJob
     /// The session's worker lanes, in order: each is one worker group with its own task queue under <c>tasks</c> and its
     /// own task logs under <c>logs</c>. The first lane's minimum is at least one worker.
     /// </summary>
-    internal abstract IReadOnlyList<LiveSessionLane> WorkerLanes { get; }
+    public IReadOnlyList<LiveSessionLane> WorkerLanes => DeclareLanes();
+    /// <summary>The job type's lanes (see <see cref="WorkerLanes"/>).</summary>
+    protected abstract IReadOnlyList<LiveSessionLane> DeclareLanes();
 
     /// <summary>
     /// Sets the worker setup of lane <paramref name="lane"/> while stopped. A later lane without a queue of its own

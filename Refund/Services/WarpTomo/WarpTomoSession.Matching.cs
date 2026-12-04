@@ -280,7 +280,7 @@ public sealed partial class WarpTomoSession
             // An EMDB entry the settings name is kept for its preparation.
             if (Settings.TemplateMatching is { Enabled: true, TemplateSource: WarpTomoTemplateSource.Emdb, EmdbEntry: not null } && TemplateSourceOf(Settings.TemplateMatching).Source is { } named)
                 keep.UnionWith([named.Path, Path.ChangeExtension(named.Path, ".json")]);
-            var tasks = _dispatchers[Heavy].InFlight.Values.OfType<MatchTask>().Select(m => m.TemplatePath).Where(p => !keep.Contains(p)).ToArray();
+            var tasks = _dispatchers[RunsOn("match")].InFlight.Values.OfType<MatchTask>().Select(m => m.TemplatePath).Where(p => !keep.Contains(p)).ToArray();
             inFlight = tasks.Length > 0; keep.UnionWith(tasks);
         }
         _pruneTemplates = inFlight;
@@ -351,14 +351,14 @@ public sealed partial class WarpTomoSession
         lock (_sync)
         {
             settings = Settings; template = _template;
-            var withdrawn = _dispatchers[Heavy].Withdraw(t => t is MatchTask m && !MatchStillDue(m.Series, m.ImportKey, m.CtfKey, m.Key));
+            var withdrawn = _dispatchers[RunsOn("match")].Withdraw(t => t is MatchTask m && !MatchStillDue(m.Series, m.ImportKey, m.CtfKey, m.Key));
             if (withdrawn.Count > 0) DecideSeries(Clock());
-            var matching = _dispatchers[Heavy].InFlight.Values.OfType<MatchTask>().Select(m => m.Series.Name).ToHashSet(StringComparer.Ordinal);
+            var matching = _dispatchers[RunsOn("match")].InFlight.Values.OfType<MatchTask>().Select(m => m.Series.Name).ToHashSet(StringComparer.Ordinal);
             forgotten = _forgottenMatching.Where(name => !matching.Contains(name)).ToArray();
             _forgottenMatching.ExceptWith(forgotten);
             if (_templateReady && template != null)
             {
-                int room = LowPriorityRoom(Heavy);
+                int room = LowPriorityRoom(RunsOn("match"));
                 foreach (var s in _series.Where(s => s.MatchDue).OrderBy(s => s.ImportedAt))
                 {
                     if (room-- <= 0) break;
@@ -412,7 +412,7 @@ public sealed partial class WarpTomoSession
                 _logger.Warning("Warp Tomo series {Series}: template matching could not be issued: {Error}", plan.Series.Name, error);
             }
             foreach (var (plan, item, task) in ready)
-                if (MatchStillDue(plan.Series, plan.ImportKey, plan.CtfKey, plan.Key) && _template?.Fingerprint == template.Fingerprint) _dispatchers[Heavy].Enqueue(item, task);
+                if (MatchStillDue(plan.Series, plan.ImportKey, plan.CtfKey, plan.Key) && _template?.Fingerprint == template.Fingerprint) _dispatchers[RunsOn("match")].Enqueue(item, task);
                 else _forgottenMatching.Add(plan.Series.Name);
             _seriesChanged = true; DecideSeries(now);
         }

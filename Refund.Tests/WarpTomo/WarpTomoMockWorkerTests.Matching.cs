@@ -233,7 +233,7 @@ public sealed partial class WarpTomoMockWorkerTests
         f.WriteSeries("E");
         await f.StartAsync();
         var queue = new TaskQueue(new QueueLayout(f.Identity.LaneQueue("heavy")));
-        await f.UntilAsync(() => StageOf(f, "E", "miss") == WarpTomoStageStatus.Queued && first.All(name => StageOf(f, name, "match") == WarpTomoStageStatus.Queued), 120);
+        await f.UntilAsync(() => StageOf(f, "E", "miss") is WarpTomoStageStatus.Queued or WarpTomoStageStatus.Running && first.All(name => StageOf(f, name, "match") is WarpTomoStageStatus.Queued or WarpTomoStageStatus.Running), 120);
         Assert.Equal(5, queue.Summary().Pending);
         Assert.Equal(WarpTomoStageStatus.Waiting, Named(f, "E").Stages["match"]);
         var next = queue.PeekOne()!;
@@ -361,7 +361,7 @@ public sealed partial class WarpTomoMockWorkerTests
         // Before a Heavy worker takes it, the matching asks for the template at the pixel size set.
         await f.StartAsync();
         var queue = new TaskQueue(new QueueLayout(f.Identity.LaneQueue("heavy")));
-        await f.UntilAsync(() => StageOf(f, "A", "match") == WarpTomoStageStatus.Queued, 60);
+        await f.UntilAsync(() => StageOf(f, "A", "match") is WarpTomoStageStatus.Queued or WarpTomoStageStatus.Running, 60);
         var command = queue.PeekOne()!.Main.Single(c => c.Name == WorkerCommandNames.TomoMatch);
         Assert.Equal((6m, path), (((ProcessingOptionsTomoFullMatch)command.Content[1]).TemplatePixel, (string)command.Content[2]));
         f.StartHeavyWorker();

@@ -38,9 +38,13 @@ public sealed partial class WarpTomoSession
     }
 
     /// <summary>Estimates the defocus handedness again after its estimate failed, from the same members and alignments.</summary>
-    public void RetryDefocusHandedness()
+    public void RetryDefocusHandedness(string by = "")
     {
-        lock (_sync) { _checkpoint.HandednessError = ""; _checkpoint.HandednessErrorInputs = null; _seriesChanged = true; Commanded(); }
+        lock (_sync)
+        {
+            _checkpoint.HandednessError = ""; _checkpoint.HandednessErrorInputs = null; _seriesChanged = true;
+            RecordSeriesAction(by, "Retried the defocus handedness estimate", WarpTomoImpact.None); Commanded();
+        }
         Publish();
     }
 
@@ -186,11 +190,20 @@ public sealed partial class WarpTomoSession
         foreach (var task in _dispatchers.Values.SelectMany(d => d.InFlight.Values).OfType<SeriesTask>())
             if (!queued.TryGetValue(task.Series, out var stages)) queued[task.Series] = [.. task.Stages.Select(t => t.Stage)];
             else stages.UnionWith(task.Stages.Select(t => t.Stage));
-        var beside = _dispatchers[Heavy].InFlight.Values.OfType<MatchTask>().Select(t => (t.Series, Stage: "match"))
-            .Concat(_dispatchers[Live].InFlight.Values.OfType<ExportTask>().Select(t => (t.Series, Stage: "export")));
+        var beside = _dispatchers[RunsOn("match")].InFlight.Values.OfType<MatchTask>().Select(t => (t.Series, Stage: "match"))
+            .Concat(_dispatchers[RunsOn("export")].InFlight.Values.OfType<ExportTask>().Select(t => (t.Series, Stage: "export")));
         foreach (var (series, stage) in beside)
             if (!queued.TryGetValue(series, out var stages)) queued[series] = [stage];
             else stages.Add(stage);
+        // The stages a worker had claimed at the latest look are running; the others in flight are queued.
+        var running = new HashSet<(string Series, string Stage)>();
+        foreach (var (_, task) in ClaimedTasks())
+            switch (task)
+            {
+                case SeriesTask st: foreach (var stage in st.Stages) running.Add((st.Series.Name, stage.Stage)); break;
+                case MatchTask mt: running.Add((mt.Series.Name, "match")); break;
+                case ExportTask et: running.Add((et.Series.Name, "export")); break;
+            }
         int alignIndex = Array.IndexOf(SeriesStageNames, "align");
         bool AfterAlign(string stage) => Array.IndexOf(SeriesStageNames, stage) > alignIndex;
         foreach (var s in _series)
@@ -224,7 +237,7 @@ public sealed partial class WarpTomoSession
             s.ExportReason = StageOff(settings, "export") ? "" : s.Excluded ? "excluded" : !exportCurrent && _picking.Applied == null ? "waiting for score bounds" : "";
             s.Stages = SeriesStageNames.ToDictionary(stage => stage, stage =>
                 StageOff(settings, stage) || stage == "export" && s.Excluded ? WarpTomoStageStatus.Off
-                : active?.Contains(stage) == true ? WarpTomoStageStatus.Queued
+                : active?.Contains(stage) == true ? (running.Contains((s.Name, stage)) ? WarpTomoStageStatus.Running : WarpTomoStageStatus.Queued)
                 // Results after the alignment are decided once the checkpoint's values are in.
                 : AfterAlign(stage) && holds ? WarpTomoStageStatus.Held
                 : stage == "export" && exportCurrent ? WarpTomoStageStatus.Done
@@ -238,6 +251,7 @@ public sealed partial class WarpTomoSession
                 : WarpTomoStageStatus.Waiting);
         }
 
+        foreach (var s in _series) s.Steps = StepStatuses(s);
         if (boundsKept) ReconcilePicks();
         PublishParticleExport(settings);
         _checkpointStatus = new(phase, Math.Min(collected, needed), needed, Axis(), flipped ?? (handStale ? c.Handedness.Flipped : null), handStale, holds, problem, c with { });

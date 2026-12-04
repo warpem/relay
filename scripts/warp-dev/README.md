@@ -35,6 +35,14 @@ Inputs are valid, small float MRC stacks, written to temporary names and renamed
 
 For a deterministic failure/retry exercise, launch with `--mock-fail-command MovieProcessCTF --mock-fail-path fail`, then `inject --condition fail`. Stop the launcher, restart without the failure options, and retry the failed exposure in the UI.
 
+## Tilt series
+
+```sh
+python3 scripts/warp-dev.py --tomo --state /tmp/my-tomo-dev --port 5243
+```
+
+A fresh state with `--tomo` holds a Warp Tomo session instead, on the same mock workers in its Live, Heavy and Denoiser lanes. The launcher writes `--series` tilt series (default 8) of `--tilts` tilts each (default 9, dose-symmetric in 10° steps) into `input/TS_NN/`: one tilt movie every `--interval` seconds, each followed by the series' mdoc listing the tilts so far, so series grow and complete while you watch. Each tilt is stamped with the time it was written, and a restart continues each series where its mdoc ends. The first `--initial` series arrive at once. The minimum tilts are two fewer than `--tilts`: `--short-series` (default 3) stops there and completes after the quiet time, and `--missing-movie-series` (default 5) lists its last tilt without its movie and waits for missing movies; 0 turns either off. Template matching is off; the denoiser trains after three tomograms. `pause`, `resume`, `status` and `stop` work as above; `inject` is for movies only. A state keeps the mode it was made in.
+
 ## State and cleanup
 
 Default state is `/tmp/relay-warp-dev-<uid>` (on macOS this resolves to `/private/tmp/...`). `dev-session.json` contains URL, route, and credentials for local browser automation; state directories created before the fixed login keep the generated password recorded there. `logs/relay.log` and `logs/scheduler-*.log` contain application and worker logs. `input/` holds synthetic arrivals; `space/` holds normal Relay job files and exports.

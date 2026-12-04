@@ -166,13 +166,21 @@ public sealed record WarpTomoSeries
     /// <summary>The tilt axis the current alignment found, ° within (−180, 180]; null with <see cref="AlignedAxisProblem"/>.</summary>
     public double? AlignedAxisDegrees { get; set; }
     public string AlignedAxisProblem { get; set; } = "";
+    /// <summary>The current alignment's mean residual error as the aligner reported it (nm); null where it reports none.</summary>
+    public double? AlignedResidualNanometer { get; set; }
     /// <summary>What the current MissAlignment run did; null before it ran.</summary>
     public WarpTomoMissOutcome Miss { get; set; }
+    /// <summary>The current tilt-series CTF fit's resolution (Å); null before the CTF is fitted.</summary>
+    public double? CtfResolutionAngstrom { get; set; }
+    /// <summary>The current tilt-series CTF's defocus at the tilt nearest 0° (µm, underfocus positive); null before the CTF is fitted, or where the fit has none.</summary>
+    public double? DefocusMicrometer { get; set; }
     /// <summary>The series stage that failed, under the key it failed with; null when none did.</summary>
     public WarpTomoStageFailure StageFailure { get; set; }
     /// <summary>The current tomogram and its slab thumbnail; "" before they are made.</summary>
     public string TomogramPath { get; set; } = "";
     public string ThumbnailPath { get; set; } = "";
+    /// <summary>When the current tomogram was reconstructed; null before it is.</summary>
+    public DateTime? ReconstructedAt { get; set; }
     /// <summary>What the current tomogram's half-tomograms were made from; null when it was made without them.</summary>
     public WarpTomoHalves? Halves { get; set; }
     /// <summary>
@@ -212,15 +220,38 @@ public sealed record WarpTomoSeries
     /// <summary>The user's rating, 1 to 5, which export jobs filter by; null when unrated.</summary>
     public int? Rating { get; set; }
 
+    /// <summary>The series' place among the session's series, from 1 in the order they were found.</summary>
+    [JsonIgnore] public int Number { get; set; }
+    /// <summary>When its first tilt was acquired, on the acquisition computer's clock; null without a time stamp.</summary>
+    [JsonIgnore] public DateTime? FirstAcquiredAt => Tilts.Where(t => t.AcquiredAt != default).Select(t => (DateTime?)t.AcquiredAt).Min();
+    /// <summary>The tilts its last import used.</summary>
+    [JsonIgnore] public int UsedTilts => ImportedTilts.Count(t => t.Excluded == null);
+    /// <summary>The mdoc's tilts whose movie a worker task is to make (issued), of them those a worker has claimed, and those whose movie failed Motion &amp; CTF.</summary>
+    [JsonIgnore] public (int Issued, int Running, int Failed) TiltMovies { get; set; }
     /// <summary>Where completion stands, as of the session's latest look.</summary>
     [JsonIgnore] public WarpTomoCompletionState Completion { get; set; } = WarpTomoCompletionState.Unknown;
     [JsonIgnore] public WarpTomoSeriesState State { get; set; }
+    /// <summary>Its completion is still open, so Import now and Keep waiting apply: still acquiring, imported and then appended to, or waiting for missing movies.</summary>
+    [JsonIgnore] public bool Growing => Acquiring || AwaitsMovies;
+    /// <summary>Still acquiring, or imported and then appended to.</summary>
+    [JsonIgnore] public bool Acquiring => State is WarpTomoSeriesState.Collecting or WarpTomoSeriesState.Reopened;
+    /// <summary>Waiting for tilt movies its mdoc names that are not there.</summary>
+    [JsonIgnore] public bool AwaitsMovies => Completion.Waits.Any(w => w.Kind == WarpTomoWaitKind.MissingMovies);
+    /// <summary>Held at the tilt axis &amp; defocus handedness checkpoint: its alignment, or a stage after it.</summary>
+    [JsonIgnore] public bool HeldAtCheckpoint => Steps.Where(x => x.Key is "align" or "miss" or "ctf" or "reconstruct").Any(x => x.Value == WarpTomoStageStatus.Held);
+    /// <summary>The first of <see cref="WarpTomoSession.Steps"/> that failed, by key; null when none did.</summary>
+    [JsonIgnore] public string FailedStep => WarpTomoSession.Steps.FirstOrDefault(step => Steps.GetValueOrDefault(step.Key) == WarpTomoStageStatus.Failed)?.Key;
     /// <summary>The import's key for the current inputs; null while they are not all there.</summary>
     [JsonIgnore] public ulong? ImportKey { get; set; }
     /// <summary>What the checkpoint's defocus handedness takes of the series as a member; null while its import's inputs are not all there.</summary>
     [JsonIgnore] public ulong? HandKey { get; set; }
-    /// <summary>Each series stage's status, from the stack to the denoising; empty before the series is imported.</summary>
+    /// <summary>Each series stage's status, from the stack to the particle export; each waits before the series is imported.</summary>
     [JsonIgnore] public IReadOnlyDictionary<string, WarpTomoStageStatus> Stages { get; set; } = new Dictionary<string, WarpTomoStageStatus>();
+    /// <summary>
+    /// The status of each of <see cref="WarpTomoSession.Steps"/>, the series' progress as shown: the Motion &amp; CTF of its
+    /// tilts, its import, and its stages, the stack counted with the alignment and the slab thumbnail with the reconstruction.
+    /// </summary>
+    [JsonIgnore] public IReadOnlyDictionary<string, WarpTomoStageStatus> Steps { get; set; } = new Dictionary<string, WarpTomoStageStatus>();
     /// <summary>The stages a worker task is making now, e.g. "stack → align"; "" when none.</summary>
     [JsonIgnore] public string ActiveStage { get; set; } = "";
     /// <summary>The series stages' keys under the current settings and checkpoint; a stage without one is held.</summary>
@@ -235,6 +266,12 @@ public sealed record WarpTomoSeries
     [JsonIgnore] public string ExportReason { get; set; } = "";
 }
 
+/// <summary>
+/// A step of a series' progress as shown (<see cref="WarpTomoSeries.Steps"/>): its key, its name, and the stages whose
+/// statuses it shows, in pipeline order; "tilts" and "import" are the series' Motion &amp; CTF and import.
+/// </summary>
+public sealed record WarpTomoStep(string Key, string Name, IReadOnlyList<string> Stages);
+
 [JsonConverter(typeof(JsonStringEnumConverter<WarpTomoStageStatus>))]
 public enum WarpTomoStageStatus
 {
@@ -244,8 +281,10 @@ public enum WarpTomoStageStatus
     Waiting,
     /// <summary>Held at the tilt axis &amp; defocus handedness checkpoint; template matching also until its template is prepared.</summary>
     Held,
-    /// <summary>A worker task makes it now.</summary>
+    /// <summary>Issued to a worker task that no worker has claimed yet.</summary>
     Queued,
+    /// <summary>A worker is making it now.</summary>
+    Running,
     Done,
     /// <summary>Done, with something to look at: MissAlignment steps that failed, or a run that failed and was skipped.</summary>
     DoneWithWarning,

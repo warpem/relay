@@ -1,0 +1,36 @@
+/* Series detail: WarpEvidence's heading row and readings, then the steps and actions. */
+.series-detail { min-width: 0; }
+.identity-row { display: flex; align-items: center; flex-wrap: wrap; gap: var(--w-space-xs) var(--w-space-s); min-height: 32px; min-width: 0; }
+.series-number b { font-size: var(--w-text-l); font-weight: 600; }
+.series-title { flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--colorNeutralForeground2); font-weight: 600; }
+.series-navigation { display: inline-flex; gap: 2px; flex: none; }
+.series-navigation ::deep fluent-button { min-width: 32px; }
+.stage-chip { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.stage-chip i { flex: none; background: var(--dot); }
+.stage-chip i.ring { background: none; box-shadow: inset 0 0 0 2px var(--dot); }
+
+/* The series' steps: each dot and name. */
+.stage-steps { display: flex; flex-wrap: wrap; gap: 0 var(--w-space-s); margin: 2px 0 var(--w-space-s); padding: 0; list-style: none; }
+.stage-step { display: inline-flex; align-items: center; gap: 4px; height: 26px; color: var(--colorNeutralForeground2); font-size: var(--w-text-s); white-space: nowrap; }
+
+.detail-readings { gap: var(--w-space-xs) var(--w-space); margin-bottom: var(--w-space-s); }
+.warn-text { color: var(--w-warn) !important; }
+/* A reading whose step isn't current: muted and italic; its tooltip says why. */
+.stale-reading dd, .stale-reading dd span { color: var(--w-muted) !important; font-style: italic; }
+/* An excluded series' particles: shown, struck like the table's, since no session total counts them. */
+.not-counted dd { color: var(--w-muted); text-decoration: line-through; }
+
+.detail-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--w-space-xs) var(--w-space-s); min-height: 32px; }
+.detail-actions ::deep fluent-button { min-width: 0; }
+
+.flags { display: flex; flex-direction: column; gap: 2px; margin: var(--w-space-s) 0 0; padding: 0; list-style: none; font-size: var(--w-text-s); color: var(--colorNeutralForeground2); }
+.flags li { display: flex; align-items: baseline; gap: 6px; overflow-wrap: anywhere; }
+.flag-mark { color: var(--w-warn); font-size: calc(var(--w-text-s) - 2px); }
+
+.redo-popover { display: flex; flex-direction: column; gap: var(--w-space-s); padding: var(--w-space-s) var(--w-space-m); }
+.popover-title { font-weight: 600; }
+.redo-popover .muted { font-size: var(--w-text-s); color: var(--w-muted); }
+.redo-list { margin: 0 calc(-1 * var(--w-space-xs)); padding: 0; list-style: none; }
+.redo-list button { display: block; width: 100%; padding: 4px var(--w-space-s); border: 0; border-radius: var(--borderRadiusMedium); background: none; color: var(--colorNeutralForeground1); text-align: left; cursor: pointer; white-space: nowrap; }
+.redo-list button:hover { background: var(--colorSubtleBackgroundHover); }
+.popover-actions { display: flex; justify-content: flex-end; gap: var(--w-space-s); }

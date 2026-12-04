@@ -1,0 +1,41 @@
+@* 1–5 stars. Click a star to rate, the current one again to clear; when focused, keys 1–5 rate, 0 / Delete / Backspace
+   clear, arrows step. Clicks do not reach the parent row. *@
+
+<span class="star-rating @(ReadOnly ? "read-only" : "")" style="--star-size: @(Size)px;" tabindex="@(ReadOnly ? -1 : 0)" role="slider"
+      aria-label="@AriaLabel" aria-valuemin="0" aria-valuemax="5" aria-valuenow="@(Value ?? 0)" aria-valuetext="@(Value is { } v ? $"{v} of 5 stars" : "unrated")"
+      aria-readonly="@(ReadOnly ? "true" : null)" title="@Title" @onkeydown="KeyDown" @onclick:stopPropagation="true">
+    @for (int i = 5; i >= 1; i--)
+    {
+        int n = i;
+        <button type="button" tabindex="-1" class="star @(n <= (Value ?? 0) ? "on" : "")" disabled="@ReadOnly"
+                title="@(ReadOnly ? Title : n == Value ? "Clear the rating" : $"{n} {(n == 1 ? "star" : "stars")}")" @onclick="@(() => Set(n == Value ? null : n))">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 1.6l2.6 5.3 5.8.8-4.2 4.1 1 5.8L10 14.9l-5.2 2.7 1-5.8L1.6 7.7l5.8-.8z" /></svg>
+        </button>
+    }
+</span>
+
+@code {
+    /// <summary>1 to 5; null when unrated.</summary>
+    [Parameter] public int? Value { get; set; }
+    [Parameter] public EventCallback<int?> ValueChanged { get; set; }
+    [Parameter] public int Size { get; set; } = 16;
+    [Parameter] public bool ReadOnly { get; set; }
+    [Parameter] public string AriaLabel { get; set; } = "Rating";
+    /// <summary>Why the rating can't be set, while read-only.</summary>
+    [Parameter] public string Title { get; set; }
+
+    private Task KeyDown(KeyboardEventArgs e) => ReadOnly ? Task.CompletedTask : e.Key switch
+    {
+        "1" or "2" or "3" or "4" or "5" => Set(e.Key[0] - '0'),
+        "0" or "Delete" or "Backspace" => Set(null),
+        "ArrowRight" or "ArrowUp" => Set(Math.Min(5, (Value ?? 0) + 1)),
+        "ArrowLeft" or "ArrowDown" => Set(Value is > 1 ? Value - 1 : null),
+        _ => Task.CompletedTask
+    };
+
+    private async Task Set(int? value)
+    {
+        if (value == Value) return;
+        await ValueChanged.InvokeAsync(value);
+    }
+}

@@ -1,0 +1,165 @@
+using Refund.Services.WarpTomo;
+
+namespace Refund.Jobs.Ts.WarpTomo;
+
+/// <summary>
+/// Wording and colours of a Warp Tomo session's series as the header, the Series tab and the job card show them: step
+/// statuses, the stage selector, the named filters and the readings' stale notes.
+/// </summary>
+public static class WarpTomoText
+{
+    /// <summary>Lower-case wording for chips and tooltips: "held at the checkpoint", "done with warning".</summary>
+    public static string Label(WarpTomoStageStatus status) => status switch
+    {
+        WarpTomoStageStatus.Off => "off",
+        WarpTomoStageStatus.Waiting => "waiting",
+        WarpTomoStageStatus.Held => "held at the checkpoint",
+        WarpTomoStageStatus.Queued => "queued",
+        WarpTomoStageStatus.Running => "running",
+        WarpTomoStageStatus.Done => "done",
+        WarpTomoStageStatus.DoneWithWarning => "done with warning",
+        WarpTomoStageStatus.Outdated => "outdated",
+        WarpTomoStageStatus.Failed => "failed",
+        WarpTomoStageStatus.Blocked => "waiting · upstream failed",
+        _ => status.ToString()
+    };
+
+    /// <summary>The status's colour; waiting, queued and running use Relay's tokens so they follow the theme.</summary>
+    public static string Color(WarpTomoStageStatus status) => status switch
+    {
+        WarpTomoStageStatus.Waiting or WarpTomoStageStatus.Blocked => "var(--colorNeutralStroke1)",
+        WarpTomoStageStatus.Held => "#9aa0a6",
+        WarpTomoStageStatus.Queued or WarpTomoStageStatus.Running => "var(--colorBrandBackground)",
+        WarpTomoStageStatus.Done => "#a0d598",
+        WarpTomoStageStatus.DoneWithWarning => "#dca477",
+        WarpTomoStageStatus.Outdated => "#f6d282",
+        WarpTomoStageStatus.Failed => "#d94a4a",
+        _ => "transparent"
+    };
+
+    /// <summary>Drawn as a hollow ring rather than a filled dot: not started yet.</summary>
+    public static bool IsRing(WarpTomoStageStatus status) => status is WarpTomoStageStatus.Waiting or WarpTomoStageStatus.Queued or WarpTomoStageStatus.Blocked;
+
+    public static bool IsDone(WarpTomoStageStatus status) => status is WarpTomoStageStatus.Done or WarpTomoStageStatus.DoneWithWarning;
+
+    public static string Name(string step) => WarpTomoSession.Steps.FirstOrDefault(s => s.Key == step)?.Name ?? step;
+
+    public static WarpTomoStageStatus Status(WarpTomoSeries series, string step) => series.Steps.GetValueOrDefault(step, WarpTomoStageStatus.Off);
+
+    /// <summary>One series' step in its own words: an excluded series' export is "excluded".</summary>
+    public static string Word(WarpTomoSeries series, string step)
+    {
+        var status = Status(series, step);
+        if (step == "export" && status == WarpTomoStageStatus.Off && series.Excluded) return "excluded";
+        if (step == "export" && status == WarpTomoStageStatus.Waiting && series.ExportReason.Length > 0) return series.ExportReason;
+        return Label(status);
+    }
+
+    /// <summary>The step a series stage belongs to, by key: "align" for the stack.</summary>
+    public static string StepOf(string stage) => WarpTomoSession.Steps.FirstOrDefault(s => s.Key == stage || s.Stages.Contains(stage))?.Key ?? stage;
+
+    /// <summary>The series stage a redo of a step starts from: the step's first stage, or the import.</summary>
+    public static string RedoStage(WarpTomoStep step) => step.Stages.Count > 0 ? step.Stages[0] : step.Key;
+
+    /// <summary>A rating needs a tomogram to judge.</summary>
+    public static bool CanRate(WarpTomoSeries s) => s.TomogramPath.Length > 0;
+
+    /// <summary>"23/41": the tilts its import used of those in the mdoc; before the import, the mdoc's tilts.</summary>
+    public static (int Count, int? Of) Tilts(WarpTomoSeries s) =>
+        s.ImportedFingerprint != null && !s.Acquiring ? (s.UsedTilts, s.Tilts.Count) : (s.Tilts.Count, null);
+
+    /// <summary>Why a reading is not current, or null when it is: its step is outdated, held with the old result kept, or made anew.</summary>
+    public static string StaleNote(WarpTomoStageStatus status) => status switch
+    {
+        WarpTomoStageStatus.Held => "kept from before; replaced once the checkpoint settles",
+        WarpTomoStageStatus.Outdated => "outdated · replaced once made anew",
+        WarpTomoStageStatus.Queued or WarpTomoStageStatus.Running => "from before · replaced once made anew",
+        WarpTomoStageStatus.Failed => "from before · the stage failed since",
+        WarpTomoStageStatus.Blocked => "from before · an upstream stage failed",
+        _ => null
+    };
+
+    /// <summary>What a failed step says: the error of the stage, the import, template matching or particle export.</summary>
+    public static string Failure(WarpTomoSeries s, string step) => step switch
+    {
+        "import" => s.Error,
+        "match" => s.MatchFailure?.Error,
+        "export" => s.ExportFailure?.Error,
+        _ => s.StageFailure?.Error
+    };
+
+    /// <summary>Where a series is: its first step without a current result in pipeline order, or processed; an excluded series says so first.</summary>
+    public static (WarpTomoStageStatus Status, string Text) Where(WarpTomoSeries s)
+    {
+        var (status, text) = Progress(s);
+        return (status, s.Excluded ? $"excluded · {text}" : text);
+    }
+    private static (WarpTomoStageStatus Status, string Text) Progress(WarpTomoSeries s)
+    {
+        foreach (var step in WarpTomoSession.Steps)
+        {
+            var status = Status(s, step.Key);
+            if (status == WarpTomoStageStatus.Off || IsDone(status)) continue;
+            if (step.Key == "tilts" && s.Acquiring) return (status, "acquiring");
+            return (status, $"{step.Name} {Word(s, step.Key)}");
+        }
+        return (WarpTomoStageStatus.Done, "processed");
+    }
+
+    public sealed record NamedFilter(string Id, string Label, string Title, string Color = null);
+
+    /// <summary>The named filters: a chip shows only when it has series, or is the active filter.</summary>
+    public static readonly IReadOnlyList<NamedFilter> NamedFilters =
+    [
+        new("attention", "Needs attention", "A failed or warned step, or missing movies", "var(--w-warn)"),
+        new("growing", "Growing", "Still acquiring, imported and then appended to, or waiting for missing movies", "#3a8ee6"),
+        new("held", "Held", "Held at the tilt axis & defocus handedness checkpoint", "#9aa0a6"),
+        new("failed", "Failed", "A step failed", "#d94a4a"),
+        new("failed-tilts", "Failed tilt movies", "A tilt movie failed Motion & CTF", "#d94a4a"),
+        new("unrated", "Unrated", "Reconstructed, no rating yet"),
+        new("4stars", "≥ 4★", "Rated 4 or 5 stars"),
+        new("excluded", "Excluded", "Left out of particle export and every export job; particles not counted in the session's totals"),
+    ];
+
+    /// <summary>A named filter ("held") or a step's status ("stage:align:held").</summary>
+    public static bool Matches(WarpTomoSeries s, string filter)
+    {
+        if (string.IsNullOrEmpty(filter)) return true;
+        if (filter.StartsWith("stage:", StringComparison.Ordinal))
+        {
+            var parts = filter.Split(':');
+            return parts.Length < 3 || Enum.TryParse<WarpTomoStageStatus>(parts[2], out var status) && Status(s, parts[1]) == status;
+        }
+        return filter switch
+        {
+            "attention" => !s.Excluded && (s.Steps.Values.Any(v => v is WarpTomoStageStatus.Failed or WarpTomoStageStatus.DoneWithWarning) || s.AwaitsMovies),
+            "growing" => s.Growing,
+            "held" => s.HeldAtCheckpoint,
+            "failed" => s.FailedStep != null,
+            "failed-tilts" => s.TiltMovies.Failed > 0,
+            "unrated" => s.Rating == null && CanRate(s),
+            "4stars" => s.Rating >= 4,
+            "excluded" => s.Excluded,
+            _ => true
+        };
+    }
+
+    /// <summary>"Template matching queued", "Held".</summary>
+    public static string FilterLabel(string filter)
+    {
+        if (string.IsNullOrEmpty(filter)) return null;
+        if (filter.StartsWith("stage:", StringComparison.Ordinal))
+        {
+            var parts = filter.Split(':');
+            return parts.Length >= 3 && Enum.TryParse<WarpTomoStageStatus>(parts[2], out var status) ? $"{Name(parts[1])} {Label(status)}" : Name(parts[1]);
+        }
+        return NamedFilters.FirstOrDefault(f => f.Id == filter)?.Label ?? filter;
+    }
+
+    /// <summary>"Sat 19:02": acquisition times span days.</summary>
+    public static string When(DateTime? time) => time is { } t ? t.ToString("ddd HH:mm") : "—";
+
+    public const string ExcludeEffect = "Leaves it out of particle export and every export job; its particles leave the session's totals. It is still processed.";
+    public static string IncludeEffect(WarpTomoSeries s) => s.PicksWithinBounds is { } p
+        ? $"Exports it again and counts its {p:N0} particles" : "Exports it again and counts its particles";
+}

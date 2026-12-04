@@ -75,9 +75,24 @@ public sealed record WarpTomoCounts(int Processed, int Pending, int Outdated, in
     public static readonly WarpTomoCounts Empty = new(0, 0, 0, 0);
 }
 
-/// <summary>What a Warp Tomo session's card shows, saved beside its state for cards of unloaded sessions.</summary>
+/// <summary>
+/// What a Warp Tomo session's header and card show, saved beside its state for cards of unloaded sessions: its tilts
+/// (<see cref="Failed"/> counts tilt movies that failed) and the rate they arrive at, its series and tomograms, the series
+/// held at the tilt axis &amp; defocus handedness checkpoint, growing (<see cref="WarpTomoSeries.Growing"/>), or waiting
+/// for missing movies, the series with a failed step, and the picks within the applied score bounds of the series not
+/// excluded (null without applied bounds or template matching).
+/// </summary>
+/// <param name="TiltRate">Tilt movies found per hour over the last 10 minutes of the run; null while stopped or without an estimate.</param>
 public sealed record WarpTomoSessionSummary(int Tilts, int Processed, int Pending, int Outdated, int Failed, int Series, int Imported,
-    DateTime? LastInputAt, bool Running);
+    DateTime? LastInputAt, bool Running, int Tomograms, DateTime? LastTomogramAt, int Held, int Growing, int AwaitingMovies,
+    IReadOnlyList<WarpTomoSeriesFailure> FailedSeries, long? Particles, double? TiltRate)
+{
+    /// <summary>A summary saved before series failures were counted has none.</summary>
+    public IReadOnlyList<WarpTomoSeriesFailure> FailedSeries { get; init; } = FailedSeries ?? [];
+}
+
+/// <summary>A series with a failed step: its number and name, and the first step that failed (a <see cref="WarpTomoStep.Key"/>).</summary>
+public sealed record WarpTomoSeriesFailure(int Number, string Series, string Step);
 
 internal sealed record WarpTomoState(int Schema, WarpTomoSettings Settings, IReadOnlyList<WarpTomoTilt> Tilts,
     IReadOnlyList<WarpTomoMdoc> Mdocs, ReferenceRevision GainRevision, ReferenceRevision DefectsRevision,

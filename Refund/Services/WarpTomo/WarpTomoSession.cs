@@ -50,7 +50,7 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
     public static string ItemsName => "tilts";
     public static WarpTomoSession Create(LiveSessionIdentity identity, Serilog.ILogger logger, WarpTomoSettings initialSettings) => new(identity, logger, initialSettings);
     /// <summary>Only a loaded session processes; a saved one that says otherwise is from a run that ended without its last save.</summary>
-    public static WarpTomoSessionSummary Stopped(WarpTomoSessionSummary saved) => saved with { Running = false };
+    public static WarpTomoSessionSummary Stopped(WarpTomoSessionSummary saved) => saved with { Running = false, TiltRate = null };
 
     /// <summary>The settings processing runs with; discovery looks where they say, and starts over only where that changes.</summary>
     public WarpTomoSettings Settings
@@ -78,6 +78,14 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
     /// <summary>The counts of the latest refresh, all from the same one.</summary>
     public WarpTomoCounts Counts => _counts;
     public (int Total, int Failed, int Processed) Progress { get { var c = _counts; return (_view.Count, c.Failed, c.Processed + c.Failed); } }
+    private ImmutableDictionary<string, (int Waiting, int Running)> _laneTasks = ImmutableDictionary<string, (int, int)>.Empty;
+    /// <summary>
+    /// The tasks issued to each lane and not yet collected, by lane name, as of the latest refresh: those no worker had
+    /// claimed at the processing loop's latest look, and those a worker had.
+    /// </summary>
+    public IReadOnlyDictionary<string, (int Waiting, int Running)> LaneTasks => _laneTasks;
+    // Under the lock: when the tilt movies of this run were found.
+    private readonly EventRate _arrivals = new();
     /// <summary>The latest problem that needs attention, or "".</summary>
     public string Problem => _stateFile.Failure is { } failure ? "State could not be saved: " + failure
         : _runProblem.Length > 0 ? _runProblem : _models.TrainingProblem.Length > 0 ? _models.TrainingProblem : _discoveryProblem.Length > 0 ? _discoveryProblem : _mdocProblem;
@@ -89,8 +97,13 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
         {
             lock (_sync)
             {
-                var c = _counts;
-                return new(_view.Count, c.Processed, c.Pending, c.Outdated, c.Failed, _series.Count, _series.Count(s => s.State == WarpTomoSeriesState.Imported), LastInputAt, Running);
+                // The published series, which the Series tab shows: its counts are the tab's filters'.
+                var c = _counts; PublishSeries(); var series = _seriesView;
+                var tomograms = series.Where(s => s.TomogramPath.Length > 0).ToArray();
+                var failed = series.Where(s => s.FailedStep != null).Select(s => new WarpTomoSeriesFailure(s.Number, s.Name, s.FailedStep)).ToArray();
+                return new(_view.Count, c.Processed, c.Pending, c.Outdated, c.Failed, series.Count, series.Count(s => s.State == WarpTomoSeriesState.Imported), LastInputAt, Running,
+                    tomograms.Length, tomograms.Max(s => s.ReconstructedAt), series.Count(s => s.HeldAtCheckpoint), series.Count(s => s.Growing), series.Count(s => s.AwaitsMovies),
+                    failed, Settings.TemplateMatching.Enabled ? _pickingStatus.PicksWithinBounds : null, _arrivals.PerHour(DateTime.UtcNow, Running ? StartedAt : null));
             }
         }
     }
@@ -144,6 +157,7 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
                 _template = saved.Template is { } template ? MapPaths(template, Restore) : null;
                 RestorePicking(saved.Picking);
                 _history.AddRange(saved.History ?? []); _draft = saved.Draft;
+                BackfillCtfReadings();
                 RecomputeStageKeys();
                 RefreshStates();
                 if (_checkpoint.Version < CheckpointVersion) { DecideCompletion(Clock()); MigrateCheckpoint(); _stateFile.MarkChanged(); }
@@ -223,7 +237,12 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
 
     private void Publish()
     {
-        lock (_sync) { CountChangedRows(); PublishRows(); if (DateTime.UtcNow - _setupAt > SetupRefreshInterval) PublishSetup(); }
+        lock (_sync)
+        {
+            CountChangedRows(); PublishRows(); if (DateTime.UtcNow - _setupAt > SetupRefreshInterval) PublishSetup();
+            var claimed = ClaimedTasks().GroupBy(x => x.Lane).ToDictionary(g => g.Key, g => g.Count());
+            _laneTasks = _dispatchers.ToImmutableDictionary(d => d.Key, d => (d.Value.InFlight.Count - claimed.GetValueOrDefault(d.Key), claimed.GetValueOrDefault(d.Key)));
+        }
         var handlers = Changed;
         if (handlers == null) return;
         foreach (Action handler in handlers.GetInvocationList())

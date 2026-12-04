@@ -199,7 +199,7 @@ public sealed partial class WarpTomoMockWorkerTests
         var settings = f.Session.Settings;
         var impact = f.Session.Apply(settings with { Reconstruction = settings.Reconstruction with { InvertContrast = !settings.Reconstruction.InvertContrast } });
         Assert.True(impact.RetrainsDenoiser);
-        Assert.Contains(new WarpTomoDiscard("denoiser training", false, "Denoiser", 1), impact.Discards);
+        Assert.Contains(new WarpTomoDiscard("Denoiser training", false, "Denoiser", 1), impact.Discards);
         File.Delete(hold);
         await f.UntilAsync(() => f.Session.Series.All(s => Denoised(s, 1) && s.Completed["reconstruct"] != reconstructed[s.Name]), 120);
         Assert.NotEqual(training.Output, await SavedModel(f));

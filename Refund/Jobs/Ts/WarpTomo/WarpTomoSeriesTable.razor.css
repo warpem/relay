@@ -1,0 +1,40 @@
+/* The series table: WarpMovies' table look (36 px rows, sticky bar header, brand inset on the active row). */
+.table-scroll { overflow: auto; max-height: calc(100dvh - 400px); min-height: 240px; border-top: 1px solid var(--w-rule); }
+.series-table { width: 100%; border-collapse: separate; border-spacing: 0; table-layout: fixed; }
+.series-table th {
+    position: sticky; top: 0; z-index: 2; height: 36px; background: var(--w-bar); border-bottom: 1px solid var(--colorNeutralStroke1);
+    font-weight: 600; font-size: var(--w-text-s); color: var(--colorNeutralForeground2); text-align: right; white-space: normal; line-height: 1.15;
+}
+.series-table th button { display: flex; align-items: center; justify-content: flex-end; gap: 4px; width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; text-align: right; }
+.series-table th button:hover { color: var(--colorNeutralForeground1); }
+.column-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sort-arrow { min-width: 8px; color: var(--w-selected-fg); }
+.series-table td { height: 36px; border-bottom: 1px solid var(--w-rule); text-align: right; white-space: nowrap; }
+.series-table td, .series-table th { padding: 0 6px; overflow: hidden; text-overflow: ellipsis; }
+.series-table tbody tr:hover { background: var(--colorSubtleBackgroundHover); }
+.series-table tbody .active-row { background: var(--w-selected-bg); }
+.series-table tbody .active-row td:first-child { box-shadow: inset 3px 0 var(--colorCompoundBrandStroke); }
+.series-table tbody .excluded-row td { color: var(--w-muted); }
+.series-table tbody .excluded-row .series-name { text-decoration: line-through; color: var(--w-muted); }
+/* An excluded series' particles: still shown, struck like its name, since no session total counts them. */
+.series-table .not-counted { text-decoration: line-through; color: var(--w-muted); }
+.series-table .empty-table { height: 120px; text-align: center; color: var(--w-muted); white-space: normal; }
+
+.series-table .name-column, .series-table .state-column, .series-table .dots-column, .series-table .rating-column { text-align: left; }
+.series-table th.name-column button, .series-table th.state-column button, .series-table th.rating-column button { justify-content: flex-start; text-align: left; }
+.of { color: var(--w-muted); font-weight: 400; }
+.series-name { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0; border: 0; background: none; color: var(--colorNeutralForeground1); font: inherit; text-align: left; cursor: pointer; }
+.series-name:hover { color: var(--colorBrandForegroundLink); text-decoration: underline; }
+/* Ring statuses (waiting, queued) as hollow chips, like their stage dots. */
+.status-chip { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.status-chip i { background: var(--dot); flex: none; }
+.status-chip i.ring { background: none; box-shadow: inset 0 0 0 2px var(--dot); }
+
+/* A reading whose step isn't current (outdated, kept while held, made anew): muted, its tooltip says why. */
+.stale-value { color: var(--w-muted); font-style: italic; }
+
+.pagination { display: flex; align-items: center; gap: var(--w-space-xs); min-height: 48px; color: var(--colorNeutralForeground2); }
+.pagination ::deep fluent-button { min-width: 32px; }
+.page-size, .page-number { display: flex; align-items: center; gap: var(--w-space-s); white-space: nowrap; }
+.page-size { margin-right: var(--w-space-m); }
+.page-number { margin: 0 var(--w-space-xs); }

@@ -211,6 +211,7 @@ public sealed partial class WarpTomoSession
             .Select(s => new SeriesSpan(s.Name, s.Times.Min(), s.Times.Max())).ToArray();
         var markers = EndMarkers();
         string missingSettings = SeriesImport.MissingSettings(Settings.Import);
+        var runningTilts = ClaimedTasks().Select(x => x.Task).OfType<TiltTask>().Select(t => t.Tilt).ToHashSet();
         foreach (var s in _series)
         {
             var rows = s.Tilts.Select(t => TiltOf(s, t)).ToArray();
@@ -233,6 +234,7 @@ public sealed partial class WarpTomoSession
                 else (key, hand) = ImportKey(Settings, s, rows, completion.Dropped);
             }
             s.Completion = completion; s.ImportKey = key; s.HandKey = hand;
+            s.TiltMovies = (rows.Count(r => r is { ActiveStage.Length: > 0 }), rows.Count(r => r != null && runningTilts.Contains(r.Index)), observed.Count(t => t.Movie == TiltMovieState.Failed));
             s.State = key is { } k && s.Completed.TryGetValue("import", out var done) && done == k ? WarpTomoSeriesState.Imported
                 : key is { } failed && s.FailedKey == failed ? WarpTomoSeriesState.Failed
                 : s.ImportedFingerprint != null ? (completion.Complete ? WarpTomoSeriesState.Outdated : WarpTomoSeriesState.Reopened)
@@ -359,7 +361,7 @@ public sealed partial class WarpTomoSession
     /// a series whose import failed it tries again. It holds until the mdoc lists other tilts. Keep waiting holds a
     /// series until it is set back to None, which returns it to the completion signals.
     /// </summary>
-    public void SetCompletionOverride(string series, WarpTomoCompletionOverride value)
+    public void SetCompletionOverride(string series, WarpTomoCompletionOverride value, string by = "")
     {
         lock (_sync)
         {
@@ -368,7 +370,14 @@ public sealed partial class WarpTomoSession
             // A series completed by Import now, or held, finds its completion anew.
             if (value == WarpTomoCompletionOverride.KeepWaiting || s.CompletedBy == WarpTomoCompletionSignal.ImportNow && s.Override == WarpTomoCompletionOverride.ImportNow) Uncomplete(s);
             if (value == WarpTomoCompletionOverride.ImportNow) { s.FailedKey = null; s.Error = ""; _importRetryAt.Remove(s); }
-            s.Override = value; Commanded();
+            s.Override = value;
+            RecordSeriesAction(by, value switch
+            {
+                WarpTomoCompletionOverride.ImportNow => $"Imported {series} now",
+                WarpTomoCompletionOverride.KeepWaiting => $"Kept {series} waiting",
+                _ => $"Returned {series} to the completion rule"
+            }, WarpTomoImpact.None);
+            Commanded();
         }
         Publish();
     }
@@ -403,6 +412,50 @@ public sealed partial class WarpTomoSession
     private void PublishSeries()
     {
         if (!_seriesViewDirty) return;
-        _seriesView = _series.Select(s => s with { }).ToImmutableList(); _seriesViewDirty = false;
+        _seriesView = _series.Select((s, i) => s with { Number = i + 1 }).ToImmutableList(); _seriesViewDirty = false;
+    }
+
+    /// <summary>The steps of a series' progress as shown, in order.</summary>
+    public static readonly IReadOnlyList<WarpTomoStep> Steps =
+    [
+        new("tilts", "Motion & CTF", []), new("import", "Import", []), new("align", "Alignment", ["stack", "align"]), new("miss", "MissAlignment", ["miss"]),
+        new("ctf", "TS CTF", ["ctf"]), new("reconstruct", "Reconstruction", ["reconstruct", "thumbnail"]), new("denoise", "Denoising", ["denoise"]),
+        new("match", "Template matching", ["match"]), new("export", "Particle export", ["export"])
+    ];
+
+    /// <summary>The name of a series stage, as its step shows it ("stack" is Alignment); "import" is the import.</summary>
+    internal static string StageName(string stage) => Steps.FirstOrDefault(step => step.Key == stage || step.Stages.Contains(stage))?.Name ?? stage;
+
+    /// <summary>
+    /// Under the lock, once the stages are decided: each step's status. Motion &amp; CTF runs while a worker makes a tilt's,
+    /// is queued while one is issued, waits for movies still to process or missing, and is done with a warning when a tilt
+    /// movie failed or the import drops tilts whose movie did not come. A step of several stages shows the first, in
+    /// pipeline order, without a result.
+    /// </summary>
+    internal static Dictionary<string, WarpTomoStageStatus> StepStatuses(WarpTomoSeries s)
+    {
+        var steps = new Dictionary<string, WarpTomoStageStatus>
+        {
+            ["tilts"] = s.TiltMovies.Running > 0 ? WarpTomoStageStatus.Running
+                : s.TiltMovies.Issued > 0 ? WarpTomoStageStatus.Queued
+                : s.Completion.Waits.Any(w => w.Kind is WarpTomoWaitKind.Movies or WarpTomoWaitKind.MissingMovies) || s.Tilts.Count == 0 ? WarpTomoStageStatus.Waiting
+                : s.TiltMovies.Failed > 0 || s.Completion.Dropped.Count > 0 ? WarpTomoStageStatus.DoneWithWarning : WarpTomoStageStatus.Done,
+            ["import"] = s.State switch
+            {
+                WarpTomoSeriesState.Imported => WarpTomoStageStatus.Done,
+                WarpTomoSeriesState.Failed => WarpTomoStageStatus.Failed,
+                WarpTomoSeriesState.Outdated or WarpTomoSeriesState.Reopened => WarpTomoStageStatus.Outdated,
+                WarpTomoSeriesState.Waiting when s.ImportKey != null => WarpTomoStageStatus.Queued,
+                _ => WarpTomoStageStatus.Waiting
+            }
+        };
+        foreach (var step in Steps.Where(x => x.Stages.Count > 0))
+        {
+            var members = step.Stages.Select(stage => s.Stages.GetValueOrDefault(stage, WarpTomoStageStatus.Off)).ToArray();
+            steps[step.Key] = members.All(m => m == WarpTomoStageStatus.Off) ? WarpTomoStageStatus.Off
+                : members.Where(m => m is not (WarpTomoStageStatus.Done or WarpTomoStageStatus.DoneWithWarning or WarpTomoStageStatus.Off)).Cast<WarpTomoStageStatus?>().FirstOrDefault()
+                  ?? (members.Contains(WarpTomoStageStatus.DoneWithWarning) ? WarpTomoStageStatus.DoneWithWarning : WarpTomoStageStatus.Done);
+        }
+        return steps;
     }
 }

@@ -49,6 +49,9 @@ public partial class DataManager
     /// <summary>Excludes a series from particle export and every export job, or takes it back.</summary>
     public Task ExcludeWarpTomoSeries(ReadOnlyUser user, ReadOnlyWarpTomoJob job, string series, bool excluded) =>
         WarpTomoSeriesAction(user, job, (session, by) => { session.SetSeriesExcluded(series, excluded, by); return WarpTomoImpact.None; });
+    /// <summary>Imports a series now, keeps it waiting, or returns it to the completion signals (see <see cref="WarpTomoSession.SetCompletionOverride"/>).</summary>
+    public Task SetWarpTomoCompletionOverride(ReadOnlyUser user, ReadOnlyWarpTomoJob job, string series, WarpTomoCompletionOverride value) =>
+        WarpTomoSeriesAction(user, job, (session, by) => { session.SetCompletionOverride(series, value, by); return WarpTomoImpact.None; });
     /// <summary>Rates a series from 1 to 5; null takes its rating away.</summary>
     public Task RateWarpTomoSeries(ReadOnlyUser user, ReadOnlyWarpTomoJob job, string series, int? rating) =>
         WarpTomoSeriesAction(user, job, (session, by) => { session.SetSeriesRating(series, rating, by); return WarpTomoImpact.None; });
@@ -73,6 +76,9 @@ public partial class DataManager
     /// <summary>Makes a series' failed particle export again.</summary>
     public Task RetryWarpTomoExport(ReadOnlyUser user, ReadOnlyWarpTomoJob job, string series) =>
         WarpTomoSeriesAction(user, job, (session, by) => { session.RetryExport(series, by); return WarpTomoImpact.None; });
+    /// <summary>Estimates the checkpoint's defocus handedness again after its estimate failed (see <see cref="WarpTomoSession.RetryDefocusHandedness"/>).</summary>
+    public Task RetryWarpTomoDefocusHandedness(ReadOnlyUser user, ReadOnlyWarpTomoJob job) =>
+        WarpTomoSeriesAction(user, job, (session, by) => { session.RetryDefocusHandedness(by); return WarpTomoImpact.None; });
 
     /// <summary>
     /// A series action on the job's session, by the user, who must be able to change it: the lease is taken under the lock

@@ -22,6 +22,8 @@ public interface ILiveSession : IDisposable
     /// <summary>The last save failed; what changed since <see cref="SavedAt"/> exists only in memory.</summary>
     bool SavesFailing {get;}
     DateTime SavedAt {get;}
+    /// <summary>The latest problem with the session that needs attention (a failed save, a run that stopped, unreadable input), or "".</summary>
+    string Problem {get;}
     /// <summary>The items in the session's catalog.</summary>
     int ItemCount {get;}
     /// <summary>The job's progress: items in the catalog, failed, and processed (failed ones included), from one refresh.</summary>

@@ -1,0 +1,38 @@
+@using Refund.Services.WarpTomo
+@* One dot per step of a series, steps that are off left out; each dot's tooltip names the step and its status. *@
+
+<span class="stage-dots" style="--dot-size: @(Size)px; --dot-gap: @(Math.Max(2, Size / 3))px;" role="list" aria-label="@($"Steps of {Series.Name}")">
+    @foreach (var step in WarpTomoSession.Steps)
+    {
+        if (Only != null && step.Key != Only) continue;
+        var status = WarpTomoText.Status(Series, step.Key);
+        if (status == WarpTomoStageStatus.Off) continue;
+        string color = WarpTomoText.Color(status);
+        <span class="dot" role="listitem" title="@($"{step.Name} · {WarpTomoText.Word(Series, step.Key)}")">
+            <svg viewBox="0 0 16 16" width="@Size" height="@Size" aria-hidden="true">
+                @if (WarpTomoText.IsRing(status))
+                {
+                    <circle cx="8" cy="8" r="6.2" fill="none" style="stroke: @color" stroke-width="2.6" />
+                }
+                else if (status == WarpTomoStageStatus.Held)
+                {
+                    <circle cx="8" cy="8" r="7.5" style="fill: @color" />
+                    <path d="M5.9 7.4V6a2.1 2.1 0 0 1 4.2 0v1.4" fill="none" stroke="#fff" stroke-width="1.4" />
+                    <rect x="4.7" y="7.2" width="6.6" height="4.6" rx="0.9" fill="#fff" />
+                }
+                else
+                {
+                    <circle cx="8" cy="8" r="7.5" style="fill: @color" />
+                }
+            </svg>
+        </span>
+    }
+</span>
+
+@code {
+    [Parameter, EditorRequired] public WarpTomoSeries Series { get; set; }
+    /// <summary>Dot diameter in px.</summary>
+    [Parameter] public int Size { get; set; } = 10;
+    /// <summary>Only this step's dot.</summary>
+    [Parameter] public string Only { get; set; }
+}

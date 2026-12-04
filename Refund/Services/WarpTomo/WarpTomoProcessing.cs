@@ -21,6 +21,11 @@ public sealed partial class WarpTomoSession
     private static readonly string[] ImportedTiltStages = ["motion", "average", "ctf"];
     private readonly StageChain _stages;
     private readonly Dictionary<string, TaskDispatcher<LaneTask>> _dispatchers = [];
+    // Under the lock: each lane's tasks a worker had claimed at the processing loop's latest look, read outside the lock.
+    private Dictionary<string, HashSet<string>> _claimed = [];
+    /// <summary>Under the lock: the tasks in flight a worker had claimed at the latest look, with their lane.</summary>
+    private IEnumerable<(string Lane, LaneTask Task)> ClaimedTasks() => _dispatchers.SelectMany(d => _claimed.TryGetValue(d.Key, out var ids)
+        ? d.Value.InFlight.Where(t => ids.Contains(t.Key)).Select(t => (d.Key, t.Value)) : []);
     private readonly ModelVersions _models;
     private readonly FileListing<WarpTomoTilt> _movieListing;
     private readonly FileListing<WarpTomoMdoc> _mdocListing;
@@ -177,7 +182,7 @@ public sealed partial class WarpTomoSession
             string error = Validate(settings) ?? unreadable;
             if (error != null) throw new ArgumentException(error);
             Directory.CreateDirectory(InputLinkDirectory);
-            Settings = settings; RecomputeStageKeys(); StartedAt = DateTime.UtcNow;
+            Settings = settings; RecomputeStageKeys(); StartedAt = DateTime.UtcNow; _arrivals.Clear();
             _runId = Guid.NewGuid().ToString("N");
             foreach (var dispatcher in _dispatchers.Values) dispatcher.Clear();
             _redone.Clear();
@@ -209,7 +214,8 @@ public sealed partial class WarpTomoSession
                     CollectSeriesTasks(token);
                     RefreshTemplate(token);
                     UpdateTrainingProgress();
-                    lock (_sync) { token.ThrowIfCancellationRequested(); IssueTasks(token); IssueTraining(); DecideSeries(Clock()); }
+                    var claimed = _dispatchers.ToDictionary(d => d.Key, d => d.Value.Claimed());
+                    lock (_sync) { token.ThrowIfCancellationRequested(); _claimed = claimed; IssueTasks(token); IssueTraining(); DecideSeries(Clock()); }
                     ImportSeries(token);
                     IssueSeriesTasks(token);
                     IssueMatching(token);
@@ -245,7 +251,7 @@ public sealed partial class WarpTomoSession
             var unclaimed = new List<(TaskDispatcher<LaneTask> Dispatcher, string[] Ids)>();
             lock (_sync)
             {
-                Running = false; _movieListing.EndPass(); _mdocListing.EndPass(); _toAdd.Clear();
+                Running = false; _claimed = []; _movieListing.EndPass(); _mdocListing.EndPass(); _toAdd.Clear();
                 foreach (var dispatcher in _dispatchers.Values)
                 {
                     foreach (var task in dispatcher.InFlight.Values)
@@ -361,7 +367,7 @@ public sealed partial class WarpTomoSession
                     Id = id, Name = name, InputPath = path, ProcessingPath = metadata.Path, MetadataPath = metadata.XMLPath, AveragePath = metadata.AveragePath,
                     ThumbnailPath = metadata.ThumbnailsPath, SourceLength = source.Length, SourceWriteTicks = source.WriteTicks, DiscoveredAt = DateTime.UtcNow
                 };
-                lock (_sync) if (_byInput.TryAdd(path, t)) { t.Index = _tilts.Count; _tilts.Add(t); _changedRows.Add(t.Index); _movieListing.Forget(path); LastInputAt = DateTime.UtcNow; }
+                lock (_sync) if (_byInput.TryAdd(path, t)) { t.Index = _tilts.Count; _tilts.Add(t); _changedRows.Add(t.Index); _movieListing.Forget(path); LastInputAt = DateTime.UtcNow; if (Running) _arrivals.Add(LastInputAt.Value); }
             }
         }
     }
@@ -477,9 +483,9 @@ public sealed partial class WarpTomoSession
     /// <summary>Under the lock. Each task is written before anything is marked for it, so one that cannot be written leaves its tilt waiting.</summary>
     private void IssueTasks(CancellationToken token)
     {
-        var live = _dispatchers[Live];
+        string lane = RunsOn("", tilts: true); var live = _dispatchers[lane];
         // Each worker process holds one task: twice as many keep its read-ahead busy.
-        int window = Math.Max(64, 2 * (WorkerProcesses?.Invoke(Live) ?? 0) + 1), perTick = Math.Max(16, window / 4), submitted = 0;
+        int window = Math.Max(64, 2 * (WorkerProcesses?.Invoke(lane) ?? 0) + 1), perTick = Math.Max(16, window / 4), submitted = 0;
         int inFlight = live.InFlight.Values.Count(task => task is TiltTask);
         foreach (var t in _tilts)
         {

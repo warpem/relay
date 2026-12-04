@@ -1,0 +1,9 @@
+/* Stars render right to left so hovering one lights it and the ones before it (the ~ sibling selector). */
+.star-rating { display: inline-flex; flex-direction: row-reverse; justify-content: flex-end; gap: 1px; border-radius: 3px; vertical-align: middle; }
+.star-rating:focus-visible { outline: 2px solid var(--colorStrokeFocus2); outline-offset: 2px; }
+.star { display: inline-flex; padding: 0; border: 0; background: none; cursor: pointer; width: var(--star-size); height: var(--star-size); }
+.star svg { width: 100%; height: 100%; fill: none; stroke: var(--colorNeutralForeground3); stroke-width: 1.3; stroke-linejoin: round; }
+.star.on svg { fill: #f2b01e; stroke: #d79a0c; }
+.star-rating:not(.read-only) .star:hover svg, .star-rating:not(.read-only) .star:hover ~ .star svg { fill: #f6cd6a; stroke: #d79a0c; }
+.read-only .star { cursor: default; }
+.read-only .star svg { opacity: .5; }
