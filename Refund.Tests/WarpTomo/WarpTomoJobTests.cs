@@ -1,4 +1,5 @@
 using Refund.DataModel;
+using Refund.Jobs.Common.Import.ImportMap;
 using Refund.Jobs.Ts.WarpTomo;
 using Refund.Services.WarpTomo;
 using Refund.Tests.JobExecution;
@@ -120,7 +121,7 @@ public sealed class WarpTomoJobTests : IDisposable
             Import = new() { TiltOffsetDegrees = -1.5m, MinIntensityPercent = 25 },
             Alignment = new() { Aligner = WarpTomoAligner.AreTomo3, MinFieldOfViewPercent = 80 },
             Reconstruction = new() { HalvesFrom = WarpTomoHalves.Tilts },
-            TemplateMatching = new() { Enabled = true, TemplateSource = WarpTomoTemplateSource.Emdb, EmdbEntry = "1234" }
+            TemplateMatching = new() { Enabled = true, TemplateSource = WarpTomoTemplateSource.Emdb, EmdbEntry = 1234 }
         };
         _job.Lanes = _job.Lanes with { Denoiser = _job.Lanes.Denoiser with { QueueId = 11, Workers = 3, MemoryPerProcessGb = 64 } };
 
@@ -176,5 +177,21 @@ public sealed class WarpTomoJobTests : IDisposable
         await Assert.ThrowsAsync<ArgumentException>(() => f.Manager.ConfigureLiveSessionWorkers(f.User, job, null, 2, 2, 48, "Denoiser"));
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => f.Manager.ResizeLiveSession(f.User, job, 0, "Live"));
         await Assert.ThrowsAsync<ArgumentException>(() => f.Manager.ResizeLiveSession(f.User, job, 1, "Picking"));
+    }
+
+    // A template from another job's output is the map file there, once that job in the same space has finished.
+    [Fact]
+    public async Task ATemplateFromAJobOutputIsItsMapOnceTheJobFinished()
+    {
+        await using var f = await WarpFacade.Create();
+        var import = new ImportMap { Id = 5 };
+        _job.Space.AddJob(import, null);
+        (string, string) Map(int job, string port, int index) => _job.TemplateMap(f.Manager, job, port, index);
+        Assert.Equal((null, "The template's job J9 is not in this space."), Map(9, ImportMap.PortOutMap, 0));
+        Assert.Equal((null, "The template's job J5 has not finished."), Map(5, ImportMap.PortOutMap, 0));
+        import.Status = JobStatus.Finished;
+        Assert.Equal((import.ResMapPath, null), Map(5, ImportMap.PortOutMap, 0));
+        Assert.Equal((null, "J5 has no map output Maps."), Map(5, "Maps", 0));
+        Assert.Equal((null, "The template J5 · Map 2 is not there."), Map(5, ImportMap.PortOutMap, 1));
     }
 }

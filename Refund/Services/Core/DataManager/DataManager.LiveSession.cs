@@ -28,7 +28,7 @@ public partial class DataManager
         var progress = ProjectLiveSessionProgressAsync(job, session, progressCancellation.Token);
         // Task windows follow each lane's live size: a resize changes the attempt's target, not the job's setup.
         job.FollowWorkers(session);
-        try { await job.RunSessionAsync(session, token); }
+        try { await job.RunSessionAsync(this, session, token); }
         finally
         {
             progressCancellation.Cancel();

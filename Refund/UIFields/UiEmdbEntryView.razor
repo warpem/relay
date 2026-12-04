@@ -3,6 +3,7 @@
 @using Microsoft.FluentUI.AspNetCore.Components
 @using System.Net.Http
 @using Microsoft.Extensions.Logging
+@using Refund.Services
 @inject ILogger<UiEmdbEntryView> Logger
 @implements  IDisposable
 @inherits UiFieldViewBase
@@ -102,8 +103,7 @@
         _isValid = false;
         StateHasChanged();
 
-        string paddedId = ValueT.Value.ToString("D4");
-        string previewUrl = $"https://www.ebi.ac.uk/emdb/images/entry/EMD-{paddedId}/400_{paddedId}.gif";
+        string previewUrl = Emdb.PreviewUrl(ValueT.Value);
         _previewUrl = previewUrl;
 
         bool isValid;

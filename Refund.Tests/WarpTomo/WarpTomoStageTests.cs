@@ -95,7 +95,7 @@ public sealed class WarpTomoStageTests
     }
 
     static readonly WarpTomoSettings SeriesBase = Base with { Import = Base.Import with { TomogramXAngstrom = 4000, TomogramYAngstrom = 4000, TomogramZAngstrom = 1500 } };
-    static readonly WarpTomoSession.SeriesKeyInputs Searched = new(1, null, 85, false, true);
+    static readonly WarpTomoSession.SeriesKeyInputs Searched = new(1, null, 85, false, true, Template: null);
     static string[] Outdated(WarpTomoSettings s, WarpTomoSession.SeriesKeyInputs x, WarpTomoSettings changed, WarpTomoSession.SeriesKeyInputs changedInputs = null)
     {
         var before = WarpTomoSession.SeriesStageKeys(s, x); var after = WarpTomoSession.SeriesStageKeys(changed, changedInputs ?? x);

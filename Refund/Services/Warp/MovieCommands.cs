@@ -176,7 +176,7 @@ internal sealed record ReferenceRevision(string Path, string Token, long Length,
     }
 
     // Hashed once per size and time; null when unreadable, so that a new time then counts as new contents.
-    private static string ContentHash(string path, FileStats s)
+    internal static string ContentHash(string path, FileStats s)
     {
         if (ContentHashes.TryGetValue((path, s.Length, s.WriteTicks), out string known)) return known;
         try { using var stream = File.OpenRead(path); return ContentHashes[(path, s.Length, s.WriteTicks)] = Convert.ToHexString(SHA256.HashData(stream)); }

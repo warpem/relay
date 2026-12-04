@@ -183,6 +183,17 @@ public sealed record WarpTomoSeries
     public string DenoisedThumbnailPath { get; set; } = "";
     /// <summary>The denoiser version the denoised tomogram was made with; 0 before it is made.</summary>
     public int DenoiseModel { get; set; }
+    /// <summary>
+    /// Template matching's picks table, score volume and orientation volume; "" before they are made. Matching runs beside
+    /// the stages after the CTF, so it fails on its own (<see cref="MatchFailure"/>).
+    /// </summary>
+    public string MatchTablePath { get; set; } = "";
+    public string MatchScorePath { get; set; } = "";
+    public string MatchAnglesPath { get; set; } = "";
+    public WarpTomoStageFailure MatchFailure { get; set; }
+    /// <summary>The current matching's picks, and those within the applied score bounds; null without either.</summary>
+    public int? Picks { get; set; }
+    public int? PicksWithinBounds { get; set; }
 
     /// <summary>Where completion stands, as of the session's latest look.</summary>
     [JsonIgnore] public WarpTomoCompletionState Completion { get; set; } = WarpTomoCompletionState.Unknown;
@@ -202,6 +213,8 @@ public sealed record WarpTomoSeries
     [JsonIgnore] internal IReadOnlyDictionary<string, ulong> StageKeys { get; set; } = new Dictionary<string, ulong>();
     /// <summary>The stages to make next, in order, up to the first one held back.</summary>
     [JsonIgnore] internal string[] PendingStages { get; set; } = [];
+    /// <summary>Template matching is to be made: its CTF is current and nothing holds it.</summary>
+    [JsonIgnore] internal bool MatchDue { get; set; }
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter<WarpTomoStageStatus>))]
@@ -211,7 +224,7 @@ public enum WarpTomoStageStatus
     Off,
     /// <summary>Waiting for the stages before it.</summary>
     Waiting,
-    /// <summary>Held at the tilt axis &amp; defocus handedness checkpoint.</summary>
+    /// <summary>Held at the tilt axis &amp; defocus handedness checkpoint; template matching also until its template is prepared.</summary>
     Held,
     /// <summary>A worker task makes it now.</summary>
     Queued,
@@ -220,7 +233,7 @@ public enum WarpTomoStageStatus
     DoneWithWarning,
     /// <summary>Made under inputs that changed since; it is made anew.</summary>
     Outdated,
-    /// <summary>Failed with its current inputs; see <see cref="WarpTomoSeries.StageFailure"/>.</summary>
+    /// <summary>Failed with its current inputs; see <see cref="WarpTomoSeries.StageFailure"/> (<see cref="WarpTomoSeries.MatchFailure"/> for template matching).</summary>
     Failed,
     /// <summary>Made from a stage that failed.</summary>
     Blocked

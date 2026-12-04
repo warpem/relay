@@ -146,7 +146,7 @@ public sealed partial class WarpTomoSession
             _runId = Guid.NewGuid().ToString("N");
             foreach (var dispatcher in _dispatchers.Values) dispatcher.Clear();
             _models.ClearTrainingFailure(); _trainingPercent = 0;
-            ResumeTraining(); _models.Prune(); PruneDenoised(); RefreshStates(); _runCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            ResumeTraining(); _models.Prune(); PruneDenoised(); PruneMatching(); _pruneTemplates = true; RefreshStates(); _runCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             _movieListing.NextPass = _mdocListing.NextPass = DateTime.MinValue;
             _mdocLooks.Clear(); _observedThisRun.Clear();
             _runProblem = _discoveryProblem = _mdocProblem = "";
@@ -171,10 +171,13 @@ public sealed partial class WarpTomoSession
                     MeasureTilts(token);
                     CollectCompletions(token);
                     CollectSeriesTasks(token);
+                    RefreshTemplate(token);
                     UpdateTrainingProgress();
                     lock (_sync) { token.ThrowIfCancellationRequested(); IssueTasks(token); IssueTraining(); DecideSeries(Clock()); }
                     ImportSeries(token);
                     IssueSeriesTasks(token);
+                    IssueMatching(token);
+                    UpdatePicking(token);
                     lock (_sync)
                     {
                         token.ThrowIfCancellationRequested();

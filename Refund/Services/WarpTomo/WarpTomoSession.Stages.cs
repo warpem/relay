@@ -13,12 +13,13 @@ namespace Refund.Services.WarpTomo;
 /// it uses (<see cref="SeriesStageKeys"/>). Workers run them in batches on the Live lane (stack and alignment; CTF,
 /// reconstruction and thumbnail), the Heavy lane (MissAlignment) and the Denoiser lane (denoising, with the newest
 /// denoiser version, which is not part of its key). After each stage the series' metadata is kept as a snapshot, and a
-/// batch starts from its input's snapshot, so a stage made anew never sees what a later stage wrote.
+/// batch starts from its input's snapshot, so a stage made anew never sees what a later stage wrote. Template matching
+/// runs on the Heavy lane beside the stages after the CTF (see <see cref="IssueMatching"/>).
 /// </summary>
 public sealed partial class WarpTomoSession
 {
-    /// <summary>The series stages in order; MissAlignment and denoising are left out while they are off.</summary>
-    internal static readonly string[] SeriesStageNames = ["stack", "align", "miss", "ctf", "reconstruct", "thumbnail", "denoise"];
+    /// <summary>The series stages in order; MissAlignment, denoising and template matching are left out while they are off.</summary>
+    internal static readonly string[] SeriesStageNames = ["stack", "align", "miss", "ctf", "reconstruct", "thumbnail", "denoise", "match"];
     /// <summary>The stages each series stage's results are made from; the CTF follows MissAlignment while it is on.</summary>
     internal static string[] SeriesStageInputs(string stage, bool miss) => stage switch
     {
@@ -30,9 +31,12 @@ public sealed partial class WarpTomoSession
         "reconstruct" => ["ctf"],
         "thumbnail" => ["reconstruct"],
         "denoise" => ["reconstruct"],
+        // Matching reconstructs its own volume from the aligned, CTF-corrected tilts.
+        "match" => ["ctf"],
         _ => throw new ArgumentOutOfRangeException(nameof(stage))
     };
-    private static bool StageOff(WarpTomoSettings s, string stage) => stage == "miss" && !s.MissAlignment.Enabled || stage == "denoise" && !s.Denoising.Enabled;
+    private static bool StageOff(WarpTomoSettings s, string stage) =>
+        stage == "miss" && !s.MissAlignment.Enabled || stage == "denoise" && !s.Denoising.Enabled || stage == "match" && !s.TemplateMatching.Enabled;
     private static StageChain SeriesChain(WarpTomoSettings s) =>
         new(["import", .. SeriesStageNames.Where(stage => !StageOff(s, stage))], stage => SeriesStageInputs(stage, s.MissAlignment.Enabled));
 
@@ -50,10 +54,11 @@ public sealed partial class WarpTomoSession
 
     /// <summary>
     /// What a series' stage keys take besides the settings: its import's key, the tilt axis (fixed, or where its search
-    /// starts), the defocus handedness (null while unknown, which holds every stage after the alignment) and whether
-    /// MissAlignment's result is applied.
+    /// starts), the defocus handedness (null while unknown, which holds every stage after the alignment), whether
+    /// MissAlignment's result is applied, and the template's fingerprint (null until the template the settings name is
+    /// prepared, which holds template matching).
     /// </summary>
-    internal sealed record SeriesKeyInputs(ulong Import, double? FixedAxisDegrees, double SearchFromDegrees, bool? Flipped, bool MissApplied);
+    internal sealed record SeriesKeyInputs(ulong Import, double? FixedAxisDegrees, double SearchFromDegrees, bool? Flipped, bool MissApplied, ulong? Template);
 
     /// <summary>The slab thumbnail's largest side, px, and its slab's thickness, Å.</summary>
     internal const int SlabThumbnailPx = 512;
@@ -67,7 +72,8 @@ public sealed partial class WarpTomoSession
 
     /// <summary>
     /// The series stages' keys: the import's, then each stage's own settings, the keys of its inputs and the checkpoint
-    /// values it uses. Without a defocus handedness the stages after the alignment have none.
+    /// values it uses. Without a defocus handedness the stages after the alignment have none; template matching has none
+    /// without a template.
     /// </summary>
     internal static Dictionary<string, ulong> SeriesStageKeys(WarpTomoSettings s, SeriesKeyInputs x)
     {
@@ -75,7 +81,7 @@ public sealed partial class WarpTomoSession
         var keys = new Dictionary<string, ulong> { ["import"] = x.Import };
         foreach (string stage in SeriesStageNames)
         {
-            if (StageOff(s, stage)) continue;
+            if (StageOff(s, stage) || stage == "match" && x.Template is null) continue;
             if (x.Flipped is null && keys.ContainsKey("align")) break;
             keys[stage] = StageKey.Fingerprint(new { Own = OwnInputs(s, stage, x), Inputs = SeriesStageInputs(stage, miss).Select(input => keys[input]).ToArray() });
         }
@@ -102,6 +108,18 @@ public sealed partial class WarpTomoSession
             "reconstruct" => new { r.PixelSizeAngstrom, r.NormalizeTilts, r.InvertContrast, r.OnlyFullySampledVoxels },
             "thumbnail" => new { SlabThumbnailPx, SlabAngstrom },
             "denoise" => new { TomoDenoising.WindowSize, Architecture = DenoiserArchitecture, SlabThumbnailPx, SlabAngstrom },
+            // The template's fingerprint covers its source, pixel size and flip; every other matching setting that changes its
+            // results is the stage's own. The orientation batch only sets how many go to the GPU at once, and the tilt spectra
+            // are a diagnostic.
+            "match" => new
+            {
+                x.Template, r.PixelSizeAngstrom,
+                Matching = s.TemplateMatching with
+                {
+                    Enabled = true, TemplateSource = null, EmdbEntry = null, TemplatePath = "", TemplateJobId = null, TemplatePort = "", TemplateMapIndex = 0,
+                    TemplatePixelSizeAngstrom = null, FlipTemplate = false, BatchOrientations = 0, ExportTiltSpectra = false
+                }
+            },
             _ => throw new ArgumentOutOfRangeException(nameof(stage))
         };
     }
@@ -210,10 +228,17 @@ public sealed partial class WarpTomoSession
     {
         "stack" or "align" => (Live, 0), "miss" => (Heavy, 1), "denoise" => (Denoiser, 3), _ => (Live, 2)
     };
+    /// <summary>Under the lock: the tasks a lane holds at once, two per worker process and one more, at least 4.</summary>
+    private int LaneCapacity(string lane) => Math.Max(4, 2 * (WorkerProcesses?.Invoke(lane) ?? 0) + 1);
+    /// <summary>
+    /// Under the lock: the series tasks a lane has room for. Template matching takes only the Heavy lane's room left over
+    /// from them (<see cref="MatchRoom"/>), so a series' MissAlignment is issued whenever it is due.
+    /// </summary>
+    private int SeriesRoom(string lane) => LaneCapacity(lane) - _dispatchers[lane].InFlight.Values.Count(t => t is SeriesTask);
     private static string SeriesStageLabel(string stage) => stage switch
     {
         "stack" => "stack", "align" => "alignment", "miss" => "MissAlignment", "ctf" => "CTF", "reconstruct" => "reconstruction", "thumbnail" => "thumbnail",
-        "denoise" => "denoising", _ => stage
+        "denoise" => "denoising", "match" => "template matching", _ => stage
     };
     private string MissConfigDirectory => Path.Combine(Identity.SessionDirectory, "missalignment");
     /// <summary>One file per configuration, so a task waiting for a worker keeps the one it was issued with.</summary>
@@ -274,7 +299,7 @@ public sealed partial class WarpTomoSession
             settings = Settings; var chain = SeriesChain(settings);
             decimal? pixel = null;
             decimal Pixel() => pixel ??= ReconstructionOptions(SeriesOptions(settings)).BinnedPixelSizeMean;
-            var room = Lanes.ToDictionary(l => l.Name, l => Math.Max(4, 2 * (WorkerProcesses?.Invoke(l.Name) ?? 0) + 1) - _dispatchers[l.Name].InFlight.Values.Count(t => t is SeriesTask));
+            var room = Lanes.ToDictionary(l => l.Name, l => SeriesRoom(l.Name));
             var candidates = _series.Where(s => s.State == WarpTomoSeriesState.Imported && s.ActiveStage.Length == 0 && s.PendingStages.Length > 0)
                 .Select(s => (Series: s, Redenoise: s.PendingStages[0] == "denoise" && Redenoising(s, settings))).OrderBy(c => c.Redenoise).ThenBy(c => c.Series.ImportedAt).ToArray();
             var denoising = _dispatchers[Denoiser].InFlight.Values.OfType<SeriesTask>().Where(t => t.Model > 0).ToArray();
@@ -383,6 +408,8 @@ public sealed partial class WarpTomoSession
                 var item = new TaskItem
                 {
                     TaskId = $"{_runId}-{s.Name}-{plan.Stages[0]}-{Guid.NewGuid():N}", Stage = plan.Stages[0], RequiresGpu = true, Main = [.. commands], MaxRuntimeSeconds = SeriesTaskSeconds,
+                    // MissAlignment holds the series' later stages back; template matching, beside them, is claimed after it.
+                    Priority = plan.Stages.Contains("miss"),
                     // Workers keep a loaded denoiser for the tasks after it that load the same one.
                     Init = plan.Model > 0 ? [WorkerCommands.LoadTomoDenoiser(plan.ModelFile, new int3(TomoDenoising.WindowSize), TomoDenoising.BatchSize, DenoiserArchitecture)] : []
                 };
@@ -424,20 +451,13 @@ public sealed partial class WarpTomoSession
         lock (_sync)
         {
             token.ThrowIfCancellationRequested();
-            var chain = SeriesChain(Settings); DateTime now = Clock();
-            bool Current(WarpTomoSeries s, ulong importKey) => _series.Contains(s) && s.Completed.TryGetValue("import", out ulong import) && import == importKey;
+            DateTime now = Clock();
             foreach (var (s, importKey, stage) in missing)
-            {
-                if (!Current(s, importKey)) continue;
-                var redo = chain.Redo(s.Completed, new HashSet<string> { stage });
-                s.Completed = s.Completed.Where(c => !redo.Contains(c.Key)).ToDictionary(c => c.Key, c => c.Value);
-                _logger.Warning("Warp Tomo series {Series}: the {Stage} metadata is gone or unreadable; {Redo} are made anew", s.Name, stage, string.Join(", ", redo));
-                _seriesChanged = true;
-            }
+                if (ImportCurrent(s, importKey)) RedoFrom(s, stage);
             foreach (var (plan, error, transient) in failed)
             {
                 var s = plan.Series; string stage = plan.Stages[0];
-                if (!Current(s, plan.ImportKey) || !s.StageKeys.TryGetValue(stage, out ulong key) || key != plan.Keys[stage]) continue;
+                if (!ImportCurrent(s, plan.ImportKey) || !s.StageKeys.TryGetValue(stage, out ulong key) || key != plan.Keys[stage]) continue;
                 s.StageFailure = new(stage, key, error, transient ? now + StageRetryInterval : null, stage == "denoise" ? plan.Model : 0);
                 _logger.Warning("Warp Tomo series {Series}: {Stage} could not be issued: {Error}", s.Name, stage, error);
                 _seriesChanged = true;
@@ -445,7 +465,7 @@ public sealed partial class WarpTomoSession
             foreach (var (plan, item, task) in ready)
             {
                 var s = plan.Series;
-                if (!Current(s, plan.ImportKey) || s.ActiveStage.Length > 0 || !plan.Stages.All(stage => s.StageKeys.TryGetValue(stage, out ulong key) && key == plan.Keys[stage])
+                if (!ImportCurrent(s, plan.ImportKey) || s.ActiveStage.Length > 0 || !plan.Stages.All(stage => s.StageKeys.TryGetValue(stage, out ulong key) && key == plan.Keys[stage])
                     || plan.Model > 0 && (plan.Model != _models.Version || plan.ModelFile != _models.CurrentFile)) continue;
                 _dispatchers[plan.Lane].Enqueue(item, task);
                 s.ActiveStage = string.Join(" → ", plan.Stages.Select(SeriesStageLabel));
@@ -476,19 +496,25 @@ public sealed partial class WarpTomoSession
         foreach (var dispatcher in _dispatchers.Values)
         {
             KeyValuePair<string, LaneTask>[] pending;
-            lock (_sync) pending = dispatcher.InFlight.Where(p => p.Value is SeriesTask or HandTask or TrainTask).ToArray();
+            lock (_sync) pending = dispatcher.InFlight.Where(p => p.Value is SeriesTask or HandTask or TrainTask or MatchTask).ToArray();
             foreach (var (id, task, success, record, unreadable, recordFile) in dispatcher.Collect(pending, 16, token))
             {
                 bool current;
                 lock (_sync)
                 {
                     if (!dispatcher.InFlight.ContainsKey(id)) continue;
-                    current = task is not SeriesTask st || _series.Contains(st.Series) && st.Series.Completed.TryGetValue("import", out ulong import) && import == st.ImportKey;
+                    current = task switch
+                    {
+                        SeriesTask st => ImportCurrent(st.Series, st.ImportKey),
+                        MatchTask mt => ImportCurrent(mt.Series, mt.ImportKey),
+                        _ => true
+                    };
                 }
                 int finished = success ? int.MaxValue : record?.CompletedCommands ?? 0;
                 string error = success ? null : unreadable != null ? "The worker's record of the failed task cannot be read: " + unreadable.Message : record?.Error ?? "Worker task exhausted retries.";
-                List<StageOutcome> outcomes = null; DefocusHandEstimate estimate = null;
+                List<StageOutcome> outcomes = null; DefocusHandEstimate estimate = null; MatchOutcome match = null;
                 if (current && task is SeriesTask series) outcomes = ReadSeriesStages(series, finished, error);
+                if (current && task is MatchTask matching) match = ReadMatch(matching, error);
                 // A series imported anew names none of its version's files.
                 if (!current && task is SeriesTask { Model: > 0 } stale) DeleteDenoised(stale);
                 if (task is HandTask hand && error == null)
@@ -507,6 +533,7 @@ public sealed partial class WarpTomoSession
                         if (task is SeriesTask st) ApplySeriesStages(st, outcomes);
                         else if (task is HandTask h) ApplyHandedness(h, estimate, error);
                         else if (task is TrainTask t) { if (error == null) AdoptModel(t.Output, t.Key); else FailTraining(error, transient); }
+                        else if (task is MatchTask m) ApplyMatch(m, match);
                     }
                     finally
                     {
@@ -599,11 +626,14 @@ public sealed partial class WarpTomoSession
         return TiltAxisConsensus.MemberAxis(series);
     }
 
+    /// <summary>Under the lock: the series is still the session's, imported under <paramref name="importKey"/>.</summary>
+    private bool ImportCurrent(WarpTomoSeries s, ulong importKey) => _series.Contains(s) && s.Completed.TryGetValue("import", out ulong import) && import == importKey;
+
     /// <summary>Under the lock: records what a series task made, unless the series was imported anew since it was issued.</summary>
     private void ApplySeriesStages(SeriesTask task, List<StageOutcome> outcomes)
     {
         var s = task.Series; s.ActiveStage = ""; _seriesViewDirty = true;
-        if (outcomes == null || !_series.Contains(s) || !s.Completed.TryGetValue("import", out ulong import) || import != task.ImportKey) return;
+        if (outcomes == null || !ImportCurrent(s, task.ImportKey)) return;
         var completed = new Dictionary<string, ulong>(s.Completed); DateTime now = Clock();
         foreach (var outcome in outcomes)
         {
@@ -660,10 +690,18 @@ public sealed partial class WarpTomoSession
     /// Under the lock: forgets what the stages after the import made of a series whose mdoc now lists other files; its
     /// denoised files are pruned at the next start.
     /// </summary>
-    private static void ClearSeriesResults(WarpTomoSeries s)
+    private void ClearSeriesResults(WarpTomoSeries s)
     {
         s.AlignedAt = null; s.AlignedAxisDegrees = null; s.AlignedAxisProblem = ""; s.Miss = null; s.StageFailure = null; s.TomogramPath = s.ThumbnailPath = "";
-        s.Halves = null; ForgetDenoised(s);
+        s.Halves = null; ForgetDenoised(s); ForgetMatching(s);
+    }
+    /// <summary>Under the lock: makes the stage whose metadata snapshot is gone or unreadable anew, with the stages made from it.</summary>
+    private void RedoFrom(WarpTomoSeries s, string stage)
+    {
+        var redo = SeriesChain(Settings).Redo(s.Completed, new HashSet<string> { stage });
+        s.Completed = s.Completed.Where(c => !redo.Contains(c.Key)).ToDictionary(c => c.Key, c => c.Value);
+        _logger.Warning("Warp Tomo series {Series}: the {Stage} metadata is gone or unreadable; {Redo} are made anew", s.Name, stage, string.Join(", ", redo));
+        _seriesChanged = true;
     }
     private static void ForgetDenoised(WarpTomoSeries s) { s.DenoisedTomogramPath = s.DenoisedThumbnailPath = ""; s.DenoiseModel = 0; }
 }

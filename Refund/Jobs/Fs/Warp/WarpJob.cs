@@ -66,6 +66,6 @@ public class WarpJob : LiveSessionJob
     internal override ILiveSessionLease<ILiveSession> AcquireSession(DataManager dataManager) => dataManager.WarpSessions.Acquire(Identity, Settings);
     internal override void ApplySettings(ILiveSession session) => ((WarpSession)session).Apply(Settings with { OutputPath = DirectoryPath }, save: false);
     internal override void KeepSettings(ILiveSession session) => Settings = ((WarpSession)session).Settings;
-    internal override Task RunSessionAsync(ILiveSession session, CancellationToken token) => ((WarpSession)session).RunAsync(Settings, token);
+    internal override Task RunSessionAsync(DataManager dataManager, ILiveSession session, CancellationToken token) => ((WarpSession)session).RunAsync(Settings, token);
     internal override IDisposable BeginSessionRemoval(DataManager dataManager) => dataManager.WarpSessions.BeginRemoval(Identity);
 }

@@ -51,7 +51,8 @@ public sealed partial class WarpTomoMockWorkerTests
 
         foreach (var s in f.Session.Series)
         {
-            Assert.All(s.Stages.Where(x => x.Key != "denoise"), x => Assert.Equal(WarpTomoStageStatus.Done, x.Value));
+            Assert.All(s.Stages.Where(x => x.Key is not ("denoise" or "match")), x => Assert.Equal(WarpTomoStageStatus.Done, x.Value));
+            Assert.Equal(WarpTomoStageStatus.Off, s.Stages["match"]);
             // Two tomograms are fewer than the denoiser's first training needs.
             Assert.Equal(WarpTomoStageStatus.Waiting, s.Stages["denoise"]);
             Assert.Null(s.StageFailure);

@@ -27,7 +27,10 @@ public sealed partial class WarpTomoSession
     /// </summary>
     public void ReEstimateCheckpoint()
     {
-        lock (_sync) { RestartCheckpoint(_checkpoint.Members); _seriesChanged = true; Commanded(); }
+        lock (_sync)
+        {
+            RestartCheckpoint(_checkpoint.Members); _seriesChanged = true; DecideSeries(Clock()); Save();
+        }
         Publish();
     }
 
@@ -65,17 +68,19 @@ public sealed partial class WarpTomoSession
         {
             handInputs = StageKey.Fingerprint(new { c.Generation, Members = c.Members.Select(name => new { Name = name, Data = _series.FirstOrDefault(s => s.Name == name)?.DataKey }).ToArray() });
             flipped = knownHand ? cp.DefocusHandedness == WarpTomoHandedness.Flipped : c.Handedness is { } h && h.Inputs == handInputs ? h.Flipped : null;
-            _keyInputs.Clear();
+            _keyInputs.Clear(); ulong? template = TemplateFingerprint(settings);
             foreach (var s in imported)
             {
-                var x = new SeriesKeyInputs(s.Completed["import"], Axis(), (double?)cp.StartingAxisDegrees ?? MdocAxis(s), flipped, MissApplied(s));
+                var x = new SeriesKeyInputs(s.Completed["import"], Axis(), (double?)cp.StartingAxisDegrees ?? MdocAxis(s), flipped, MissApplied(s), template);
                 _keyInputs[s] = x; s.StageKeys = SeriesStageKeys(settings, x);
             }
+            _sessionMatchKey = Axis() is { } axis && flipped is { } f && template is { } t
+                && SeriesStageKeys(settings, new SeriesKeyInputs(0, axis, 0, f, settings.MissAlignment.Enabled, t)).TryGetValue("match", out ulong match) ? match : null;
         }
         bool CurrentStage(WarpTomoSeries s, string stage) => StageCurrent(s, stage, settings);
-        // A denoising that failed is tried again with the next version.
+        // A denoising that failed is tried again with the next version; template matching fails on its own.
         WarpTomoStageFailure Failure(WarpTomoSeries s, string stage) =>
-            s.StageFailure is { } f && f.Stage == stage && s.StageKeys.TryGetValue(stage, out ulong key) && f.Key == key && !(f.RetryAt <= now)
+            (stage == "match" ? s.MatchFailure : s.StageFailure) is { } f && f.Stage == stage && s.StageKeys.TryGetValue(stage, out ulong key) && f.Key == key && !(f.RetryAt <= now)
             && (stage != "denoise" || f.Model == _models.Version) ? f : null;
         bool FailedStage(WarpTomoSeries s, string stage) => Failure(s, stage) != null;
         bool Lost(WarpTomoSeries s) => Failure(s, "stack") is { RetryAt: null } || Failure(s, "align") is { RetryAt: null };
@@ -130,12 +135,15 @@ public sealed partial class WarpTomoSession
         foreach (var task in _dispatchers.Values.SelectMany(d => d.InFlight.Values).OfType<SeriesTask>())
             if (!queued.TryGetValue(task.Series, out var stages)) queued[task.Series] = [.. task.Stages.Select(t => t.Stage)];
             else stages.UnionWith(task.Stages.Select(t => t.Stage));
+        foreach (var task in _dispatchers[Heavy].InFlight.Values.OfType<MatchTask>())
+            if (!queued.TryGetValue(task.Series, out var stages)) queued[task.Series] = ["match"];
+            else stages.Add("match");
         int alignIndex = Array.IndexOf(SeriesStageNames, "align");
         foreach (var s in _series)
         {
             if (s.State != WarpTomoSeriesState.Imported)
             {
-                _keyInputs.Remove(s); s.StageKeys = new Dictionary<string, ulong>(); s.PendingStages = [];
+                _keyInputs.Remove(s); s.StageKeys = new Dictionary<string, ulong>(); s.PendingStages = []; s.MatchDue = false;
                 s.Stages = SeriesStageNames.ToDictionary(stage => stage, stage => StageOff(settings, stage) ? WarpTomoStageStatus.Off
                     : s.Completed.ContainsKey(stage) ? WarpTomoStageStatus.Outdated : WarpTomoStageStatus.Waiting);
                 continue;
@@ -144,12 +152,14 @@ public sealed partial class WarpTomoSession
             bool Held(string stage) => !s.StageKeys.ContainsKey(stage)
                 || Array.IndexOf(SeriesStageNames, stage) > alignIndex && holds
                 || stage == "align" && Axis() == null && !member;
-            // Denoising waits for the denoiser's first version.
-            s.PendingStages = chain.Pending(stage => CurrentStage(s, stage), stage => Held(stage) || FailedStage(s, stage) || stage == "denoise" && !_models.HasModel);
+            // Denoising waits for the denoiser's first version; template matching is issued on its own (IssueMatching).
+            s.PendingStages = chain.Pending(stage => CurrentStage(s, stage), stage => Held(stage) || FailedStage(s, stage) || stage == "denoise" && !_models.HasModel || stage == "match");
             var blocked = new HashSet<string>();
             foreach (string stage in SeriesStageNames.Where(stage => !StageOff(settings, stage)))
                 if (SeriesStageInputs(stage, miss).Any(input => FailedStage(s, input) || blocked.Contains(input))) blocked.Add(stage);
             queued.TryGetValue(s, out var active);
+            s.MatchDue = settings.TemplateMatching.Enabled && !Held("match") && !FailedStage(s, "match") && !CurrentStage(s, "match") && CurrentStage(s, "ctf")
+                && active?.Contains("match") != true;
             s.Stages = SeriesStageNames.ToDictionary(stage => stage, stage =>
                 StageOff(settings, stage) ? WarpTomoStageStatus.Off
                 : active?.Contains(stage) == true ? WarpTomoStageStatus.Queued
@@ -161,6 +171,7 @@ public sealed partial class WarpTomoSession
                 : WarpTomoStageStatus.Waiting);
         }
 
+        KeepBoundsIfMatchingChanged();
         _checkpointStatus = new(phase, Math.Min(collected, needed), needed, Axis(), flipped ?? (handStale ? c.Handedness.Flipped : null), handStale, holds, problem, c with { });
         DecideDenoiser(settings, now);
         _seriesViewDirty = true;

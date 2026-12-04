@@ -110,6 +110,12 @@ public class DataRepository : IDisposable
 
     #endregion
 
+    /// <summary>Reads the model under the lock its changes are made under, so a read never sees one half made.</summary>
+    internal T Read<T>(Func<T> read)
+    {
+        lock (_saveLock) return read();
+    }
+
     #region Persistence
 
     /// <summary>

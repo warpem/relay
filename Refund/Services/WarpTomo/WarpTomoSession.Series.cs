@@ -321,7 +321,8 @@ public sealed partial class WarpTomoSession
                 else
                 {
                     // Recorded with the key it was made with: inputs that changed meanwhile leave it outdated. The later stages
-                    // keep their results, outdated by the new key, until they are made anew.
+                    // keep their results, outdated by the new key, until they are made anew; template matching's go now.
+                    if (s.Completed.TryGetValue("import", out ulong previous) && previous != key) ForgetMatching(s);
                     s.Completed = new Dictionary<string, ulong>(s.Completed) { ["import"] = key }; s.ImportedFingerprint = request.Tilts.Select(t => t.Identity).ToArray();
                     s.ImportedTilts = imported; s.ImportedAt = now; s.TomostarPath = tomostar; s.MetadataPath = Path.ChangeExtension(metadata, ".xml");
                     s.Error = ""; s.FailedKey = null; _importRetryAt.Remove(s);

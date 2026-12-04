@@ -1,5 +1,6 @@
 using Refund.DataModel;
 using Refund.DataModel.ReadOnly;
+using Refund.JobResources;
 using Refund.Jobs.LiveSession;
 using Refund.Services.Core.DataManager;
 using Refund.Services.LiveSession;
@@ -84,6 +85,35 @@ public class WarpTomoJob : LiveSessionJob
     internal override ILiveSessionLease<ILiveSession> AcquireSession(DataManager dataManager) => dataManager.WarpTomoSessions.Acquire(Identity, Settings);
     internal override void ApplySettings(ILiveSession session) => ((WarpTomoSession)session).Apply(Settings, save: false);
     internal override void KeepSettings(ILiveSession session) => Settings = ((WarpTomoSession)session).Settings;
-    internal override Task RunSessionAsync(ILiveSession session, CancellationToken token) => ((WarpTomoSession)session).RunAsync(Settings, token);
+    internal override Task RunSessionAsync(DataManager dataManager, ILiveSession session, CancellationToken token)
+    {
+        var tomo = (WarpTomoSession)session;
+        tomo.TemplateOutputs = (jobId, port, index) => TemplateMap(dataManager, jobId, port, index);
+        return tomo.RunAsync(Settings, token);
+    }
+
+    /// <summary>
+    /// The file of map <paramref name="index"/> on <paramref name="port"/> of job <paramref name="jobId"/> in this space, or
+    /// why there is none; read under the model's lock, as the session's processing reads it while the space changes.
+    /// </summary>
+    internal (string Path, string Problem) TemplateMap(DataManager dataManager, int jobId, string port, int index)
+    {
+        string name = WarpTomoSession.TemplateJobOutputName(jobId, port, index);
+        try
+        {
+            return dataManager.ReadModel<(string, string)>(() =>
+            {
+                if (Space?.Jobs.FirstOrDefault(j => j.Id == jobId) is not { } job) return (null, $"The template's job J{jobId} is not in this space.");
+                if (job.Status != JobStatus.Finished) return (null, $"The template's job J{jobId} has not finished.");
+                if (!job.PortsOut.TryGetValue(port, out var output) || output.GetResource() is not MapList maps) return (null, $"J{jobId} has no map output {port}.");
+                if (index < 0 || index >= maps.Maps.Count || !maps.Maps[index].HasAverageVolume) return (null, $"The template {name} is not there.");
+                return (maps.Maps[index].AverageVolumePath, null);
+            });
+        }
+        catch (Exception ex)
+        {
+            return (null, $"The template {name} could not be looked up: {ex.Message}");
+        }
+    }
     internal override IDisposable BeginSessionRemoval(DataManager dataManager) => dataManager.WarpTomoSessions.BeginRemoval(Identity);
 }

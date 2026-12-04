@@ -85,7 +85,7 @@ public sealed partial class WarpSession
     {
         lock(_sync)return _histogram??=new(new int[64*48],64,48,1,0,0);
     }
-    private static int Bin(WarpParticle p,double maximum)=>Math.Clamp((int)(p.Power/maximum*48),0,47)*64+Math.Clamp((int)(p.Correlation*64),0,63);
+    private static int Bin(WarpParticle p,double maximum)=>GrowingAxis.Bin(p.Power,maximum,48)*64+Math.Clamp((int)(p.Correlation*64),0,63);
     /// <summary>
     /// One pass: subtracts movies that left and adds movies with new picks, reading their STARs outside the catalog lock
     /// for up to 100 ms while processing runs (250 ms while stopped). A pass whose reads a reset superseded is dropped.
@@ -160,12 +160,7 @@ public sealed partial class WarpSession
                     if(particles==null){_histogramUnreadable[movie.Index]=(movie.PickingRevision,Environment.TickCount64);continue;}
                     _histogramUnreadable.Remove(movie.Index);
                     double incoming=particles.Length==0?0:particles.Max(p=>p.Power);
-                    while(incoming>=maximum)
-                    {
-                        var merged=new int[64*48];
-                        for(int y=0;y<48;y++)for(int x=0;x<64;x++)merged[(y/2)*64+x]+=bins[y*64+x];
-                        bins=merged;maximum*=2;
-                    }
+                    while(incoming>=maximum){bins=GrowingAxis.Doubled(bins,48,64);maximum*=2;}
                     foreach(var particle in particles)bins[Bin(particle,maximum)]++;
                     _histogramMembers[movie.Index]=movie.PickingRevision;_histogramStamps[movie.Index]=stamp;
                 }

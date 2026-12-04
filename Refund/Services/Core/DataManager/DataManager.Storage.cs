@@ -48,6 +48,9 @@ public partial class DataManager
         return true;
     }
 
+    /// <summary>Reads the model under the lock its changes are made under; for readers outside DataManager's commands, such as running sessions.</summary>
+    internal T ReadModel<T>(Func<T> read) => _dataRepository.Read(read);
+
     /// <summary>Looks a job up without copying collections or logging misses (the storage service does this a lot).</summary>
     internal ReadOnlyJob FindJobQuietly(int projectId, int spaceId, int jobId) =>
         FindSpaceModel(projectId, spaceId)?.Jobs.FirstOrDefault(j => j.Id == jobId)?.AsReadOnly();

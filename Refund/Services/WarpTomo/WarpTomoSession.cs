@@ -4,6 +4,7 @@ using System.Text.Json.Serialization;
 using Refund.Services.LiveSession;
 using Refund.Services.Warp;
 using Warp;
+using Warp.Tools;
 
 namespace Refund.Services.WarpTomo;
 
@@ -134,9 +135,12 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
                 // the settings make now is dropped.
                 if (_models.CurrentFile.Length > 0 && !File.Exists(_models.CurrentFile)) _models.CurrentFile = "";
                 if (_models.Version > 0 && _models.Key != ModelKey(Settings)) _models.Forget();
+                _template = saved.Template is { } template ? MapPaths(template, Restore) : null;
+                RestorePicking(saved.Picking);
                 RecomputeStageKeys();
                 RefreshStates();
                 DecideSeries(Clock());
+                ReconcilePicks(); PublishPicking();
                 PublishRows();
                 _stateFile.SavedAt = File.GetLastWriteTimeUtc(_stateFile.Path);
             }
@@ -167,15 +171,17 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
             {
                 var before = _tilts.Select(t => (t.WidthPx, t.HeightPx)).Distinct().ToDictionary(d => d, d => KeysOf(d.WidthPx, d.HeightPx));
                 var (gainBefore, defectsBefore) = (_gainRevision, _defectsRevision);
-                bool retrains = RetrainsModel(Settings, settings);
+                bool retrains = RetrainsModel(Settings, settings), matchingOff = Settings.TemplateMatching.Enabled && !settings.TemplateMatching.Enabled;
                 Settings = settings; RecomputeStageKeys();
+                // Matching turned off leaves no matching results behind.
+                if (matchingOff) foreach (var s in _series) ForgetMatching(s);
                 if (retrains) _models.Forget();
                 // Settings that change processing also clear failures: the tilts are tried again under them.
                 if (before.Any(b => !KeysEqual(b.Value, KeysOf(b.Key.WidthPx, b.Key.HeightPx))) || _gainRevision != gainBefore || _defectsRevision != defectsBefore)
                     foreach (var t in _tilts.Where(t => t.Failed)) { t.Failed = false; t.Error = ""; _changedRows.Add(t.Index); }
                 // The skip list decides which mdocs are read.
                 _mdocsChanged = true; _mdocLooks.Clear();
-                RefreshStates(); DecideSeries(Clock()); Save();
+                RefreshStates(); DecideSeries(Clock()); ReconcilePicks(); Save();
             }
         }
         if (save) SaveAsync().GetAwaiter().GetResult();
@@ -231,8 +237,11 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
     private static WarpTomoSeries MapPaths(WarpTomoSeries s, Func<string, string> map) => s with
     {
         TomostarPath = map(s.TomostarPath), MetadataPath = map(s.MetadataPath), TomogramPath = map(s.TomogramPath), ThumbnailPath = map(s.ThumbnailPath),
-        DenoisedTomogramPath = map(s.DenoisedTomogramPath), DenoisedThumbnailPath = map(s.DenoisedThumbnailPath)
+        DenoisedTomogramPath = map(s.DenoisedTomogramPath), DenoisedThumbnailPath = map(s.DenoisedThumbnailPath),
+        MatchTablePath = map(s.MatchTablePath), MatchScorePath = map(s.MatchScorePath), MatchAnglesPath = map(s.MatchAnglesPath)
     };
+    /// <summary>The template with its files mapped; a source outside the session stays as it is.</summary>
+    private static WarpTomoTemplate MapPaths(WarpTomoTemplate t, Func<string, string> map) => t with { SourcePath = map(t.SourcePath), Path = map(t.Path) };
     private void WriteSummary()
     {
         string path = Path.Combine(Identity.SessionDirectory, SummaryFile), temporary = path + ".writing";
@@ -245,7 +254,8 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
         {
             CountChangedRows(); PublishRows();
             return new WarpTomoState(1, Settings, _view, _mdocView, _gainRevision, _defectsRevision, LastInputAt, LastResultAt,
-                _models.CurrentFile, _models.Version, _models.RedoFloor, _models.Pending, _models.Key, _models.LastTrainingCount, _models.DroppedBelow, _seriesView, _checkpoint with { });
+                _models.CurrentFile, _models.Version, _models.RedoFloor, _models.Pending, _models.Key, _models.LastTrainingCount, _models.DroppedBelow, _seriesView, _checkpoint with { },
+                _template, _picking with { Members = _picking.Members.Select(m => m with { }).ToList() });
         }, saved =>
         {
             // The session's own files are saved relative to its folder, so the state holds when the space moves.
@@ -256,6 +266,7 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
                 Tilts = saved.Tilts.Select(t => MapPaths(t, Relative)).ToArray(),
                 Series = saved.Series.Select(x => MapPaths(x, Relative)).ToArray(),
                 ModelPath = Relative(saved.ModelPath),
+                Template = saved.Template is { } template ? MapPaths(template, Relative) : null,
                 PendingTraining = saved.PendingTraining is { } pending ? pending with { OutputModel = Relative(pending.OutputModel) } : null
             };
         }, WriteSummary).ConfigureAwait(false);
@@ -326,6 +337,33 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
             if (d.TrainOnAtMostTomograms is < 1) return "The denoiser trains on at least one tomogram.";
             if (ReconstructionVoxels(s) is { } voxels && Math.Min(voxels.X, Math.Min(voxels.Y, voxels.Z)) < TomoDenoising.WindowSize)
                 return $"The denoiser trains on {TomoDenoising.WindowSize}³-voxel windows: at {s.Reconstruction.PixelSizeAngstrom:0.###} Å/px the tomogram is {voxels.X}×{voxels.Y}×{voxels.Z} voxels.";
+        }
+        var tm = s.TemplateMatching;
+        if (tm.Enabled)
+        {
+            switch (tm.TemplateSource)
+            {
+                case null: return "Choose the template to match.";
+                case WarpTomoTemplateSource.Emdb when tm.EmdbEntry is not > 0: return "Set the template's EMDB entry.";
+                case WarpTomoTemplateSource.File when string.IsNullOrWhiteSpace(tm.TemplatePath): return "Select the template's map file.";
+                case WarpTomoTemplateSource.JobOutput when tm.TemplateJobId is null || string.IsNullOrWhiteSpace(tm.TemplatePort) || tm.TemplateMapIndex < 0:
+                    return "Select the job output the template comes from.";
+            }
+            if (tm.TemplatePixelSizeAngstrom is <= 0) return "The template's pixel size must be positive.";
+            if (tm.DiameterAngstrom <= 0) return "The template diameter must be positive.";
+            try { _ = new Symmetry(tm.Symmetry); }
+            catch (Exception) { return $"The template symmetry {tm.Symmetry} is not a point group."; }
+            if (tm.SamplingHealpixOrder is < 0 or > 8) return "The angular sampling's HEALPix order is from 0 to 8.";
+            if (tm.LowpassNyquist is <= 0 or > 1 || tm.LowpassSigmaNyquist < 0) return "The matching low-pass is a fraction of Nyquist above 0 and at most 1, with a falloff of at least 0.";
+            if (tm.TiltRangeDegrees is < 0 or > 90) return "The template's tilt range is from 0° to 90°.";
+            if (tm.MaxMissingTilts is < 0) return "The maximum missing tilts cannot be negative.";
+            if (tm.OrientationsPerVoxel < 1 || tm.BatchOrientations < 1 || tm.RefinementStartsPerPeak < 1) return "Matching needs at least one orientation per voxel, per batch and refinement start per peak.";
+            if (tm.MaxCandidatesPerTomogram < 1) return "Matching keeps at least one candidate per tomogram.";
+            if (tm.PeakDistanceAngstrom is <= 0) return "The distance between peaks must be positive.";
+            if (tm.TophatFilter is < 1) return "The tophat filter's connectivity must be at least 1.";
+            if (tm.PoseRefinementPixelSizeAngstrom is { } pose && (pose < target || pose > MatchPixel(s)))
+                return $"The pose refinement pixel size must be from the binned pixel size, {target:0.###} Å, to the matching's, {MatchPixel(s):0.###} Å.";
+            if (tm.EnvelopeHighpassAngstrom < 0) return "The envelope high-pass cannot be negative.";
         }
         return null;
     }

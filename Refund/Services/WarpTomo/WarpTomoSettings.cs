@@ -241,9 +241,13 @@ public sealed record WarpTomoTemplateMatching
     public bool Enabled { get; init; }
     /// <summary>Where the template comes from; null while none is chosen.</summary>
     public WarpTomoTemplateSource? TemplateSource { get; init; }
-    public string EmdbEntry { get; init; } = "";
+    public int? EmdbEntry { get; init; }
+    /// <summary>A map file; a relative path is taken from the space's folder.</summary>
     public string TemplatePath { get; init; } = "";
+    /// <summary>A map on another job's output in this space: the job, its output port and the map's index there.</summary>
     public int? TemplateJobId { get; init; }
+    public string TemplatePort { get; init; } = "";
+    public int TemplateMapIndex { get; init; }
     public decimal DiameterAngstrom { get; init; } = 100;
     public string Symmetry { get; init; } = "C1";
     /// <summary>Null takes the template file's.</summary>
