@@ -30,10 +30,12 @@ public sealed partial class WarpTomoSession
         public string[] All => [Table, Scores, Angles];
     }
     /// <summary>
-    /// Each pick's score (σ), depth along Z (voxels of the matching volume) and amplitude; <see cref="Rejected"/> counts the
-    /// table's rows that are no picks: without a finite score or amplitude, or outside the volume.
+    /// Each pick's score (σ), depth along Z (voxels of the matching volume), amplitude, position (fractions of the volume
+    /// along X, Y and Z), angles (rot, tilt, psi, °) and row in the picks table; <see cref="Rejected"/> counts the table's
+    /// rows that are no picks: without a finite score or amplitude, or outside the volume.
     /// </summary>
-    internal sealed record PickValues(float[] Score, float[] Depth, float[] Amplitude, int Rejected = 0);
+    internal sealed record PickValues(float[] Score, float[] Depth, float[] Amplitude, float[] X, float[] Y, float[] Z, float[] Rot, float[] Tilt, float[] Psi,
+        int[] Rows, int Rejected = 0);
 
     /// <summary>Where a template comes from: the file it is read from, its description, the EMDB entry it is downloaded from, and the name its matching files take.</summary>
     private sealed record TemplateSource(string Path, string Description, int? Emdb, string Name);
@@ -335,21 +337,11 @@ public sealed partial class WarpTomoSession
         var o = Processing(s, 1, 1).Options(); o.Tasks.TomoFullReconstructPixel = s.Reconstruction.PixelSizeAngstrom;
         return o.GetProcessingTomoFullMatch().BinnedPixelSizeMean;
     }
-    /// <summary>
-    /// Under the lock: the matchings the Heavy lane has room for: its series tasks' room once every series waiting for a
-    /// Heavy stage has a place, less the matchings it holds.
-    /// </summary>
-    private int MatchRoom()
-    {
-        int waiting = _series.Count(s => s.State == WarpTomoSeriesState.Imported && s.ActiveStage.Length == 0 && s.PendingStages.Length > 0 && StageLane(s.PendingStages[0]).Lane == Heavy);
-        return SeriesRoom(Heavy) - waiting - _dispatchers[Heavy].InFlight.Values.Count(t => t is MatchTask);
-    }
-
     private sealed record MatchPlan(WarpTomoSeries Series, ulong ImportKey, ulong CtfKey, ulong Key);
 
     /// <summary>
     /// Issues the matching of each series that is due, oldest import first, while the Heavy lane has room after the
-    /// series stages (<see cref="MatchRoom"/>), and while the template is ready. Waiting matchings whose inputs changed are
+    /// series stages (<see cref="LowPriorityRoom"/>), and while the template is ready. Waiting matchings whose inputs changed are
     /// taken back first, and the folders of series whose matching was forgotten go. Each starts in the series' folder,
     /// emptied, from a copy of its CTF snapshot, so the series' later stages never change what it reads.
     /// </summary>
@@ -366,7 +358,7 @@ public sealed partial class WarpTomoSession
             _forgottenMatching.ExceptWith(forgotten);
             if (_templateReady && template != null)
             {
-                int room = MatchRoom();
+                int room = LowPriorityRoom(Heavy);
                 foreach (var s in _series.Where(s => s.MatchDue).OrderBy(s => s.ImportedAt))
                 {
                     if (room-- <= 0) break;
@@ -448,18 +440,21 @@ public sealed partial class WarpTomoSession
         catch (Exception ex) when (ex is not OperationCanceledException) { return new(null, ex.Message, false); }
     }
     /// <summary>
-    /// A picks table's picks: scores, depths in voxels of a matching volume <paramref name="depthVoxels"/> deep, and
-    /// amplitudes; rows without a finite score or amplitude, or outside the volume, are counted, not taken.
+    /// A picks table's picks: scores, depths in voxels of a matching volume <paramref name="depthVoxels"/> deep,
+    /// amplitudes, positions and angles; rows without a finite score or amplitude, or outside the volume, are counted, not taken.
     /// </summary>
-    internal static PickValues ReadPicks(string table, int depthVoxels)
+    internal static PickValues ReadPicks(string table, int depthVoxels) => ReadPicks(new Star(table), depthVoxels);
+    internal static PickValues ReadPicks(Star star, int depthVoxels)
     {
-        var star = new Star(table);
         float[] Column(string name) => star.HasColumn(name)
             ? star.GetColumn(name).Select(v => float.Parse(v, NumberStyles.Float, CultureInfo.InvariantCulture)).ToArray()
             : throw new InvalidDataException($"The picks table has no {name} column.");
         float[] score = Column("rlnAutopickFigureOfMerit"), z = Column("rlnCoordinateZ"), amplitude = Column("wrpTemplateMatchAmplitude");
+        float[] x = Column("rlnCoordinateX"), y = Column("rlnCoordinateY"), rot = Column("rlnAngleRot"), tilt = Column("rlnAngleTilt"), psi = Column("rlnAnglePsi");
         int[] picks = Enumerable.Range(0, score.Length).Where(i => float.IsFinite(score[i]) && float.IsFinite(amplitude[i]) && z[i] >= 0 && z[i] < 1).ToArray();
-        return new([.. picks.Select(i => score[i])], [.. picks.Select(i => z[i] * depthVoxels)], [.. picks.Select(i => amplitude[i])], score.Length - picks.Length);
+        float[] Take(float[] column) => [.. picks.Select(i => column[i])];
+        return new(Take(score), [.. picks.Select(i => z[i] * depthVoxels)], Take(amplitude), Take(x), Take(y), Take(z), Take(rot), Take(tilt), Take(psi),
+            picks, score.Length - picks.Length);
     }
 
     /// <summary>
@@ -479,8 +474,7 @@ public sealed partial class WarpTomoSession
         }
         if (outcome.Error != null)
         {
-            bool transient = outcome.Transient && !(outcome.Missing && s.MatchFailure is { RetryAt: not null } earlier && earlier.Key == task.Key);
-            s.MatchFailure = new("match", task.Key, outcome.Error, transient ? Clock() + StageRetryInterval : null);
+            s.MatchFailure = new("match", task.Key, outcome.Error, FailureRetryAt(s.MatchFailure, task.Key, outcome.Transient, outcome.Missing));
             _logger.Warning("Warp Tomo series {Series}: template matching failed: {Error}", s.Name, outcome.Error);
             return;
         }
@@ -490,12 +484,13 @@ public sealed partial class WarpTomoSession
         LastResultAt = Clock();
     }
 
-    /// <summary>Under the lock: forgets the series' matching; its folder goes once no matching of it is in flight.</summary>
+    /// <summary>Under the lock: forgets the series' matching and the export made from it; its folder goes once no matching of it is in flight.</summary>
     private void ForgetMatching(WarpTomoSeries s)
     {
         if (s.Completed.ContainsKey("match")) s.Completed = s.Completed.Where(c => c.Key != "match").ToDictionary(c => c.Key, c => c.Value);
         s.MatchTablePath = s.MatchScorePath = s.MatchAnglesPath = ""; s.MatchFailure = null;
         _forgottenMatching.Add(s.Name); _seriesChanged = _seriesViewDirty = true;
+        ForgetExport(s);
     }
     /// <summary>Under the lock, as a run starts: deletes the matching folders of series without a matching recorded.</summary>
     private void PruneMatching()

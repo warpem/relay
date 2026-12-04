@@ -62,8 +62,8 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
     public IReadOnlyList<WarpTomoMdoc> Mdocs => _mdocView;
     public int ItemCount => _view.Count;
     public bool Running { get; private set; }
-    /// <summary>Warp Tomo sessions have no exports yet.</summary>
-    public bool Exporting => false;
+    private readonly LiveSessionExports _exports;
+    public bool Exporting => _exports.Active;
     public bool SavesFailing => _stateFile.Failure != null;
     public DateTime SavedAt => _stateFile.SavedAt;
     public DateTime? StartedAt { get; private set; }
@@ -97,6 +97,7 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
     internal WarpTomoSession(LiveSessionIdentity identity, Serilog.ILogger logger, WarpTomoSettings initialSettings = null)
     {
         Identity = identity; _logger = logger;
+        _exports = new(_sync, () => _disposed, Publish, nameof(WarpTomoSession));
         Directory.CreateDirectory(identity.SessionDirectory);
         _stateFile = new(Path.Combine(identity.SessionDirectory, "warp-tomo.json"), _sync, JsonOptions, logger);
         foreach (var (name, folder) in Lanes) _dispatchers[name] = new(identity.LaneQueue(folder), identity.LaneLogs(folder), identity.Key, logger);
@@ -172,9 +173,11 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
                 var before = _tilts.Select(t => (t.WidthPx, t.HeightPx)).Distinct().ToDictionary(d => d, d => KeysOf(d.WidthPx, d.HeightPx));
                 var (gainBefore, defectsBefore) = (_gainRevision, _defectsRevision);
                 bool retrains = RetrainsModel(Settings, settings), matchingOff = Settings.TemplateMatching.Enabled && !settings.TemplateMatching.Enabled;
+                bool exportOff = !StageOff(Settings, "export") && StageOff(settings, "export");
                 Settings = settings; RecomputeStageKeys();
-                // Matching turned off leaves no matching results behind.
+                // Matching or particle export turned off leaves no results of theirs behind.
                 if (matchingOff) foreach (var s in _series) ForgetMatching(s);
+                else if (exportOff) foreach (var s in _series) ForgetExport(s);
                 if (retrains) _models.Forget();
                 // Settings that change processing also clear failures: the tilts are tried again under them.
                 if (before.Any(b => !KeysEqual(b.Value, KeysOf(b.Key.WidthPx, b.Key.HeightPx))) || _gainRevision != gainBefore || _defectsRevision != defectsBefore)
@@ -238,7 +241,8 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
     {
         TomostarPath = map(s.TomostarPath), MetadataPath = map(s.MetadataPath), TomogramPath = map(s.TomogramPath), ThumbnailPath = map(s.ThumbnailPath),
         DenoisedTomogramPath = map(s.DenoisedTomogramPath), DenoisedThumbnailPath = map(s.DenoisedThumbnailPath),
-        MatchTablePath = map(s.MatchTablePath), MatchScorePath = map(s.MatchScorePath), MatchAnglesPath = map(s.MatchAnglesPath)
+        MatchTablePath = map(s.MatchTablePath), MatchScorePath = map(s.MatchScorePath), MatchAnglesPath = map(s.MatchAnglesPath),
+        ExportTablePath = map(s.ExportTablePath)
     };
     /// <summary>The template with its files mapped; a source outside the session stays as it is.</summary>
     private static WarpTomoTemplate MapPaths(WarpTomoTemplate t, Func<string, string> map) => t with { SourcePath = map(t.SourcePath), Path = map(t.Path) };
@@ -364,6 +368,7 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
             if (tm.PoseRefinementPixelSizeAngstrom is { } pose && (pose < target || pose > MatchPixel(s)))
                 return $"The pose refinement pixel size must be from the binned pixel size, {target:0.###} Å, to the matching's, {MatchPixel(s):0.###} Å.";
             if (tm.EnvelopeHighpassAngstrom < 0) return "The envelope high-pass cannot be negative.";
+            if (ParticleExportProblem(s) is { } export) return export;
         }
         return null;
     }

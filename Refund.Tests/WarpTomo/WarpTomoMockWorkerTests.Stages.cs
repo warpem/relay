@@ -23,9 +23,13 @@ public sealed partial class WarpTomoMockWorkerTests
     static WarpTomoSettings Known(WarpTomoSettings s, decimal axis, WarpTomoHandedness handedness) =>
         SeriesSettings(s) with { Checkpoint = new() { TiltAxis = WarpTomoAxisSource.Known, KnownAxisDegrees = axis, DefocusHandedness = handedness } };
 
-    /// <summary>Every stage up to the denoising is done; the denoising waits for the denoiser, which these tests leave untrained.</summary>
+    /// <summary>
+    /// Every stage but the denoising is done; the denoising waits for the denoiser, which these tests leave untrained, and
+    /// particle export may wait for score bounds.
+    /// </summary>
     static bool Finished(WarpTomoSeries s) => s.State == WarpTomoSeriesState.Imported && s.Stages.Count > 0 && s.ActiveStage.Length == 0 &&
-        s.Stages.Where(x => x.Key != "denoise").All(x => x.Value is WarpTomoStageStatus.Done or WarpTomoStageStatus.DoneWithWarning or WarpTomoStageStatus.Off);
+        s.Stages.Where(x => x.Key != "denoise" && !(x.Key == "export" && s.ExportReason == "waiting for score bounds"))
+            .All(x => x.Value is WarpTomoStageStatus.Done or WarpTomoStageStatus.DoneWithWarning or WarpTomoStageStatus.Off);
     static TiltSeries Metadata(Fixture f, string name) => new(Path.Combine(f.Session.SeriesDirectory, name + ".tomostar"));
     static TiltSeries Snapshot(Fixture f, string name, string stage) => new(Path.Combine(f.Session.SeriesDirectory, "stages", $"{name}.{stage}.tomostar"));
 
@@ -51,8 +55,8 @@ public sealed partial class WarpTomoMockWorkerTests
 
         foreach (var s in f.Session.Series)
         {
-            Assert.All(s.Stages.Where(x => x.Key is not ("denoise" or "match")), x => Assert.Equal(WarpTomoStageStatus.Done, x.Value));
-            Assert.Equal(WarpTomoStageStatus.Off, s.Stages["match"]);
+            Assert.All(s.Stages.Where(x => x.Key is not ("denoise" or "match" or "export")), x => Assert.Equal(WarpTomoStageStatus.Done, x.Value));
+            Assert.Equal((WarpTomoStageStatus.Off, WarpTomoStageStatus.Off), (s.Stages["match"], s.Stages["export"]));
             // Two tomograms are fewer than the denoiser's first training needs.
             Assert.Equal(WarpTomoStageStatus.Waiting, s.Stages["denoise"]);
             Assert.Null(s.StageFailure);

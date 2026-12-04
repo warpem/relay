@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Xml;
+using Refund.Services.LiveSession;
 using Warp;
 using Warp.Tools;
 
@@ -9,28 +10,7 @@ namespace Refund.Services.Warp;
 
 public sealed partial class WarpSession
 {
-    // Each export job holds a lease while it writes, so the session shows the work; several may run at once.
-    internal sealed class ExportOperation(WarpSession owner) : IDisposable
-    {
-        private WarpSession _owner=owner;
-        internal bool BelongsTo(WarpSession session)=>ReferenceEquals(_owner,session);
-        public void Dispose()
-        {
-            var session=Interlocked.Exchange(ref _owner,null);
-            if(session==null)return;
-            lock(session._sync)session._exportOperations--;
-            session.Publish();
-        }
-    }
-    internal ExportOperation BeginExportOperation()
-    {
-        lock(_sync)
-        {
-            if(_disposed)throw new ObjectDisposedException(nameof(WarpSession));
-            _exportOperations++;
-        }
-        Publish();return new(this);
-    }
+    internal LiveSessionExports.Lease BeginExportOperation()=>_exports.Begin();
 
     public static string NothingToExport(bool particles)=>particles
         ? "No accepted movies have current extracted particles to export." : "No accepted movies have current motion and CTF results to export.";
@@ -65,7 +45,7 @@ public sealed partial class WarpSession
         using var operation=BeginExportOperation();
         return await ExportAsync(particles,directory,spaceRoot,operation,token);
     }
-    internal async Task<WarpExportManifest> ExportAsync(bool particles,string directory,string spaceRoot,ExportOperation operation,CancellationToken token)
+    internal async Task<WarpExportManifest> ExportAsync(bool particles,string directory,string spaceRoot,LiveSessionExports.Lease operation,CancellationToken token)
     {
         WarpMovie[] selected;
         HashSet<int> counted;
@@ -75,7 +55,7 @@ public sealed partial class WarpSession
         lock (_sync)
         {
             if (_disposed) throw new ObjectDisposedException(nameof(WarpSession));
-            if (!operation.BelongsTo(this)) throw new InvalidOperationException("The export operation lease is no longer active.");
+            _exports.Check(operation);
             selected = _movies.Where(m => Exportable(m, particles)).Select(m => m with { Completed = new Dictionary<string, ulong>(m.Completed) }).ToArray();
             if (selected.Length == 0) throw new InvalidOperationException(NothingToExport(particles));
             // A micrograph export also takes movies whose picking or extraction is outdated or has not run: their counts are unknown.

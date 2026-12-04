@@ -50,55 +50,10 @@ public partial class DataManager
     /// </summary>
     public async Task<ReadOnlyJob> ExportWarpJob(ReadOnlyUser user, ReadOnlyWarpJob job, bool particles)
     {
-        ReadOnlyJob exported = null;
-        ReadOnlyView exportView = null;
         // Nothing to export yet is said here, rather than by a job that fails. Counted outside the lock (see
         // UpdateLiveSession); the count is advisory: the job exports the selection as it is when it runs.
         if (await UpdateLiveSession(user, job, (WarpSession session) => session.CountExportable(particles)) == 0)
             throw new InvalidOperationException(WarpSession.NothingToExport(particles));
-        await ExecuteSpaceChange(job.Space, () =>
-        {
-            var (actor, warpJob) = ResolveWritableLiveSession(user, job);
-            var view = warpJob.Space.Views.FirstOrDefault(candidate => candidate.Jobs.Any(item => item.Id == warpJob.Id))
-                ?? warpJob.Space.Views.FirstOrDefault()
-                ?? throw new InvalidOperationException("The session's space has no view for its export.");
-            var template = particles ? (WarpExportJob)new WarpParticlesExportJob() : new WarpMicrographsExportJob();
-            template.SourceWarpJobId = warpJob.Id;
-            var created = _dataRepository.CreateJob(actor, warpJob.Space, view, template.TypeGuid, template);
-            exported = created.AsReadOnly();
-            exportView = view.AsReadOnly();
-            return Task.CompletedTask;
-        });
-        await JobCreated.InvokeHierarchy(exported, GroupName.JobHierarchy(job.Space.Project.Id, job.Space.Id, null));
-        await ViewUpdated.InvokeHierarchy(exportView, GroupName.ViewHierarchy(job.Space.Project.Id, job.Space.Id, exportView.Id));
-        await QueueLocalJob(user, exported);
-        return exported;
+        return await CreateSessionExport(user, job, particles ? new WarpParticlesExportJob() : new WarpMicrographsExportJob());
     }
-
-    /// <summary>
-    /// Writes the source session's accepted selection into the export job's directory, as it is now. The session's job
-    /// may be processing meanwhile; it cannot be cleared or deleted while one of its exports is queued or running
-    /// (<see cref="HasPendingWarpExport"/>), so the files the export reads stay.
-    /// </summary>
-    private async Task RunWarpExportAsync(WarpExportJob export, CancellationToken token)
-    {
-        var source = export.Space.FindJob(export.SourceWarpJobId) as WarpJob
-            ?? throw new InvalidOperationException($"Warp session J{export.SourceWarpJobId} no longer exists.");
-        if (source.Status is JobStatus.Deleted or JobStatus.Clearing)
-            throw new InvalidOperationException($"Warp session J{source.Id} is being removed.");
-        using var lease = WarpSessions.Acquire(source.Identity, source.Settings);
-        var session = lease.Session;
-        // The lease spans the job update, so views redraw with the new manifest when it ends.
-        using var operation = session.BeginExportOperation();
-        string root = export.Space.RootDirectory;
-        var manifest = await session.ExportAsync(export.Particles, export.DirectoryPath, root, operation, token);
-        export.Summarize(manifest);
-        // Saved relative to the space, like the export's files, so the job's outputs hold when the space moves.
-        _dataRepository.UpdateJob(export.UpdatedBy, export, _ => export.Manifest = manifest.RelativeTo(root));
-        await JobUpdated.InvokeHierarchy(export.AsReadOnly(), GroupName.JobHierarchy(export.Space.Project.Id, export.Space.Id, export.Id));
-    }
-
-    /// <summary>An export job reading this Warp session's files is queued or running.</summary>
-    private bool HasPendingWarpExport(Job job) => job is WarpJob && job.Space != null &&
-        job.Space.Jobs.Any(other => other is WarpExportJob export && export.SourceWarpJobId == job.Id && HasPendingExecution(export));
 }

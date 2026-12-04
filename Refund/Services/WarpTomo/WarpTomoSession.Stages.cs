@@ -14,12 +14,13 @@ namespace Refund.Services.WarpTomo;
 /// reconstruction and thumbnail), the Heavy lane (MissAlignment) and the Denoiser lane (denoising, with the newest
 /// denoiser version, which is not part of its key). After each stage the series' metadata is kept as a snapshot, and a
 /// batch starts from its input's snapshot, so a stage made anew never sees what a later stage wrote. Template matching
-/// runs on the Heavy lane beside the stages after the CTF (see <see cref="IssueMatching"/>).
+/// runs on the Heavy lane beside the stages after the CTF (see <see cref="IssueMatching"/>), and particle export on the
+/// Live lane once score bounds are applied (see <see cref="IssueExports"/>).
 /// </summary>
 public sealed partial class WarpTomoSession
 {
-    /// <summary>The series stages in order; MissAlignment, denoising and template matching are left out while they are off.</summary>
-    internal static readonly string[] SeriesStageNames = ["stack", "align", "miss", "ctf", "reconstruct", "thumbnail", "denoise", "match"];
+    /// <summary>The series stages in order; MissAlignment, denoising, template matching and particle export are left out while they are off.</summary>
+    internal static readonly string[] SeriesStageNames = ["stack", "align", "miss", "ctf", "reconstruct", "thumbnail", "denoise", "match", "export"];
     /// <summary>The stages each series stage's results are made from; the CTF follows MissAlignment while it is on.</summary>
     internal static string[] SeriesStageInputs(string stage, bool miss) => stage switch
     {
@@ -33,10 +34,14 @@ public sealed partial class WarpTomoSession
         "denoise" => ["reconstruct"],
         // Matching reconstructs its own volume from the aligned, CTF-corrected tilts.
         "match" => ["ctf"],
+        // Particle export cuts the picks within the applied score bounds (SeriesKeyInputs.Picks) from the CTF-corrected
+        // tilts. Matching made anew leaves a finished export as it is until the bounds are applied to its new picks.
+        "export" => ["ctf"],
         _ => throw new ArgumentOutOfRangeException(nameof(stage))
     };
     private static bool StageOff(WarpTomoSettings s, string stage) =>
-        stage == "miss" && !s.MissAlignment.Enabled || stage == "denoise" && !s.Denoising.Enabled || stage == "match" && !s.TemplateMatching.Enabled;
+        stage == "miss" && !s.MissAlignment.Enabled || stage == "denoise" && !s.Denoising.Enabled || stage == "match" && !s.TemplateMatching.Enabled
+        || stage == "export" && (!s.ParticleExport.Enabled || !s.TemplateMatching.Enabled);
     private static StageChain SeriesChain(WarpTomoSettings s) =>
         new(["import", .. SeriesStageNames.Where(stage => !StageOff(s, stage))], stage => SeriesStageInputs(stage, s.MissAlignment.Enabled));
 
@@ -55,10 +60,17 @@ public sealed partial class WarpTomoSession
     /// <summary>
     /// What a series' stage keys take besides the settings: its import's key, the tilt axis (fixed, or where its search
     /// starts), the defocus handedness (null while unknown, which holds every stage after the alignment), whether
-    /// MissAlignment's result is applied, and the template's fingerprint (null until the template the settings name is
-    /// prepared, which holds template matching).
+    /// MissAlignment's result is applied, the template's fingerprint (null until the template the settings name is
+    /// prepared, which holds template matching), and the picks within the applied score bounds (null while none are
+    /// counted, which holds particle export).
     /// </summary>
-    internal sealed record SeriesKeyInputs(ulong Import, double? FixedAxisDegrees, double SearchFromDegrees, bool? Flipped, bool MissApplied, ulong? Template);
+    internal sealed record SeriesKeyInputs(ulong Import, double? FixedAxisDegrees, double SearchFromDegrees, bool? Flipped, bool MissApplied, ulong? Template,
+        SeriesPicks Picks = null);
+    /// <summary>
+    /// The picks of the matching made under <paramref name="MatchKey"/> that are within the applied score bounds, by the
+    /// fingerprint of their rows and values (<see cref="WithinPicks"/>).
+    /// </summary>
+    internal sealed record SeriesPicks(ulong MatchKey, ulong WithinKey);
 
     /// <summary>The slab thumbnail's largest side, px, and its slab's thickness, Å.</summary>
     internal const int SlabThumbnailPx = 512;
@@ -73,7 +85,7 @@ public sealed partial class WarpTomoSession
     /// <summary>
     /// The series stages' keys: the import's, then each stage's own settings, the keys of its inputs and the checkpoint
     /// values it uses. Without a defocus handedness the stages after the alignment have none; template matching has none
-    /// without a template.
+    /// without a template, and particle export none without picks counted within the bounds from the current matching.
     /// </summary>
     internal static Dictionary<string, ulong> SeriesStageKeys(WarpTomoSettings s, SeriesKeyInputs x)
     {
@@ -82,6 +94,7 @@ public sealed partial class WarpTomoSession
         foreach (string stage in SeriesStageNames)
         {
             if (StageOff(s, stage) || stage == "match" && x.Template is null) continue;
+            if (stage == "export" && !(x.Picks is { } picks && keys.TryGetValue("match", out ulong match) && match == picks.MatchKey)) continue;
             if (x.Flipped is null && keys.ContainsKey("align")) break;
             keys[stage] = StageKey.Fingerprint(new { Own = OwnInputs(s, stage, x), Inputs = SeriesStageInputs(stage, miss).Select(input => keys[input]).ToArray() });
         }
@@ -120,6 +133,8 @@ public sealed partial class WarpTomoSession
                     TemplatePixelSizeAngstrom = null, FlipTemplate = false, BatchOrientations = 0, ExportTiltSpectra = false
                 }
             },
+            // The picks within the bounds, not the matching's key: picks whose scores did not change stay exported.
+            "export" => new { Spec = ParticleExportSpec(s), Picks = x.Picks!.WithinKey },
             _ => throw new ArgumentOutOfRangeException(nameof(stage))
         };
     }
@@ -231,14 +246,31 @@ public sealed partial class WarpTomoSession
     /// <summary>Under the lock: the tasks a lane holds at once, two per worker process and one more, at least 4.</summary>
     private int LaneCapacity(string lane) => Math.Max(4, 2 * (WorkerProcesses?.Invoke(lane) ?? 0) + 1);
     /// <summary>
-    /// Under the lock: the series tasks a lane has room for. Template matching takes only the Heavy lane's room left over
-    /// from them (<see cref="MatchRoom"/>), so a series' MissAlignment is issued whenever it is due.
+    /// Under the lock: the series tasks a lane has room for. Template matching and particle export take only the room
+    /// left over from them (<see cref="LowPriorityRoom"/>), so a series stage is issued whenever it is due.
     /// </summary>
     private int SeriesRoom(string lane) => LaneCapacity(lane) - _dispatchers[lane].InFlight.Values.Count(t => t is SeriesTask);
+    /// <summary>
+    /// Under the lock: the template matchings or particle exports a lane has room for: its series tasks' room once every
+    /// series waiting for a stage on it has a place, less the matchings and exports it holds. They count against the
+    /// lane's capacity, but series tasks are issued past them.
+    /// </summary>
+    private int LowPriorityRoom(string lane)
+    {
+        int waiting = _series.Count(s => s.State == WarpTomoSeriesState.Imported && s.ActiveStage.Length == 0 && s.PendingStages.Length > 0 && StageLane(s.PendingStages[0]).Lane == lane);
+        return SeriesRoom(lane) - waiting - _dispatchers[lane].InFlight.Values.Count(t => t is MatchTask or ExportTask);
+    }
+    /// <summary>
+    /// When a stage that failed under <paramref name="key"/> is made again: a while later when the failure is transient,
+    /// otherwise not on its own. An output the worker did not leave is transient once; missing again under the same key
+    /// after a transient failure (<paramref name="earlier"/>), it is not.
+    /// </summary>
+    private DateTime? FailureRetryAt(WarpTomoStageFailure earlier, ulong key, bool transient, bool missing) =>
+        transient && !(missing && earlier is { RetryAt: not null } e && e.Key == key) ? Clock() + StageRetryInterval : null;
     private static string SeriesStageLabel(string stage) => stage switch
     {
         "stack" => "stack", "align" => "alignment", "miss" => "MissAlignment", "ctf" => "CTF", "reconstruct" => "reconstruction", "thumbnail" => "thumbnail",
-        "denoise" => "denoising", "match" => "template matching", _ => stage
+        "denoise" => "denoising", "match" => "template matching", "export" => "particle export", _ => stage
     };
     private string MissConfigDirectory => Path.Combine(Identity.SessionDirectory, "missalignment");
     /// <summary>One file per configuration, so a task waiting for a worker keeps the one it was issued with.</summary>
@@ -496,7 +528,7 @@ public sealed partial class WarpTomoSession
         foreach (var dispatcher in _dispatchers.Values)
         {
             KeyValuePair<string, LaneTask>[] pending;
-            lock (_sync) pending = dispatcher.InFlight.Where(p => p.Value is SeriesTask or HandTask or TrainTask or MatchTask).ToArray();
+            lock (_sync) pending = dispatcher.InFlight.Where(p => p.Value is SeriesTask or HandTask or TrainTask or MatchTask or ExportTask).ToArray();
             foreach (var (id, task, success, record, unreadable, recordFile) in dispatcher.Collect(pending, 16, token))
             {
                 bool current;
@@ -507,14 +539,16 @@ public sealed partial class WarpTomoSession
                     {
                         SeriesTask st => ImportCurrent(st.Series, st.ImportKey),
                         MatchTask mt => ImportCurrent(mt.Series, mt.ImportKey),
+                        ExportTask et => ImportCurrent(et.Series, et.ImportKey),
                         _ => true
                     };
                 }
                 int finished = success ? int.MaxValue : record?.CompletedCommands ?? 0;
                 string error = success ? null : unreadable != null ? "The worker's record of the failed task cannot be read: " + unreadable.Message : record?.Error ?? "Worker task exhausted retries.";
-                List<StageOutcome> outcomes = null; DefocusHandEstimate estimate = null; MatchOutcome match = null;
+                List<StageOutcome> outcomes = null; DefocusHandEstimate estimate = null; MatchOutcome match = null; ExportOutcome export = null;
                 if (current && task is SeriesTask series) outcomes = ReadSeriesStages(series, finished, error);
                 if (current && task is MatchTask matching) match = ReadMatch(matching, error);
+                if (current && task is ExportTask exporting) export = ReadExport(exporting, error);
                 // A series imported anew names none of its version's files.
                 if (!current && task is SeriesTask { Model: > 0 } stale) DeleteDenoised(stale);
                 if (task is HandTask hand && error == null)
@@ -534,6 +568,7 @@ public sealed partial class WarpTomoSession
                         else if (task is HandTask h) ApplyHandedness(h, estimate, error);
                         else if (task is TrainTask t) { if (error == null) AdoptModel(t.Output, t.Key); else FailTraining(error, transient); }
                         else if (task is MatchTask m) ApplyMatch(m, match);
+                        else if (task is ExportTask e) ApplyExport(e, export);
                     }
                     finally
                     {

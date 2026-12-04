@@ -63,24 +63,29 @@ public sealed partial class WarpTomoSession
         var imported = _series.Where(s => s.State == WarpTomoSeriesState.Imported).ToArray();
 
         double? Axis() => knownAxis ? (double)cp.KnownAxisDegrees!.Value : c.AxisDegrees;
-        bool? flipped = null; ulong handInputs = 0;
+        bool? flipped = null; ulong handInputs = 0; bool boundsKept = false;
         void Key()
         {
             handInputs = StageKey.Fingerprint(new { c.Generation, Members = c.Members.Select(name => new { Name = name, Data = _series.FirstOrDefault(s => s.Name == name)?.DataKey }).ToArray() });
             flipped = knownHand ? cp.DefocusHandedness == WarpTomoHandedness.Flipped : c.Handedness is { } h && h.Inputs == handInputs ? h.Flipped : null;
             _keyInputs.Clear(); ulong? template = TemplateFingerprint(settings);
-            foreach (var s in imported)
-            {
-                var x = new SeriesKeyInputs(s.Completed["import"], Axis(), (double?)cp.StartingAxisDegrees ?? MdocAxis(s), flipped, MissApplied(s), template);
-                _keyInputs[s] = x; s.StageKeys = SeriesStageKeys(settings, x);
-            }
             _sessionMatchKey = Axis() is { } axis && flipped is { } f && template is { } t
                 && SeriesStageKeys(settings, new SeriesKeyInputs(0, axis, 0, f, settings.MissAlignment.Enabled, t)).TryGetValue("match", out ulong match) ? match : null;
+            // Bounds kept now give no series picks within them.
+            boundsKept |= KeepBoundsIfMatchingChanged();
+            var members = _picking.Members.ToDictionary(m => m.Series, StringComparer.Ordinal);
+            SeriesPicks Picks(WarpTomoSeries s) => _picking.Applied is { } applied && members.TryGetValue(s.Name, out var m) && CountedWithin(m, applied)
+                ? new(m.Key, m.WithinKey!.Value) : null;
+            foreach (var s in imported)
+            {
+                var x = new SeriesKeyInputs(s.Completed["import"], Axis(), (double?)cp.StartingAxisDegrees ?? MdocAxis(s), flipped, MissApplied(s), template, Picks(s));
+                _keyInputs[s] = x; s.StageKeys = SeriesStageKeys(settings, x);
+            }
         }
         bool CurrentStage(WarpTomoSeries s, string stage) => StageCurrent(s, stage, settings);
-        // A denoising that failed is tried again with the next version; template matching fails on its own.
+        // A denoising that failed is tried again with the next version; template matching and particle export fail on their own.
         WarpTomoStageFailure Failure(WarpTomoSeries s, string stage) =>
-            (stage == "match" ? s.MatchFailure : s.StageFailure) is { } f && f.Stage == stage && s.StageKeys.TryGetValue(stage, out ulong key) && f.Key == key && !(f.RetryAt <= now)
+            (stage switch { "match" => s.MatchFailure, "export" => s.ExportFailure, _ => s.StageFailure }) is { } f && f.Stage == stage && s.StageKeys.TryGetValue(stage, out ulong key) && f.Key == key && !(f.RetryAt <= now)
             && (stage != "denoise" || f.Model == _models.Version) ? f : null;
         bool FailedStage(WarpTomoSeries s, string stage) => Failure(s, stage) != null;
         bool Lost(WarpTomoSeries s) => Failure(s, "stack") is { RetryAt: null } || Failure(s, "align") is { RetryAt: null };
@@ -135,15 +140,17 @@ public sealed partial class WarpTomoSession
         foreach (var task in _dispatchers.Values.SelectMany(d => d.InFlight.Values).OfType<SeriesTask>())
             if (!queued.TryGetValue(task.Series, out var stages)) queued[task.Series] = [.. task.Stages.Select(t => t.Stage)];
             else stages.UnionWith(task.Stages.Select(t => t.Stage));
-        foreach (var task in _dispatchers[Heavy].InFlight.Values.OfType<MatchTask>())
-            if (!queued.TryGetValue(task.Series, out var stages)) queued[task.Series] = ["match"];
-            else stages.Add("match");
+        var beside = _dispatchers[Heavy].InFlight.Values.OfType<MatchTask>().Select(t => (t.Series, Stage: "match"))
+            .Concat(_dispatchers[Live].InFlight.Values.OfType<ExportTask>().Select(t => (t.Series, Stage: "export")));
+        foreach (var (series, stage) in beside)
+            if (!queued.TryGetValue(series, out var stages)) queued[series] = [stage];
+            else stages.Add(stage);
         int alignIndex = Array.IndexOf(SeriesStageNames, "align");
         foreach (var s in _series)
         {
             if (s.State != WarpTomoSeriesState.Imported)
             {
-                _keyInputs.Remove(s); s.StageKeys = new Dictionary<string, ulong>(); s.PendingStages = []; s.MatchDue = false;
+                _keyInputs.Remove(s); s.StageKeys = new Dictionary<string, ulong>(); s.PendingStages = []; s.MatchDue = s.ExportDue = false; s.ExportReason = "";
                 s.Stages = SeriesStageNames.ToDictionary(stage => stage, stage => StageOff(settings, stage) ? WarpTomoStageStatus.Off
                     : s.Completed.ContainsKey(stage) ? WarpTomoStageStatus.Outdated : WarpTomoStageStatus.Waiting);
                 continue;
@@ -152,26 +159,38 @@ public sealed partial class WarpTomoSession
             bool Held(string stage) => !s.StageKeys.ContainsKey(stage)
                 || Array.IndexOf(SeriesStageNames, stage) > alignIndex && holds
                 || stage == "align" && Axis() == null && !member;
-            // Denoising waits for the denoiser's first version; template matching is issued on its own (IssueMatching).
-            s.PendingStages = chain.Pending(stage => CurrentStage(s, stage), stage => Held(stage) || FailedStage(s, stage) || stage == "denoise" && !_models.HasModel || stage == "match");
+            // Denoising waits for the denoiser's first version; template matching and particle export are issued on their own
+            // (IssueMatching, IssueExports).
+            s.PendingStages = chain.Pending(stage => CurrentStage(s, stage),
+                stage => Held(stage) || FailedStage(s, stage) || stage == "denoise" && !_models.HasModel || stage is "match" or "export");
             var blocked = new HashSet<string>();
+            // Particle export also cuts the picks of the matching.
             foreach (string stage in SeriesStageNames.Where(stage => !StageOff(settings, stage)))
-                if (SeriesStageInputs(stage, miss).Any(input => FailedStage(s, input) || blocked.Contains(input))) blocked.Add(stage);
+                if (SeriesStageInputs(stage, miss).Concat(stage == "export" ? ["match"] : []).Any(input => FailedStage(s, input) || blocked.Contains(input))) blocked.Add(stage);
             queued.TryGetValue(s, out var active);
             s.MatchDue = settings.TemplateMatching.Enabled && !Held("match") && !FailedStage(s, "match") && !CurrentStage(s, "match") && CurrentStage(s, "ctf")
                 && active?.Contains("match") != true;
+            FollowExportOrigin(s);
+            bool exportCurrent = ExportCurrent(s, settings);
+            s.ExportDue = !StageOff(settings, "export") && !s.Excluded && !Held("export") && !FailedStage(s, "export") && !exportCurrent
+                && KeyCurrent(s, "match") && CurrentStage(s, "ctf") && active?.Contains("export") != true;
+            s.ExportReason = StageOff(settings, "export") ? "" : s.Excluded ? "excluded" : !exportCurrent && _picking.Applied == null ? "waiting for score bounds" : "";
             s.Stages = SeriesStageNames.ToDictionary(stage => stage, stage =>
-                StageOff(settings, stage) ? WarpTomoStageStatus.Off
+                StageOff(settings, stage) || stage == "export" && s.Excluded ? WarpTomoStageStatus.Off
                 : active?.Contains(stage) == true ? WarpTomoStageStatus.Queued
+                : stage == "export" && exportCurrent ? WarpTomoStageStatus.Done
+                : stage == "export" && !FailedStage(s, stage) && !blocked.Contains(stage) && !Held("match") && _picking.Applied == null ? WarpTomoStageStatus.Waiting
                 : CurrentStage(s, stage) ? (stage == "miss" && s.Miss is { } m && (m.Error.Length > 0 || m.StepsFailed > 0) ? WarpTomoStageStatus.DoneWithWarning : WarpTomoStageStatus.Done)
                 : FailedStage(s, stage) ? WarpTomoStageStatus.Failed
                 : blocked.Contains(stage) ? WarpTomoStageStatus.Blocked
-                : Held(stage) ? WarpTomoStageStatus.Held
+                // Particle export waits for its matching and its picks within the bounds; it is held only with its matching.
+                : (stage == "export" ? Held("match") : Held(stage)) ? WarpTomoStageStatus.Held
                 : s.Completed.ContainsKey(stage) ? WarpTomoStageStatus.Outdated
                 : WarpTomoStageStatus.Waiting);
         }
 
-        KeepBoundsIfMatchingChanged();
+        if (boundsKept) ReconcilePicks();
+        PublishParticleExport(settings);
         _checkpointStatus = new(phase, Math.Min(collected, needed), needed, Axis(), flipped ?? (handStale ? c.Handedness.Flipped : null), handStale, holds, problem, c with { });
         DecideDenoiser(settings, now);
         _seriesViewDirty = true;

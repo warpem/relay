@@ -53,7 +53,7 @@ public sealed partial class WarpTomoSession
     /// <summary>Halves are exported for the denoiser, which trains on half-tomograms made from frames.</summary>
     private static bool ExportsHalves(WarpTomoSettings s) => s.Denoising.Enabled && s.Reconstruction.HalvesFrom == WarpTomoHalves.Frames;
     /// <summary>EER movies are rendered without the defect map, so workers need not load it.</summary>
-    private static bool CorrectsDefects(WarpTomoSettings s) => s.Microscope.CorrectDefects && !MovieCommands.IsEerPattern(s.Input.MoviePattern);
+    internal static bool CorrectsDefects(WarpTomoSettings s) => s.Microscope.CorrectDefects && !MovieCommands.IsEerPattern(s.Input.MoviePattern);
 
     /// <summary>
     /// What a tilt's commands take of <paramref name="s"/>: the movie's commands, with the tilt's motion grid and the fixed
@@ -146,7 +146,7 @@ public sealed partial class WarpTomoSession
             _runId = Guid.NewGuid().ToString("N");
             foreach (var dispatcher in _dispatchers.Values) dispatcher.Clear();
             _models.ClearTrainingFailure(); _trainingPercent = 0;
-            ResumeTraining(); _models.Prune(); PruneDenoised(); PruneMatching(); _pruneTemplates = true; RefreshStates(); _runCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            ResumeTraining(); _models.Prune(); PruneDenoised(); PruneMatching(); PruneExports(); _pruneTemplates = true; RefreshStates(); _runCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             _movieListing.NextPass = _mdocListing.NextPass = DateTime.MinValue;
             _mdocLooks.Clear(); _observedThisRun.Clear();
             _runProblem = _discoveryProblem = _mdocProblem = "";
@@ -178,6 +178,7 @@ public sealed partial class WarpTomoSession
                     IssueSeriesTasks(token);
                     IssueMatching(token);
                     UpdatePicking(token);
+                    IssueExports(token);
                     lock (_sync)
                     {
                         token.ThrowIfCancellationRequested();

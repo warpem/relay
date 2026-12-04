@@ -74,7 +74,9 @@ public sealed record WarpTomoPickAxis(double Maximum, int[] Counts);
 
 /// <summary>
 /// One tomogram's matching in the histograms: the key it was matched under, its picks and its counts per metric (the
-/// axes' bins, widened with them). <see cref="CountedFor"/> is the bounds its picks within the applied bounds were counted with.
+/// axes' bins, widened with them). <see cref="CountedFor"/> is the bounds its picks within the applied bounds were counted
+/// with, and <see cref="WithinKey"/> their fingerprint (<see cref="WarpTomoSession.WithinPicks"/>), which the particle
+/// export's key takes. <see cref="InTotals"/>: its counts are in the session's histograms, as they are while its series is not excluded.
 /// </summary>
 public sealed record WarpTomoPickMember
 {
@@ -85,6 +87,8 @@ public sealed record WarpTomoPickMember
     public int[] Depth { get; set; } = [];
     public int[] Amplitude { get; set; } = [];
     public ulong? CountedFor { get; set; }
+    public ulong? WithinKey { get; set; }
+    [JsonIgnore] internal bool InTotals { get; set; }
 }
 
 /// <summary>
@@ -105,8 +109,9 @@ public sealed record WarpTomoPickingState
 }
 
 /// <summary>
-/// The picking as published: the histograms over every tomogram with current matching, their count and picks, the
-/// score bounds, and the picks within the applied ones (null while none are applied, or a tomogram is not counted under them yet).
+/// The picking as published: the histograms over every tomogram with current matching that is not excluded, their count
+/// and picks, the score bounds, and their picks within the applied ones (null while none are applied, or a tomogram is
+/// not counted under them yet).
 /// </summary>
 public sealed record WarpTomoPickingStatus(WarpTomoPickAxis Score, WarpTomoPickAxis Depth, WarpTomoPickAxis Amplitude, int Tomograms, long Picks,
     WarpTomoScoreBounds Draft, WarpTomoScoreBounds Applied, WarpTomoScoreBounds Kept, long? PicksWithinBounds)

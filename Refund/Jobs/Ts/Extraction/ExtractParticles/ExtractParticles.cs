@@ -177,7 +177,7 @@ public class ExtractParticles : WarpToolsJobGpu, IClusterJob
         else
             result["3d"] = "";
         
-        if (OutputType == ExportType.Tiltseries && StackFormat == TiltStackFormat.Beam)
+        if (ParticleExportRules.RawTiltStacks(OutputType == ExportType.Tiltseries, StackFormat == TiltStackFormat.Beam))
         {
             result["dont_premultiply"] = "";
             result["dont_normalize_input"] = "";

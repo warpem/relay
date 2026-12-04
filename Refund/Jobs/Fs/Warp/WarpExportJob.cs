@@ -3,6 +3,8 @@ using System.Text.Json;
 using Refund.DataModel;
 using Refund.DataModel.ReadOnly;
 using Refund.JobResources;
+using Refund.Jobs.LiveSession;
+using Refund.Services.LiveSession;
 using Refund.Services.Warp;
 using Refund.Utils;
 using Warp;
@@ -11,17 +13,10 @@ using Warp.Tools;
 
 namespace Refund.Jobs.Fs.Warp;
 
-/// <summary>
-/// Exports a Warp session's accepted selection. The job writes it when it runs (DataManager runs it against the source
-/// session), so running it again exports the session as it is then. It has no input edge: the session's job need not
-/// finish, since it processes for as long as data arrives.
-/// </summary>
+/// <summary>Exports a Warp session's accepted selection: its micrographs, or their particles.</summary>
 [GenerateReadOnly]
-public abstract class WarpExportJob : Job, ILocalJob
+public abstract class WarpExportJob : LiveSessionExportJob
 {
-    protected WarpExportJob() => PortsIn = new(new Dictionary<string, PortIn>());
-
-    [RelayProperty] public int SourceWarpJobId { get; set; }
     /// <summary>
     /// What the last run wrote, with its files relative to the space (see <see cref="WarpExportManifest.ResolvedIn"/>);
     /// null until the job has run.
@@ -31,26 +26,25 @@ public abstract class WarpExportJob : Job, ILocalJob
     // Two sample micrographs beside the export's numbers (WarpExportCardContent).
     public override int2 CardSquareCount { get; set; } = new(3, 1);
     public override Type CardViewType => typeof(WarpExportCardContent);
-    public override JobQueueType QueueType => JobQueueType.Local;
-    public override int GpuCount => 0;
-    public override string NameStdOut => Path.GetRelativePath(DirectoryPath, LifecycleFilePath);
-    public override Type ExpandedViewType => null;
     public override string TypeDescription => "A Warp session's accepted selection, written when the job runs";
     public string StarPath => Path.Combine(DirectoryPath, Particles ? "particles.star" : "micrographs.star");
     public string ProcessedItemsJson => Path.Combine(DirectoryPath, "processed_items.json");
     /// <summary>What the card shows (<see cref="WarpExportCard"/>), written when the export runs.</summary>
     public string CardPath => Path.Combine(DirectoryPath, "card.json");
 
-    public override Dictionary<string, string> ValidateInputs() => Space?.FindJob(SourceWarpJobId) switch
-    {
-        WarpJob { Status: JobStatus.Clearing or JobStatus.Deleted } => new() { [nameof(SourceWarpJobId)] = $"Warp session J{SourceWarpJobId} is being removed." },
-        WarpJob => new(),
-        _ => new() { [nameof(SourceWarpJobId)] = "The Warp session this export comes from no longer exists." }
-    };
+    protected override string SourceKind => "Warp";
+    internal override bool IsSource(LiveSessionJob job) => job is WarpJob;
 
-    /// <summary>The export needs its source session, so Relay runs it through the session (DataManager), not here.</summary>
-    public void RunLocal(CancellationToken token) =>
-        throw new InvalidOperationException("A Warp export runs through its source session.");
+    internal override async Task ExportAsync(ILiveSession session, Func<Action, Task> record, CancellationToken token)
+    {
+        var warp = (WarpSession)session;
+        using var operation = warp.BeginExportOperation();
+        string root = Space.RootDirectory;
+        var manifest = await warp.ExportAsync(Particles, DirectoryPath, root, operation, token);
+        Summarize(manifest);
+        // Saved relative to the space, like the export's files, so the job's outputs hold when the space moves.
+        await record(() => Manifest = manifest.RelativeTo(root));
+    }
 
     /// <summary>
     /// Writes the card (<see cref="CardPath"/>) and the log lines describing what <paramref name="manifest"/> exported.

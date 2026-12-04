@@ -1,6 +1,7 @@
 using Refund.DataModel;
 using Refund.Jobs.Common.Import.ImportMap;
 using Refund.Jobs.Ts.WarpTomo;
+using Refund.Services.Core.Repositories;
 using Refund.Services.WarpTomo;
 using Refund.Tests.JobExecution;
 
@@ -193,5 +194,37 @@ public sealed class WarpTomoJobTests : IDisposable
         Assert.Equal((import.ResMapPath, null), Map(5, ImportMap.PortOutMap, 0));
         Assert.Equal((null, "J5 has no map output Maps."), Map(5, "Maps", 0));
         Assert.Equal((null, "The template J5 · Map 2 is not there."), Map(5, ImportMap.PortOutMap, 1));
+    }
+
+    // Relay's export command refuses a rating outside 1 to 5 and a selection the session has nothing for; otherwise it
+    // creates the selection's export job beside the session, rated and denoised as asked, and queues it.
+    [Fact]
+    public async Task TheExportCommandQueuesAnExportJobOfTheSelection()
+    {
+        await using var f = await WarpFacade.Create();
+        var job = (ReadOnlyWarpTomoJob)await f.Manager.CreateJob(f.User, f.View, WarpTomoJob.GuidString);
+        var tomo = (WarpTomoJob)job.Mutable;
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => f.Manager.ExportWarpTomoJob(f.User, job, new(WarpTomoExportKind.TiltSeries, MinRating: 6)));
+        var tiltSeries = new WarpTomoExportSelection(WarpTomoExportKind.TiltSeries);
+        Assert.Equal(WarpTomoSession.NothingToExport(tiltSeries), (await Assert.ThrowsAsync<InvalidOperationException>(() => f.Manager.ExportWarpTomoJob(f.User, job, tiltSeries))).Message);
+
+        // A series with current CTF, tomogram and denoised tomogram, rated 3.
+        var session = f.Manager.WarpTomoSessions.GetOrCreate(tomo.Identity, tomo.Settings);
+        var current = new Dictionary<string, ulong> { ["ctf"] = 1, ["reconstruct"] = 2, ["denoise"] = 3 };
+        WarpFacade.Field<List<WarpTomoSeries>>(session, "_series").Add(new WarpTomoSeries
+        {
+            Name = "A", State = WarpTomoSeriesState.Imported, Rating = 3, StageKeys = current, Completed = current, Halves = session.Settings.Reconstruction.HalvesFrom,
+            TomogramPath = Path.Combine(_root, "A.mrc"), DenoisedTomogramPath = Path.Combine(_root, "A_denoised.mrc")
+        });
+        var rated = new WarpTomoExportSelection(WarpTomoExportKind.TiltSeries, MinRating: 4);
+        Assert.Equal(WarpTomoSession.NothingToExport(rated), (await Assert.ThrowsAsync<InvalidOperationException>(() => f.Manager.ExportWarpTomoJob(f.User, job, rated))).Message);
+
+        var exported = await f.Manager.ExportWarpTomoJob(f.User, job, tiltSeries with { MinRating = 3 });
+        var export = Assert.IsType<WarpTomoTiltSeriesExportJob>(exported.Mutable);
+        Assert.Equal((3, job.Id), (export.MinRating, export.SourceWarpJobId));
+        Assert.Contains(f.View.Jobs, j => j.Id == exported.Id);
+        Assert.True(WarpFacade.Field<QueueRepository>(f.Manager, "_queueRepository").HasExecutionAttempt(export));
+        var denoised = Assert.IsType<WarpTomoTomogramsExportJob>((await f.Manager.ExportWarpTomoJob(f.User, job, new(WarpTomoExportKind.Tomograms, Denoised: true))).Mutable);
+        Assert.Equal((true, null), (denoised.Denoised, denoised.MinRating));
     }
 }

@@ -68,9 +68,9 @@ public sealed partial class WarpSession : ILiveSession<WarpSession,WarpSettings,
     public int Model=>_models.Version;
     /// <summary>A trained model is on disk, so movies can be denoised.</summary>
     public bool HasModel=>_models.HasModel;
-    private int _exportOperations;
+    private readonly LiveSessionExports _exports;
     /// <summary>An export job is writing this session's selection.</summary>
-    public bool Exporting {get{lock(_sync)return _exportOperations>0;}}
+    public bool Exporting=>_exports.Active;
     /// <summary>The latest problem that needs attention (a failed run, training or checkpoint), or "".</summary>
     public string Problem=>_stateFile.Failure is {} failure?"Checkpoint could not be saved: "+failure:_runProblem.Length>0?_runProblem:_models.TrainingProblem.Length>0?_models.TrainingProblem:_discoveryProblem.Length>0?_discoveryProblem:_halvesProblem;
     private string _runProblem="",_discoveryProblem="";
@@ -154,6 +154,7 @@ public sealed partial class WarpSession : ILiveSession<WarpSession,WarpSettings,
     internal WarpSession(LiveSessionIdentity identity,Serilog.ILogger logger,WarpSettings initialSettings=null)
     {
         Identity=identity;_logger=logger;
+        _exports=new(_sync,()=>_disposed,Publish,nameof(WarpSession));
         Directory.CreateDirectory(identity.SessionDirectory);
         _stateFile=new(Path.Combine(identity.SessionDirectory,"warp-mini.json"),_sync,JsonOptions,logger);
         _dispatcher=new(identity.LaneQueue(""),identity.LaneLogs(""),identity.Key,logger);

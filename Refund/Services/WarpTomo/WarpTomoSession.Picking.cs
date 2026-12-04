@@ -3,13 +3,14 @@ using Refund.Services.LiveSession;
 namespace Refund.Services.WarpTomo;
 
 /// <summary>
-/// The picks of template matching: histograms over every tomogram with current matching, of score (σ), depth along Z
-/// (voxels) and amplitude, each from 0: score and amplitude over a range that doubles as larger values come in
-/// (<see cref="GrowingAxis"/>), depth over the matching volume's. A pick without a finite score or amplitude, or outside
-/// the volume, is not one. A tomogram's counts are added once its matching is current and subtracted when it no longer
-/// is, from the counts kept for it, so the histograms always equal a count of the current picks tables. Score bounds are
-/// drafted, then applied: the picks within the applied bounds are counted per tomogram. Once the session's matching keys
-/// are other than those the bounds were applied under, they are kept without being applied, until applied again.
+/// The picks of template matching: histograms over every tomogram with current matching that is not excluded, of score
+/// (σ), depth along Z (voxels) and amplitude, each from 0: score and amplitude over a range that doubles as larger values
+/// come in (<see cref="GrowingAxis"/>), depth over the matching volume's. A pick without a finite score or amplitude, or
+/// outside the volume, is not one. A tomogram's counts are kept once its matching is current, and added to the totals
+/// while it is not excluded; they are subtracted when its matching is no longer current or it is excluded, so the
+/// histograms always equal a count of the current picks tables of the series not excluded. Score bounds are drafted, then
+/// applied: the picks within the applied bounds are counted per tomogram. Once the session's matching keys are other than
+/// those the bounds were applied under, they are kept without being applied, until applied again.
 /// </summary>
 public sealed partial class WarpTomoSession
 {
@@ -33,14 +34,15 @@ public sealed partial class WarpTomoSession
     private bool MatchCurrent(WarpTomoSeries s) => s.State == WarpTomoSeriesState.Imported && KeyCurrent(s, "match");
     /// <summary>
     /// Under the lock, as the stages are decided: once the session's matching key is other than the one the bounds were
-    /// applied under, they are kept but no longer applied. A series matched anew on its own leaves them applied.
+    /// applied under, they are kept but no longer applied. A series matched anew on its own leaves them applied. Returns
+    /// whether they were kept now; the stages' decision then counts the picks again (<see cref="ReconcilePicks"/>).
     /// </summary>
-    private void KeepBoundsIfMatchingChanged()
+    private bool KeepBoundsIfMatchingChanged()
     {
-        if (_picking.Applied == null || _sessionMatchKey is not { } key || key == _picking.AppliedMatchKey) return;
+        if (_picking.Applied == null || _sessionMatchKey is not { } key || key == _picking.AppliedMatchKey) return false;
         _picking.Kept = _picking.Applied; _picking.Applied = null; _picking.AppliedMatchKey = null; _seriesChanged = true;
         _logger.Information("Warp Tomo session {Session}: template matching is made anew; the score bounds are kept but no longer applied", Identity.Key);
-        ReconcilePicks();
+        return true;
     }
 
     /// <summary>
@@ -54,11 +56,22 @@ public sealed partial class WarpTomoSession
         var named = new HashSet<string>(StringComparer.Ordinal);
         _picking.Members = !Range(_picking.ScoreMaximum) || !Range(_picking.DepthMaximum) || !Range(_picking.AmplitudeMaximum) ? []
             : (_picking.Members ?? []).Where(m => m.Score?.Length == PickBins && m.Depth?.Length == PickBins && m.Amplitude?.Length == PickBins && named.Add(m.Series)).ToList();
-        foreach (var m in _picking.Members) Count(m, 1);
+        foreach (var m in _picking.Members) Total(m, !Excluded(m.Series));
     }
-    private void Count(WarpTomoPickMember m, int sign)
+    /// <summary>Under the lock: adds the member's counts to the totals, or subtracts them, unless they already are or are not in them.</summary>
+    private void Total(WarpTomoPickMember m, bool counted)
     {
+        if (m.InTotals == counted) return;
+        int sign = counted ? 1 : -1;
         for (int i = 0; i < PickBins; i++) { _scoreCounts[i] += sign * m.Score[i]; _depthCounts[i] += sign * m.Depth[i]; _amplitudeCounts[i] += sign * m.Amplitude[i]; }
+        m.InTotals = counted;
+    }
+    private bool Excluded(string series) => _series.FirstOrDefault(s => s.Name == series)?.Excluded == true;
+    /// <summary>Under the lock, once a series is excluded or taken back: its picks leave the totals or join them again.</summary>
+    private void TotalExcluded(WarpTomoSeries s)
+    {
+        if (_picking.Members.FirstOrDefault(m => m.Series == s.Name) is not { } member || member.InTotals == !s.Excluded) return;
+        Total(member, !s.Excluded); PublishPicking();
     }
 
     /// <summary>
@@ -105,7 +118,9 @@ public sealed partial class WarpTomoSession
     }
     /// <summary>Under the lock: the series' picks are needed, to join the histograms or to count them within the applied bounds.</summary>
     private bool NeedsPicks(WarpTomoSeries s) => _picking.Members.FirstOrDefault(m => m.Series == s.Name) is not { } member
-        || _picking.Applied is { } applied && member.CountedFor != applied.For(s.Name);
+        || _picking.Applied is { } applied && !CountedWithin(member, applied);
+    /// <summary>The member's picks within <paramref name="applied"/> are counted, with their fingerprint.</summary>
+    private static bool CountedWithin(WarpTomoPickMember m, WarpTomoScoreBounds applied) => m.CountedFor == applied.For(m.Series) && m.WithinKey != null;
 
     /// <summary>
     /// Under the lock: subtracts the members whose matching is no longer current, adds the series with current matching
@@ -118,7 +133,7 @@ public sealed partial class WarpTomoSession
         foreach (var m in _picking.Members.ToArray())
         {
             if (bySeries.TryGetValue(m.Series, out var s) && MatchCurrent(s) && s.Completed["match"] == m.Key) continue;
-            Count(m, -1); _picking.Members.Remove(m); changed = true;
+            Total(m, false); _picking.Members.Remove(m); changed = true;
             if (s != null) { s.Picks = s.PicksWithinBounds = null; }
         }
         foreach (string name in _pickValues.Keys.Where(name => !bySeries.TryGetValue(name, out var s) || !MatchCurrent(s) || s.Completed["match"] != _pickValues[name].Key).ToArray())
@@ -142,19 +157,35 @@ public sealed partial class WarpTomoSession
                 if (!read) continue;
                 member = Join(s, known.Key, known.Picks); members[s.Name] = member; changed = true;
             }
-            ulong? bounds = _picking.Applied?.For(s.Name);
-            if (member.CountedFor == bounds) continue;
-            if (_picking.Applied is not { } applied) { member.CountedFor = null; s.PicksWithinBounds = null; changed = true; }
-            else if (read) { member.CountedFor = bounds; s.PicksWithinBounds = Within(applied, s.Name, known.Picks); changed = true; }
+            if (_picking.Applied is not { } applied)
+            {
+                if (member.CountedFor == null && member.WithinKey == null) continue;
+                member.CountedFor = member.WithinKey = null; s.PicksWithinBounds = null; changed = true;
+            }
+            else if (CountedWithin(member, applied)) continue;
+            else if (read)
+            {
+                var (within, key) = WithinPicks(applied, s.Name, known.Picks);
+                member.CountedFor = applied.For(s.Name); member.WithinKey = key; s.PicksWithinBounds = within.Length; changed = true;
+            }
             else if (s.PicksWithinBounds != null) { s.PicksWithinBounds = null; changed = true; }
         }
         if (changed) { _seriesChanged = _seriesViewDirty = true; PublishPicking(); }
     }
-    private static int Within(WarpTomoScoreBounds bounds, string series, PickValues p)
+    /// <summary>
+    /// The picks within the bounds for <paramref name="series"/> (indices into <paramref name="p"/>, in table order), and
+    /// their fingerprint: of each one's row and every value of it the export takes or counts, so picks that did not change
+    /// keep it.
+    /// </summary>
+    internal static (int[] Within, ulong Key) WithinPicks(WarpTomoScoreBounds bounds, string series, PickValues p)
     {
-        int within = 0;
-        for (int i = 0; i < p.Score.Length; i++) if (bounds.Contains(series, p.Score[i], p.Depth[i], p.Amplitude[i])) within++;
-        return within;
+        int[] within = Enumerable.Range(0, p.Score.Length).Where(i => bounds.Contains(series, p.Score[i], p.Depth[i], p.Amplitude[i])).ToArray();
+        float[] Take(float[] values) => [.. within.Select(i => values[i])];
+        return (within, StageKey.Fingerprint(new
+        {
+            Rows = within.Select(i => p.Rows[i]).ToArray(), Score = Take(p.Score), Depth = Take(p.Depth), Amplitude = Take(p.Amplitude),
+            X = Take(p.X), Y = Take(p.Y), Z = Take(p.Z), Rot = Take(p.Rot), Tilt = Take(p.Tilt), Psi = Take(p.Psi)
+        }));
     }
     /// <summary>
     /// Under the lock: adds a series' picks, first doubling the score and amplitude ranges until their largest value fits,
@@ -191,25 +222,25 @@ public sealed partial class WarpTomoSession
             Depth = Counts(picks.Depth, p.DepthMaximum),
             Amplitude = Fit(picks.Amplitude, () => p.AmplitudeMaximum, v => p.AmplitudeMaximum = v, ref _amplitudeCounts, m => m.Amplitude, (m, c) => m.Amplitude = c)
         };
-        Count(member, 1); _picking.Members.Add(member); s.Picks = member.Picks;
+        Total(member, !s.Excluded); _picking.Members.Add(member); s.Picks = member.Picks;
         return member;
     }
 
-    /// <summary>Under the lock.</summary>
+    /// <summary>Under the lock: the totals are of the series not excluded.</summary>
     private void PublishPicking()
     {
-        var p = _picking;
+        var p = _picking; var totalled = p.Members.Where(m => m.InTotals).ToArray();
         _pickingStatus = new(new(p.ScoreMaximum, (int[])_scoreCounts.Clone()), new(p.DepthMaximum, (int[])_depthCounts.Clone()), new(p.AmplitudeMaximum, (int[])_amplitudeCounts.Clone()),
-            p.Members.Count, p.Members.Sum(m => (long)m.Picks), p.Draft, p.Applied, p.Kept, CountedWithinBounds());
+            totalled.Length, totalled.Sum(m => (long)m.Picks), p.Draft, p.Applied, p.Kept, CountedWithinBounds(totalled));
     }
-    /// <summary>Under the lock: the picks within the applied bounds, once every tomogram is counted under them; null otherwise.</summary>
-    private long? CountedWithinBounds()
+    /// <summary>Under the lock: the picks within the applied bounds of the members given, once each is counted under them; null otherwise.</summary>
+    private long? CountedWithinBounds(IEnumerable<WarpTomoPickMember> members)
     {
         if (_picking.Applied is not { } applied) return null;
         long within = 0;
-        foreach (var m in _picking.Members)
+        foreach (var m in members)
         {
-            if (m.CountedFor != applied.For(m.Series) || _series.FirstOrDefault(s => s.Name == m.Series)?.PicksWithinBounds is not { } counted) return null;
+            if (!CountedWithin(m, applied) || _series.FirstOrDefault(s => s.Name == m.Series)?.PicksWithinBounds is not { } counted) return null;
             within += counted;
         }
         return within;

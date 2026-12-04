@@ -194,6 +194,23 @@ public sealed record WarpTomoSeries
     /// <summary>The current matching's picks, and those within the applied score bounds; null without either.</summary>
     public int? Picks { get; set; }
     public int? PicksWithinBounds { get; set; }
+    /// <summary>
+    /// The particle export's table and its particles, made from the picks within the applied score bounds; "" and null
+    /// before the first. It fails on its own (<see cref="ExportFailure"/>). <see cref="ExportedWith"/> fingerprints the
+    /// export settings and CTF it was made with, and <see cref="ExportOrigin"/> records the bounds, matching and template
+    /// of its picks: while the bounds are kept but not applied, a finished export with the kept bounds, settings and CTF is current.
+    /// </summary>
+    public string ExportTablePath { get; set; } = "";
+    public int? ExportedParticles { get; set; }
+    public WarpTomoStageFailure ExportFailure { get; set; }
+    public ulong? ExportedWith { get; set; }
+    public WarpTomoExportOrigin ExportOrigin { get; set; }
+    /// <summary>The picks within the bounds the particle export left out as missing from more than the maximum missing tilts; null without an export.</summary>
+    [JsonIgnore] public int? ExportDroppedByMissingTilts => ExportOrigin is { } origin && ExportedParticles is { } particles ? origin.Picks - particles : null;
+    /// <summary>Left out of particle export and of every export job; the series is processed as any other.</summary>
+    public bool Excluded { get; set; }
+    /// <summary>The user's rating, 1 to 5, which export jobs filter by; null when unrated.</summary>
+    public int? Rating { get; set; }
 
     /// <summary>Where completion stands, as of the session's latest look.</summary>
     [JsonIgnore] public WarpTomoCompletionState Completion { get; set; } = WarpTomoCompletionState.Unknown;
@@ -215,14 +232,18 @@ public sealed record WarpTomoSeries
     [JsonIgnore] internal string[] PendingStages { get; set; } = [];
     /// <summary>Template matching is to be made: its CTF is current and nothing holds it.</summary>
     [JsonIgnore] internal bool MatchDue { get; set; }
+    /// <summary>Particle export is to be made: its picks within the applied score bounds are counted from its current matching.</summary>
+    [JsonIgnore] internal bool ExportDue { get; set; }
+    /// <summary>Why particle export does not run, besides its status: "excluded", "waiting for score bounds", or "".</summary>
+    [JsonIgnore] public string ExportReason { get; set; } = "";
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter<WarpTomoStageStatus>))]
 public enum WarpTomoStageStatus
 {
-    /// <summary>Turned off in the settings.</summary>
+    /// <summary>Turned off in the settings; particle export also for an excluded series.</summary>
     Off,
-    /// <summary>Waiting for the stages before it.</summary>
+    /// <summary>Waiting for the stages before it; particle export also for applied score bounds.</summary>
     Waiting,
     /// <summary>Held at the tilt axis &amp; defocus handedness checkpoint; template matching also until its template is prepared.</summary>
     Held,
@@ -233,7 +254,10 @@ public enum WarpTomoStageStatus
     DoneWithWarning,
     /// <summary>Made under inputs that changed since; it is made anew.</summary>
     Outdated,
-    /// <summary>Failed with its current inputs; see <see cref="WarpTomoSeries.StageFailure"/> (<see cref="WarpTomoSeries.MatchFailure"/> for template matching).</summary>
+    /// <summary>
+    /// Failed with its current inputs; see <see cref="WarpTomoSeries.StageFailure"/> (<see cref="WarpTomoSeries.MatchFailure"/>
+    /// for template matching, <see cref="WarpTomoSeries.ExportFailure"/> for particle export).
+    /// </summary>
     Failed,
     /// <summary>Made from a stage that failed.</summary>
     Blocked
@@ -245,6 +269,20 @@ public enum WarpTomoStageStatus
 /// denoiser version <see cref="Model"/>, and is tried again with the next one.
 /// </summary>
 public sealed record WarpTomoStageFailure(string Stage, ulong Key, string Error, DateTime? RetryAt = null, int Model = 0);
+
+/// <summary>
+/// What a series' particle export was cut from: its picks within <see cref="Bounds"/>, the session's score bounds with
+/// <see cref="OwnMinimumScore"/> in place of their minimum score when the series has its own (<see cref="BoundsKey"/>:
+/// <see cref="WarpTomoScoreBounds"/>' key for the series), <see cref="Picks"/> of them, from the matching made under
+/// <see cref="MatchKey"/> with <see cref="Template"/>.
+/// </summary>
+public sealed record WarpTomoExportOrigin(WarpTomoScoreBounds Bounds, double? OwnMinimumScore, ulong BoundsKey, WarpTomoTemplateIdentity Template, ulong MatchKey, int Picks);
+
+/// <summary>A template as matching used it: its source, the name of its files, its contents' SHA-256, its pixel size and whether it was mirrored.</summary>
+public sealed record WarpTomoTemplateIdentity(string Source, string Name, string Hash, decimal PixelSizeAngstrom, bool Flipped)
+{
+    internal static WarpTomoTemplateIdentity Of(WarpTomoTemplate t) => t == null ? null : new(t.Source, t.Name, t.Hash, t.PixelSizeAngstrom, t.Flipped);
+}
 
 /// <summary>
 /// What a MissAlignment run did to a series: its refinement steps, those that failed (1-based), and the median axis offset

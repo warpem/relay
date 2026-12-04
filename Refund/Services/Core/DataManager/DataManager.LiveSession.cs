@@ -1,6 +1,5 @@
 using Refund.DataModel;
 using Refund.DataModel.ReadOnly;
-using Refund.Jobs.Fs.Warp;
 using Refund.Jobs.LiveSession;
 using Refund.Services.LiveSession;
 using Serilog;
@@ -13,11 +12,61 @@ public partial class DataManager
     {
         if (job is LiveSessionJob sessionJob)
             return RunLiveSessionAsync(sessionJob, token);
-        if (job is WarpExportJob export)
-            return RunWarpExportAsync(export, token);
+        if (job is LiveSessionExportJob export)
+            return RunSessionExportAsync(export, token);
         ((ILocalJob)job).RunLocal(token);
         return Task.CompletedTask;
     }
+
+    /// <summary>
+    /// Creates and queues <paramref name="template"/> as an export of <paramref name="job"/>'s session, in the session's
+    /// view. The job writes the session's selection when it runs, so running it again (after clearing it) exports the
+    /// session as it is then.
+    /// </summary>
+    private async Task<ReadOnlyJob> CreateSessionExport(ReadOnlyUser user, ReadOnlyLiveSessionJob job, LiveSessionExportJob template)
+    {
+        ReadOnlyJob exported = null;
+        ReadOnlyView exportView = null;
+        await ExecuteSpaceChange(job.Space, () =>
+        {
+            var (actor, sessionJob) = ResolveWritableLiveSession(user, job);
+            if (!template.IsSource(sessionJob)) throw new InvalidOperationException($"{template.TypeName} does not export this session.");
+            var view = sessionJob.Space.Views.FirstOrDefault(candidate => candidate.Jobs.Any(item => item.Id == sessionJob.Id))
+                ?? sessionJob.Space.Views.FirstOrDefault()
+                ?? throw new InvalidOperationException("The session's space has no view for its export.");
+            template.SourceWarpJobId = sessionJob.Id;
+            var created = _dataRepository.CreateJob(actor, sessionJob.Space, view, template.TypeGuid, template);
+            exported = created.AsReadOnly();
+            exportView = view.AsReadOnly();
+            return Task.CompletedTask;
+        });
+        await JobCreated.InvokeHierarchy(exported, GroupName.JobHierarchy(job.Space.Project.Id, job.Space.Id, null));
+        await ViewUpdated.InvokeHierarchy(exportView, GroupName.ViewHierarchy(job.Space.Project.Id, job.Space.Id, exportView.Id));
+        await QueueLocalJob(user, exported);
+        return exported;
+    }
+
+    /// <summary>
+    /// Writes the source session's selection into the export job's directory, as it is now. The session's job may be
+    /// processing meanwhile; it cannot be cleared or deleted while one of its exports is queued or running
+    /// (<see cref="HasPendingSessionExport"/>), so the files the export reads stay.
+    /// </summary>
+    private async Task RunSessionExportAsync(LiveSessionExportJob export, CancellationToken token)
+    {
+        if (export.ValidateInputs() is { Count: > 0 } errors) throw new InvalidOperationException(errors.Values.First());
+        var source = (LiveSessionJob)export.Space.FindJob(export.SourceWarpJobId);
+        using var lease = source.AcquireSession(this);
+        // The lease spans the job update, so views redraw with what the export recorded when it ends.
+        await export.ExportAsync(lease.Session, async update =>
+        {
+            _dataRepository.UpdateJob(export.UpdatedBy, export, _ => update());
+            await JobUpdated.InvokeHierarchy(export.AsReadOnly(), GroupName.JobHierarchy(export.Space.Project.Id, export.Space.Id, export.Id));
+        }, token);
+    }
+
+    /// <summary>An export job reading this session's files is queued or running.</summary>
+    private bool HasPendingSessionExport(Job job) => job is LiveSessionJob && job.Space != null &&
+        job.Space.Jobs.Any(other => other is LiveSessionExportJob export && export.SourceWarpJobId == job.Id && HasPendingExecution(export));
 
     private async Task RunLiveSessionAsync(LiveSessionJob job, CancellationToken token)
     {
