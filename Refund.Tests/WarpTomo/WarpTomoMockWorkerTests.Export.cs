@@ -38,7 +38,7 @@ public sealed partial class WarpTomoMockWorkerTests
         decimal unbinned = settings.Microscope.PixelSizeAngstrom!.Value, pixel = settings.ParticleExport.OutputPixelSizeAngstrom;
         var import = settings.Import;
         var scale = new[] { import.TomogramXAngstrom!.Value, import.TomogramYAngstrom!.Value, import.TomogramZAngstrom!.Value }
-            .Select(a => (float)((Math.Round(a / unbinned) - 1) * unbinned / pixel)).ToArray();
+            .Select(a => (float)(Math.Round(a / unbinned) * unbinned / pixel)).ToArray();
         foreach (string name in series)
         {
             var s = Named(f, name);

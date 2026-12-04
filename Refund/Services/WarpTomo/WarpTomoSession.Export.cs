@@ -158,7 +158,6 @@ public sealed partial class WarpTomoSession
         var spec = ParticleExportSpec(settings);
         var options = SeriesOptions(settings); var export = ExportOptions(settings, spec);
         int depth = MatchDepthVoxels(settings);
-        var dimensions = new float3((float)options.Tomo.DimensionsX - 1, (float)options.Tomo.DimensionsY - 1, (float)options.Tomo.DimensionsZ - 1) * (float)options.Import.PixelSize;
         var missing = new List<ExportPlan>(); var failed = new List<(ExportPlan Plan, string Error, bool Transient)>(); var ready = new List<(ExportPlan Plan, TaskItem Item, ExportTask Task)>();
         foreach (var plan in plans)
         {
@@ -176,7 +175,7 @@ public sealed partial class WarpTomoSession
                 var p = ReadPicks(plan.Picks, depth);
                 var (within, key) = WithinPicks(plan.Bounds, name, p);
                 if (key != plan.Within) { failed.Add((plan, "The matching's picks changed since they were counted.", true)); continue; }
-                float3[] positions = [.. within.Select(i => new float3(p.X[i], p.Y[i], p.Z[i]) * dimensions)], angles = [.. within.Select(i => new float3(p.Rot[i], p.Tilt[i], p.Psi[i]))];
+                float3[] positions = [.. within.Select(i => options.NormalizedTomoPositionAngstrom(new float3(p.X[i], p.Y[i], p.Z[i])))], angles = [.. within.Select(i => new float3(p.Rot[i], p.Tilt[i], p.Psi[i]))];
                 string output = spec.TiltSeries ? Path.Combine(series.ParticleSeriesDir, series.RootName + "_temp.star") : Path.Combine(folder, name + "_subtomograms.star");
                 var item = new TaskItem
                 {
