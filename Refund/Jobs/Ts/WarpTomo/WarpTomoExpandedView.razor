@@ -20,7 +20,7 @@ var counts = Session.Counts;
             @if (SessionText.Workers(Job) is { } workers) { <div class="stat @(SessionText.WorkersShort(Job) ? "warning" : "")" title="@SessionText.WorkerDetail(Job)"><dt>Workers</dt><dd>@workers</dd></div> }
             <div class="stat" title="Tilt movies in the session"><dt>Tilts</dt><dd id="tilt-count">@Session.Tilts.Count.ToString("N0")</dd></div>
             <div class="stat" title="Tilts with current Motion &amp; CTF results"><dt>Processed</dt><dd>@counts.Processed.ToString("N0")</dd></div>
-            <div class="stat"><dt>Mdocs</dt><dd>@Session.Mdocs.Count.ToString("N0")</dd></div>
+            <div class="stat" title="Tilt series imported with their current tilts and settings, of all series"><dt>Series</dt><dd>@Session.Series.Count(s => s.State == WarpTomoSeriesState.Imported).ToString("N0") / @Session.Series.Count.ToString("N0") imported</dd></div>
             @if (counts.Failed > 0) { <div class="stat danger"><dt>Failed</dt><dd>@counts.Failed.ToString("N0")</dd></div> }
         </dl>
         <FluentSelect TOption="SelectOption<string>" TValue="string" Items="QueueOptions" OptionText="@(q => q.Text)" OptionValue="@(q => q.Value)" Value="@_queueId.ToString()" ValueChanged="@(v => _queueId = int.Parse(v))" Disabled="@(ExecutionActive || !HasWorkerQueues)" Width="200px" aria-label="Live lane worker queue" title="Live lane worker queue" />

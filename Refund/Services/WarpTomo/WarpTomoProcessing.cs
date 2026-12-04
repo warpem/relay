@@ -141,6 +141,7 @@ public sealed partial class WarpTomoSession
             foreach (var dispatcher in _dispatchers.Values) dispatcher.Clear();
             _models.Prune(); RefreshStates(); _runCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             _movieListing.NextPass = _mdocListing.NextPass = DateTime.MinValue;
+            _mdocLooks.Clear(); _observedThisRun.Clear();
             _runProblem = _discoveryProblem = _mdocProblem = "";
             // Running last: whatever fails after it goes through the cleanup below.
             Running = true; Save();
@@ -159,13 +160,15 @@ public sealed partial class WarpTomoSession
                 {
                     DiscoverMovies(token);
                     DiscoverMdocs(token);
+                    ReadMdocs(token);
                     MeasureTilts(token);
                     CollectCompletions(token);
-                    lock (_sync) { token.ThrowIfCancellationRequested(); IssueTasks(token); }
+                    lock (_sync) { token.ThrowIfCancellationRequested(); IssueTasks(token); DecideSeries(Clock()); }
+                    ImportSeries(token);
                     lock (_sync)
                     {
                         token.ThrowIfCancellationRequested();
-                        if (_changedRows.Count > 0 || _mdocsChanged || _processingChanged) { RefreshStates(); Save(); _processingChanged = false; }
+                        if (_changedRows.Count > 0 || _mdocsChanged || _processingChanged || _seriesChanged) { RefreshStates(); Save(); _processingChanged = _seriesChanged = false; }
                     }
                     queueFailures.Reached(true);
                 }
@@ -224,7 +227,12 @@ public sealed partial class WarpTomoSession
         t.DefocusGrid = null; t.HalvesReady = t.HalvesAsked = false;
     }
     private void InputSettled(WarpTomoTilt t) { t.InputReady = true; _changedRows.Add(t.Index); }
-    private void MdocChanged(WarpTomoMdoc m, FileStats source) { m.SourceLength = source.Length; m.SourceWriteTicks = source.WriteTicks; m.Settled = false; _mdocsChanged = true; }
+    /// <summary>Under the lock: an mdoc found changed is looked at on the next tick.</summary>
+    private void MdocChanged(WarpTomoMdoc m, FileStats source)
+    {
+        m.SourceLength = source.Length; m.SourceWriteTicks = source.WriteTicks; m.Settled = false; _mdocsChanged = true;
+        if (_mdocLooks.TryGetValue(m.Path, out var look)) look.NextLook = DateTime.MinValue;
+    }
 
     private readonly Queue<(string Path, string Name, FileStats Source, WarpTomoTilt Moved)> _toAdd = new();
     private readonly HashSet<string> _unregistered = new(StringComparer.Ordinal);
@@ -301,6 +309,12 @@ public sealed partial class WarpTomoSession
             }
         }
     }
+    /// <summary>
+    /// The name of a tilt's link and files: its id, then the raw movie's name with each whitespace character made an
+    /// underscore. Series metadata and .tomostar files list tilt movies by these names, and neither keeps whitespace.
+    /// The id keeps the names unique.
+    /// </summary>
+    internal static string SessionFileName(string id, string name) => id + "_" + string.Concat(name.Select(c => char.IsWhiteSpace(c) ? '_' : c));
     /// <summary>Writes a found tilt movie's link and metadata, or a moved row's link anew; touches no session state.</summary>
     private (Movie Metadata, Exception Error, bool Duplicate, bool Relinked) WriteFound(string path, string name, FileStats source, WarpTomoTilt moved, string id)
     {
@@ -313,18 +327,21 @@ public sealed partial class WarpTomoSession
                 string relink = Path.Combine(InputLinkDirectory, Path.GetFileName(moved.ProcessingPath));
                 File.Delete(relink); File.CreateSymbolicLink(relink, path); return (null, null, false, true);
             }
-            string link = Path.Combine(InputLinkDirectory, id + "_" + name);
+            string link = Path.Combine(InputLinkDirectory, SessionFileName(id, name));
             if (!File.Exists(link)) File.CreateSymbolicLink(link, path);
             // The metadata names its raw movie by the link's folder, relative to the space as workers read it, so it still
             // leads there after the space moves.
-            var metadata = new Movie(Path.Combine(FrameSeriesDirectory, id + "_" + name), WarpPaths.Relative(Identity.SpaceDirectory, InputLinkDirectory), []);
+            var metadata = new Movie(Path.Combine(FrameSeriesDirectory, SessionFileName(id, name)), WarpPaths.Relative(Identity.SpaceDirectory, InputLinkDirectory), []);
             metadata.SaveMeta();
             return (metadata, null, false, false);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return (null, ex, false, false); }
     }
 
-    /// <summary>Lists the mdocs; their rows only record them, reading them is the completion stage's.</summary>
+    /// <summary>
+    /// Lists the mdocs, all but editors' backups and hidden files (<c>~</c> or <c>.</c> first); reading them is
+    /// <see cref="ReadMdocs"/>'. Those the skip list matches are listed too: their coming and going marks series' ends.
+    /// </summary>
     private void DiscoverMdocs(CancellationToken token)
     {
         List<(string Path, string Name, FileStats Source, WarpTomoMdoc Moved)> found;
@@ -337,15 +354,20 @@ public sealed partial class WarpTomoSession
         else if (_mdocListing.RecheckDue) _mdocListing.Recheck(token);
         else return;
         found = _mdocListing.TakeFound();
-        var skip = Settings.Input.SkipMdocsContaining ?? [];
         lock (_sync)
             foreach (var (path, name, source, moved) in found)
             {
-                if (skip.Any(part => part.Length > 0 && name.Contains(part, StringComparison.OrdinalIgnoreCase))) { _mdocListing.Ignore(path); continue; }
-                if (moved != null) { _mdocByPath.Remove(moved.Path); moved.Path = path; moved.SourceWriteTicks = source.WriteTicks; _mdocByPath[path] = moved; }
+                if (name.StartsWith('~') || name.StartsWith('.')) { _mdocListing.Ignore(path); continue; }
+                if (moved != null)
+                {
+                    _mdocByPath.Remove(moved.Path); _mdocLooks.Remove(moved.Path);
+                    if (_seriesByMdoc.Remove(moved.Path, out var series)) { series.MdocPath = path; _seriesByMdoc[path] = series; _seriesChanged = true; }
+                    if (_observedThisRun.Remove(moved.Path, out var observedAt)) _observedThisRun[path] = observedAt;
+                    moved.Path = path; moved.SourceWriteTicks = source.WriteTicks; moved.GoneAt = null; _mdocByPath[path] = moved;
+                }
                 else if (!_mdocByPath.ContainsKey(path))
                 {
-                    var m = new WarpTomoMdoc { Path = path, Name = name, SourceLength = source.Length, SourceWriteTicks = source.WriteTicks, Settled = true, DiscoveredAt = DateTime.UtcNow };
+                    var m = new WarpTomoMdoc { Path = path, Name = name, SourceLength = source.Length, SourceWriteTicks = source.WriteTicks, Settled = true, DiscoveredAt = Clock() };
                     _mdocs.Add(m); _mdocByPath[path] = m;
                 }
                 _mdocListing.Forget(path); _mdocsChanged = true;

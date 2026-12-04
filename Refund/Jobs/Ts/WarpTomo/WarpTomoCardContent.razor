@@ -22,7 +22,7 @@ else if (_summary is { } summary)
         }
         else { <div><dt>Tilts</dt><dd>@summary.Tilts.ToString("N0")</dd></div> }
         <div><dt>Processed</dt><dd>@summary.Processed.ToString("N0")</dd></div>
-        <div><dt>Mdocs</dt><dd>@summary.Mdocs.ToString("N0")</dd></div>
+        <div><dt>Series</dt><dd>@summary.Imported.ToString("N0") / @summary.Series.ToString("N0") imported</dd></div>
         @if (summary.Failed > 0) { <div class="danger"><dt>Failed</dt><dd>@summary.Failed.ToString("N0")</dd></div> }
     </dl>
 }

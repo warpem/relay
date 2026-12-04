@@ -1,0 +1,183 @@
+using System.Text.Json.Serialization;
+
+namespace Refund.Services.WarpTomo;
+
+/// <summary>
+/// A tilt as its series' mdoc names it: the frame file's name without its extension, and the tilt angle rounded to
+/// 0.01°. A series' fingerprint is the set of its tilts' identities, so reordering or rewriting the mdoc keeps it.
+/// </summary>
+public readonly record struct WarpTomoTiltIdentity(string Stem, int AngleHundredths)
+{
+    public static WarpTomoTiltIdentity Of(string movieName, float angleDegrees) =>
+        new(Path.GetFileNameWithoutExtension(movieName ?? ""), (int)Math.Round(angleDegrees * 100.0, MidpointRounding.AwayFromZero));
+    [JsonIgnore] public decimal AngleDegrees => AngleHundredths / 100m;
+    public override string ToString() => $"{Stem} at {AngleDegrees:0.00}°";
+}
+
+/// <summary>One tilt entry of a series' mdoc, as last read.</summary>
+public sealed record WarpTomoSeriesTilt
+{
+    public int ZValue { get; init; }
+    /// <summary>The frame file's name, as the mdoc's SubFramePath ends.</summary>
+    public string MovieName { get; init; } = "";
+    /// <summary>The mdoc's tilt angle, rounded to 0.01°.</summary>
+    public float AngleDegrees { get; init; }
+    public float AxisAngleDegrees { get; init; }
+    /// <summary>The mdoc's time stamp, on the acquisition computer's clock.</summary>
+    public DateTime AcquiredAt { get; init; }
+    /// <summary>When the session first read this tilt in the mdoc, on Relay's clock.</summary>
+    public DateTime FirstSeenAt { get; init; }
+    [JsonIgnore] public WarpTomoTiltIdentity Identity => WarpTomoTiltIdentity.Of(MovieName, AngleDegrees);
+}
+
+[JsonConverter(typeof(JsonStringEnumConverter<WarpTomoCompletionOverride>))]
+public enum WarpTomoCompletionOverride { None, ImportNow, KeepWaiting }
+
+/// <summary>What made a series complete.</summary>
+[JsonConverter(typeof(JsonStringEnumConverter<WarpTomoCompletionSignal>))]
+public enum WarpTomoCompletionSignal { None, EndMarker, ExpectedCount, Succession, AdaptiveQuiet, ImportNow }
+
+/// <summary>What a series waits for before it is imported.</summary>
+[JsonConverter(typeof(JsonStringEnumConverter<WarpTomoWaitKind>))]
+public enum WarpTomoWaitKind
+{
+    /// <summary>The user chose Keep waiting.</summary>
+    KeepWaiting,
+    /// <summary>Fewer tilts than the minimum; <see cref="WarpTomoCompletionWait.Count"/> more are needed.</summary>
+    MinimumTilts,
+    /// <summary>No completion signal yet; <see cref="WarpTomoCompletionWait.Until"/> is when the earliest one can fire.</summary>
+    Signal,
+    /// <summary>Tilt movies still going through Motion &amp; CTF.</summary>
+    Movies,
+    /// <summary>Tilt movies the mdoc names that are not there; until they time out, or indefinitely.</summary>
+    MissingMovies,
+    /// <summary>Import settings not set yet.</summary>
+    ImportSettings
+}
+
+/// <param name="Signal">For <see cref="WarpTomoWaitKind.Signal"/>: the signal that can fire first.</param>
+public sealed record WarpTomoCompletionWait(WarpTomoWaitKind Kind, int Count = 0, DateTime? Until = null,
+    WarpTomoCompletionSignal Signal = WarpTomoCompletionSignal.None);
+
+/// <summary>
+/// Where a series stands in completion: <see cref="Signal"/> is the signal that made it complete (None while it is not);
+/// <see cref="Ready"/> once nothing holds its import back. <see cref="Dropped"/> are tilts the import leaves out because
+/// their movie failed or did not come in time; a series with any is flagged.
+/// </summary>
+public sealed record WarpTomoCompletionState(WarpTomoCompletionSignal Signal, bool Ready, IReadOnlyList<WarpTomoCompletionWait> Waits,
+    IReadOnlyList<(WarpTomoTiltIdentity Tilt, WarpTomoTiltExclusion Reason)> Dropped)
+{
+    public bool Complete => Signal != WarpTomoCompletionSignal.None;
+    public static readonly WarpTomoCompletionState Unknown = new(WarpTomoCompletionSignal.None, false, [], []);
+}
+
+/// <summary>Why the import left a tilt out of the series.</summary>
+[JsonConverter(typeof(JsonStringEnumConverter<WarpTomoTiltExclusion>))]
+public enum WarpTomoTiltExclusion
+{
+    /// <summary>Deselected by the user.</summary>
+    Deselected,
+    /// <summary>Beyond the series' trim.</summary>
+    Trimmed,
+    /// <summary>Beyond the maximum tilt angle.</summary>
+    MaxTilt,
+    /// <summary>Too much of it masked.</summary>
+    Mask,
+    /// <summary>Too dark, or beyond a tilt that is.</summary>
+    Intensity,
+    /// <summary>More motion than the maximum tilt motion, or none measured.</summary>
+    Motion,
+    /// <summary>A CTF fit worse than the worst tilt CTF fit allowed, or none measured.</summary>
+    CtfFit,
+    /// <summary>Its movie failed Motion &amp; CTF.</summary>
+    MovieFailed,
+    /// <summary>Its movie did not come before the missing-movie timeout.</summary>
+    MovieMissing
+}
+
+/// <summary>A tilt of the series as it was imported.</summary>
+public sealed record WarpTomoImportedTilt
+{
+    public WarpTomoTiltIdentity Identity { get; init; }
+    /// <summary>The session tilt it was made from; "" when the session has no movie for it.</summary>
+    public string TiltId { get; init; } = "";
+    /// <summary>Why it is not in the series; null when it is.</summary>
+    public WarpTomoTiltExclusion? Excluded { get; init; }
+    /// <summary>The tilt angle as written to the .tomostar (°); NaN when excluded.</summary>
+    public float AngleDegrees { get; init; } = float.NaN;
+    /// <summary>Exposure accumulated before this tilt (e⁻/Å²); NaN when excluded.</summary>
+    public float DoseElectronsPerA2 { get; init; } = float.NaN;
+    /// <summary>The median of the tilt's average, as the intensity filter read it; NaN when excluded.</summary>
+    public float AverageIntensity { get; init; } = float.NaN;
+}
+
+[JsonConverter(typeof(JsonStringEnumConverter<WarpTomoSeriesState>))]
+public enum WarpTomoSeriesState
+{
+    /// <summary>Not complete yet.</summary>
+    Collecting,
+    /// <summary>Imported, then tilts were appended: complete again before it is imported anew.</summary>
+    Reopened,
+    /// <summary>Complete; waiting for its movies or the import settings.</summary>
+    Waiting,
+    /// <summary>The import made from its current inputs is on disk.</summary>
+    Imported,
+    /// <summary>Imported from inputs that changed since.</summary>
+    Outdated,
+    /// <summary>The import failed with the current inputs; see <see cref="WarpTomoSeries.Error"/>.</summary>
+    Failed
+}
+
+/// <summary>
+/// A tilt series: one mdoc, the tilts it lists, its completion and its import. Lists and dictionaries are replaced, not
+/// changed, so a published copy stays as it was.
+/// </summary>
+public sealed record WarpTomoSeries
+{
+    /// <summary>The series' name, which its .tomostar and metadata are named after: the mdoc's, unless another series has it.</summary>
+    public string Name { get; set; } = "";
+    public string MdocPath { get; set; } = "";
+    public DateTime DiscoveredAt { get; set; }
+    public IReadOnlyList<WarpTomoSeriesTilt> Tilts { get; set; } = [];
+    /// <summary>When the fingerprint last changed, on Relay's clock; quiet times count from here.</summary>
+    public DateTime FingerprintChangedAt { get; set; }
+    public WarpTomoCompletionOverride Override { get; set; }
+    /// <summary>The signal that made the series complete; None while it is collecting. Kept while the fingerprint stays.</summary>
+    public WarpTomoCompletionSignal CompletedBy { get; set; }
+    public DateTime? CompletedAt { get; set; }
+    /// <summary>Tilts the user deselected.</summary>
+    public IReadOnlyList<WarpTomoTiltIdentity> Deselected { get; set; } = [];
+    /// <summary>The series keeps only tilts within ±this angle (°); null keeps all.</summary>
+    public decimal? TrimDegrees { get; set; }
+    /// <summary>Each finished series stage's key; "import" for the import.</summary>
+    public IReadOnlyDictionary<string, ulong> Completed { get; set; } = new Dictionary<string, ulong>();
+    /// <summary>The fingerprint of the last import; null before the first.</summary>
+    public IReadOnlyList<WarpTomoTiltIdentity> ImportedFingerprint { get; set; }
+    /// <summary>Every tilt of the last import, used or not, by mdoc angle.</summary>
+    public IReadOnlyList<WarpTomoImportedTilt> ImportedTilts { get; set; } = [];
+    public DateTime? ImportedAt { get; set; }
+    public string TomostarPath { get; set; } = "";
+    public string MetadataPath { get; set; } = "";
+    /// <summary>Why the import failed with the inputs of <see cref="FailedKey"/>; "" otherwise.</summary>
+    public string Error { get; set; } = "";
+    public ulong? FailedKey { get; set; }
+
+    /// <summary>Where completion stands, as of the session's latest look.</summary>
+    [JsonIgnore] public WarpTomoCompletionState Completion { get; set; } = WarpTomoCompletionState.Unknown;
+    [JsonIgnore] public WarpTomoSeriesState State { get; set; }
+    /// <summary>The import's key for the current inputs; null while they are not all there.</summary>
+    [JsonIgnore] public ulong? ImportKey { get; set; }
+}
+
+/// <summary>How a series' fingerprint compares with the one it was imported with.</summary>
+internal enum WarpTomoSeriesChange
+{
+    /// <summary>The same tilts.</summary>
+    Same,
+    /// <summary>Every imported tilt and more.</summary>
+    Appended,
+    /// <summary>Some imported tilts are gone, perhaps for others.</summary>
+    Replaced,
+    /// <summary>No imported tilt is left: other files under the same name.</summary>
+    NewSeries
+}

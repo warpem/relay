@@ -34,7 +34,7 @@ public sealed record WarpTomoInput
     public string MdocFolder { get; init; } = "";
     public string MdocPattern { get; init; } = "*.mdoc";
     public bool MdocSubfolders { get; init; }
-    /// <summary>mdocs whose names contain any of these are skipped.</summary>
+    /// <summary>mdocs whose names contain any of these make no series.</summary>
     public string[] SkipMdocsContaining { get; init; } = ["-unsorted", "_unsorted", "-half1"];
 
     /// <summary>The folder mdocs are listed in.</summary>
@@ -99,15 +99,17 @@ public sealed record WarpTomoMotionAndCtf
 [JsonConverter(typeof(JsonStringEnumConverter<WarpTomoAfterTimeout>))]
 public enum WarpTomoAfterTimeout { DropMissingTilts, KeepWaiting }
 
+/// <summary>When a series is complete; <see cref="SeriesCompletion.Evaluate"/> has the signals.</summary>
 public sealed record WarpTomoCompletion
 {
     public int MinimumTilts { get; init; } = 5;
-    /// <summary>A series with this many tilts is complete at once; null leaves it to the quiet time.</summary>
+    /// <summary>A series with this many tilts is complete after 60 s without a new one; null leaves it to the other signals.</summary>
     public int? ExpectedTilts { get; init; }
     public decimal QuietFloorMinutes { get; init; } = 2;
-    /// <summary>The quiet time is this many median gaps between tilts, between the floor and the cap.</summary>
+    /// <summary>The quiet time is this many median gaps between tilts' time stamps, between the floor and the cap.</summary>
     public decimal QuietFactorMedianGaps { get; init; } = 3;
     public decimal QuietCapMinutes { get; init; } = 60;
+    /// <summary>How long a running session waits for a tilt's movie, from when it first reads the tilt in the mdoc.</summary>
     public decimal MissingMovieTimeoutMinutes { get; init; } = 15;
     public WarpTomoAfterTimeout AfterTimeout { get; init; } = WarpTomoAfterTimeout.DropMissingTilts;
 }
@@ -119,13 +121,19 @@ public sealed record WarpTomoImport
 {
     public bool InvertTiltAngles { get; init; } = true;
     public WarpTomoTiltZeroing TiltZeroing { get; init; } = WarpTomoTiltZeroing.ManualOffset;
-    /// <summary>Added to each mdoc tilt angle; null keeps the mdoc's.</summary>
+    /// <summary>Subtracted from each mdoc tilt angle with <see cref="WarpTomoTiltZeroing.ManualOffset"/>; null keeps the mdoc's.</summary>
     public decimal? TiltOffsetDegrees { get; init; }
     public decimal MaxTiltDegrees { get; init; } = 90;
-    /// <summary>Tilts darker than this share of the series' brightest are excluded.</summary>
+    /// <summary>
+    /// Going outward from the zero tilt, the first tilt darker than this share of the zero tilt × cos(angle) is excluded,
+    /// with every tilt beyond it.
+    /// </summary>
     public decimal MinIntensityPercent { get; init; } = 30;
+    /// <summary>Tilts with more mean frame movement are excluded, as are tilts without a measurement; null excludes none.</summary>
     public decimal? MaxTiltMotionAngstrom { get; init; }
+    /// <summary>Tilts whose CTF fit is worse are excluded, as are tilts without a fit; null excludes none.</summary>
     public decimal? WorstTiltCtfAngstrom { get; init; }
+    /// <summary>A series with fewer tilts left after every exclusion fails to import.</summary>
     public int MinUsableTilts { get; init; } = 5;
     /// <summary>The tomogram's physical size; required before series are imported.</summary>
     public decimal? TomogramXAngstrom { get; init; }

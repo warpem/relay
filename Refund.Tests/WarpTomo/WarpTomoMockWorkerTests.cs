@@ -21,10 +21,11 @@ public sealed class WarpTomoMockWorkerTests
         for (int t = 0; t < 3; t++) fixture.WriteMovie($"series1/tilt{t}.mrc");
         fixture.WriteFile("series1.mdoc"); fixture.WriteFile("series1-unsorted.mdoc");
         await fixture.StartAsync();
-        await fixture.UntilAsync(() => fixture.Session.Tilts.Count == 3 && fixture.Session.Counts.Processed == 3 && fixture.Session.Mdocs.Count == 1);
+        await fixture.UntilAsync(() => fixture.Session.Tilts.Count == 3 && fixture.Session.Counts.Processed == 3 && fixture.Session.Mdocs.Count == 2);
 
         var tilts = fixture.Session.Tilts.ToArray();
-        Assert.Equal("series1.mdoc", Assert.Single(fixture.Session.Mdocs).Name);
+        // The -unsorted mdoc is listed for its coming and going, but makes no series.
+        Assert.Equal(["series1-unsorted.mdoc"], fixture.Session.Mdocs.Where(m => m.Skipped).Select(m => m.Name));
         Assert.All(tilts, t =>
         {
             Assert.False(t.Failed, t.Error);
@@ -98,6 +99,50 @@ public sealed class WarpTomoMockWorkerTests
         Assert.Equal((128, 128, ""), (tilt.WidthPx, tilt.HeightPx, tilt.Error));
     }
 
+    // Tilt movies and their mdoc become a series once the mdoc is quiet and every tilt is processed; its .tomostar and
+    // metadata list the used tilts, by the session's movies, whose names have no whitespace even when the raw ones do.
+    [Fact]
+    public async Task ATiltSeriesIsImportedOnceItsTiltsAreProcessed()
+    {
+        await using var fixture = new Fixture(s => s with
+        {
+            Completion = new() { MinimumTilts = 5, QuietFloorMinutes = .05m },
+            Import = new() { TomogramXAngstrom = 256, TomogramYAngstrom = 256, TomogramZAngstrom = 64, MinUsableTilts = 1 }
+        });
+        float[] acquired = [0, 3, -3, 6, -6];
+        for (int t = 0; t < acquired.Length; t++) fixture.WriteMovie($"L03/L03_Pos12 tilt {t:D3}.mrc");
+        var start = new DateTime(2026, 12, 3, 10, 0, 0);
+        File.WriteAllText(Path.Combine(fixture.Root, "input", "L03", "L03_Pos12.mdoc"), "PixelSpacing = 1.0\n\n" + string.Concat(acquired.Select((a, t) =>
+            $"[ZValue = {t}]\nTiltAngle = {a.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)}\nSubFramePath = D:\\frames\\L03_Pos12 tilt {t:D3}.tif\n" +
+            $"DateTime = {start.AddSeconds(t).ToString("dd-MMM-yy  HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture)}\n\n")));
+        await fixture.StartAsync();
+        await fixture.UntilAsync(() => fixture.Session.Series.SingleOrDefault()?.State == WarpTomoSeriesState.Imported);
+
+        var series = fixture.Session.Series.Single();
+        Assert.Equal("L03_Pos12", series.Name);
+        Assert.True(File.Exists(series.TomostarPath)); Assert.True(File.Exists(series.MetadataPath));
+        var used = series.ImportedTilts.Where(t => t.Excluded == null).ToArray();
+        // The mock's averages vary in brightness: only the intensity walk may leave tilts out.
+        Assert.All(series.ImportedTilts.Where(t => t.Excluded != null), t => Assert.Equal(WarpTomoTiltExclusion.Intensity, t.Excluded));
+        Assert.NotEmpty(used);
+        var tilts = fixture.Session.Tilts.ToDictionary(t => t.Id);
+        Assert.All(tilts.Values, t => Assert.Matches("^[0-9a-f]{64}_L03_Pos12_tilt_00[0-4].mrc$", Path.GetFileName(t.ProcessingPath)));
+        Assert.All(tilts.Values, t => Assert.Matches("^L03_Pos12 tilt 00[0-4].mrc$", t.Name));
+        Assert.All(series.ImportedTilts, t => Assert.Equal(Path.GetFileNameWithoutExtension(tilts[t.TiltId].Name), t.Identity.Stem));
+        Assert.All(used, t => Assert.Equal(Array.IndexOf(acquired, (float)t.Identity.AngleDegrees) * 2.5f, t.DoseElectronsPerA2));
+
+        // The metadata names the .tomostar's folder relative to the space, as workers read it; a series of one tilt is read
+        // from its .tomostar again, so it is opened here with that folder in full.
+        string dataDirectory = System.Xml.Linq.XDocument.Load(series.MetadataPath).Root!.Attribute("DataDirectory")!.Value;
+        Assert.Equal(Path.Combine("session", "tomostar"), dataDirectory);
+        var metadata = new TiltSeries(Path.ChangeExtension(series.MetadataPath, ".tomostar"), Path.Combine(fixture.Root, dataDirectory));
+        Assert.Equal(used.Select(t => t.AngleDegrees), metadata.Angles);
+        Assert.Equal(used.Select(t => -(float)t.Identity.AngleDegrees), metadata.Angles);
+        Assert.Equal(used.Select(t => t.DoseElectronsPerA2), metadata.Dose);
+        Assert.Equal(used.Select(t => tilts[t.TiltId].ProcessingPath), metadata.TiltMoviePaths.Select(p => Path.GetFullPath(Path.Combine(fixture.Root, metadata.DataDirectoryName, p))));
+        Assert.Equal(new float3(256, 256, 64), metadata.VolumeDimensionsPhysical);
+    }
+
     sealed class Fixture : IAsyncDisposable
     {
         public string Root { get; } = Path.Combine(Path.GetTempPath(), "Warp Tomo mock's " + Guid.NewGuid().ToString("N"));
@@ -105,16 +150,17 @@ public sealed class WarpTomoMockWorkerTests
         public LiveSessionIdentity Identity { get; }
         public WarpTomoSession Session { get; private set; }
         Process? _worker; Task? _run; CancellationTokenSource? _cancel; Task<string>? _stdout, _stderr;
-        public Fixture()
+        public Fixture(Func<WarpTomoSettings, WarpTomoSettings>? configure = null)
         {
             string input = Path.Combine(Root, "input"), job = Path.Combine(Root, "session"); Directory.CreateDirectory(input);
             Identity = new(1, 1, 1, job, Path.Combine(job, "tasks"), Root); Session = Manager.GetOrCreate(Identity);
-            Session.Apply(new()
+            var settings = new WarpTomoSettings
             {
-                Input = new() { MovieFolder = input, MoviePattern = "*.mrc", MovieSubfolders = true },
+                Input = new() { MovieFolder = input, MoviePattern = "*.mrc", MovieSubfolders = true, MdocSubfolders = true },
                 Microscope = new() { PixelSizeAngstrom = 1, BinnedPixelSizeAngstrom = 2, DosePerTiltElectronsPerA2 = 2.5m },
                 MotionAndCtf = new() { CtfHighResolutionAngstrom = 5, CtfWindowPx = 64 }
-            });
+            };
+            Session.Apply(configure?.Invoke(settings) ?? settings);
             Session.WorkerProcesses = _ => 1;
         }
         public void WriteMovie(string relative)
@@ -148,6 +194,7 @@ public sealed class WarpTomoMockWorkerTests
                 await Task.Delay(100);
             }
             Assert.True(condition(), $"Timed out: {Session.Problem}; {Session.Counts}; mdocs={Session.Mdocs.Count}; " +
+                string.Join(" | ", Session.Series.Select(s => $"{s.Name}:{s.State}/{s.Tilts.Count}/{string.Join(",", s.Completion.Waits.Select(w => w.Kind))}/{s.Error}")) + "; " +
                 string.Join(" | ", Session.Tilts.Select(t => $"{t.Name}:{string.Join(",", t.Completed.Keys)}/{t.ActiveStage}/{t.Error}")));
         }
         public void Reload() => Session = Manager.GetOrCreate(Identity);

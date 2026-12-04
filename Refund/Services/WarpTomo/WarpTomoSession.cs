@@ -7,8 +7,9 @@ using Refund.Services.Warp;
 namespace Refund.Services.WarpTomo;
 
 /// <summary>
-/// A live tomography session: finds tilt movies and mdocs as they are written, and runs each tilt's Motion &amp; CTF stage
-/// on the Live lane's workers. Its catalog and results are saved in <c>warp-tomo.json</c> in the session's folder.
+/// A live tomography session: finds tilt movies and mdocs as they are written, runs each tilt's Motion &amp; CTF stage on
+/// the Live lane's workers, and imports each tilt series once it is complete. Its catalog and results are saved in
+/// <c>warp-tomo.json</c> in the session's folder.
 /// </summary>
 public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, WarpTomoSettings, WarpTomoSessionSummary>
 {
@@ -77,7 +78,14 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
 
     public WarpTomoSessionSummary Summary
     {
-        get { lock (_sync) { var c = _counts; return new(_view.Count, c.Processed, c.Pending, c.Outdated, c.Failed, _mdocView.Count, LastInputAt, Running); } }
+        get
+        {
+            lock (_sync)
+            {
+                var c = _counts;
+                return new(_view.Count, c.Processed, c.Pending, c.Outdated, c.Failed, _series.Count, _series.Count(s => s.State == WarpTomoSeriesState.Imported), LastInputAt, Running);
+            }
+        }
     }
 
     /// <summary>Where tilt movies are linked and processed: Warp's frame-series folder of the session.</summary>
@@ -113,12 +121,15 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
                 _mdocs.AddRange(saved.Mdocs);
                 foreach (var m in _mdocs) _mdocByPath[m.Path] = m;
                 _mdocsChanged = true;
+                _series.AddRange((saved.Series ?? []).Select(x => MapPaths(x, Restore)));
+                foreach (var x in _series) _seriesByMdoc[x.MdocPath] = x;
                 _gainRevision = saved.GainRevision; _defectsRevision = saved.DefectsRevision;
                 LastInputAt = saved.LastInputAt; LastResultAt = saved.LastResultAt;
                 _models.Version = saved.Model; _models.CurrentFile = Restore(saved.ModelPath ?? ""); _models.RedoFloor = saved.ModelRedoFloor;
                 _models.Pending = saved.PendingTraining is { } pending ? pending with { OutputModel = Restore(pending.OutputModel) } : null;
                 RecomputeStageKeys();
                 RefreshStates();
+                DecideSeries(Clock());
                 PublishRows();
                 _stateFile.SavedAt = File.GetLastWriteTimeUtc(_stateFile.Path);
             }
@@ -153,7 +164,9 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
                 // Settings that change processing also clear failures: the tilts are tried again under them.
                 if (before.Any(b => !KeysEqual(b.Value, KeysOf(b.Key.WidthPx, b.Key.HeightPx))) || _gainRevision != gainBefore || _defectsRevision != defectsBefore)
                     foreach (var t in _tilts.Where(t => t.Failed)) { t.Failed = false; t.Error = ""; _changedRows.Add(t.Index); }
-                RefreshStates(); Save();
+                // The skip list decides which mdocs are read.
+                _mdocsChanged = true; _mdocLooks.Clear();
+                RefreshStates(); DecideSeries(Clock()); Save();
             }
         }
         if (save) SaveAsync().GetAwaiter().GetResult();
@@ -196,7 +209,8 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
             _view = index < _view.Count ? _view.SetItem(index, row) : _view.Add(row);
         }
         _changedRows.Clear();
-        if (_mdocsChanged) { _mdocView = _mdocs.Select(m => m with { }).ToImmutableList(); _mdocsChanged = false; }
+        if (_mdocsChanged) { _mdocView = _mdocs.Select(m => m with { Skipped = Skips(m.Name) }).ToImmutableList(); _mdocsChanged = false; }
+        PublishSeries();
     }
     private void Save() { PublishRows(); _stateFile.MarkChanged(); }
     /// <summary>The row with the session's files for it mapped; its raw movie stays as it is.</summary>
@@ -204,6 +218,8 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
     {
         ProcessingPath = map(t.ProcessingPath), MetadataPath = map(t.MetadataPath), AveragePath = map(t.AveragePath), ThumbnailPath = map(t.ThumbnailPath)
     };
+    /// <summary>The series with the session's files for it mapped; its mdoc stays as it is.</summary>
+    private static WarpTomoSeries MapPaths(WarpTomoSeries s, Func<string, string> map) => s with { TomostarPath = map(s.TomostarPath), MetadataPath = map(s.MetadataPath) };
     private void WriteSummary()
     {
         string path = Path.Combine(Identity.SessionDirectory, SummaryFile), temporary = path + ".writing";
@@ -216,7 +232,7 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
         {
             CountChangedRows(); PublishRows();
             return new WarpTomoState(1, Settings, _view, _mdocView, _gainRevision, _defectsRevision, LastInputAt, LastResultAt,
-                _models.CurrentFile, _models.Version, _models.RedoFloor, _models.Pending);
+                _models.CurrentFile, _models.Version, _models.RedoFloor, _models.Pending, _seriesView);
         }, saved =>
         {
             // The session's own files are saved relative to its folder, so the state holds when the space moves.
@@ -225,6 +241,7 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
             return saved with
             {
                 Tilts = saved.Tilts.Select(t => MapPaths(t, Relative)).ToArray(),
+                Series = saved.Series.Select(x => MapPaths(x, Relative)).ToArray(),
                 ModelPath = Relative(saved.ModelPath),
                 PendingTraining = saved.PendingTraining is { } pending ? pending with { OutputModel = Relative(pending.OutputModel) } : null
             };
@@ -256,6 +273,18 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
         if (mc.CtfLowResolutionAngstrom <= mc.CtfHighResolutionAngstrom) return "The CTF low-resolution limit must be coarser than the high-resolution limit.";
         if (mc.DefocusMinMicrometer < 0 || mc.DefocusMaxMicrometer <= mc.DefocusMinMicrometer) return "The defocus search range must be positive and increasing.";
         if (mc.CtfWindowPx < 64) return "The CTF window must be at least 64 px.";
+        var c = s.Completion;
+        if (c.MinimumTilts < 1 || c.ExpectedTilts is < 1) return "A series needs at least one tilt.";
+        if (c.QuietFloorMinutes < 0 || c.QuietFactorMedianGaps < 0 || c.QuietCapMinutes < c.QuietFloorMinutes) return "The quiet time's floor and factor cannot be negative, and its cap must be at least the floor.";
+        if (c.MissingMovieTimeoutMinutes < 0) return "The missing-movie timeout cannot be negative.";
+        var i = s.Import;
+        if (i.MaxTiltDegrees <= 0) return "The maximum tilt angle must be positive.";
+        if (i.MinIntensityPercent is < 0 or > 100) return "The minimum intensity is a percentage from 0 to 100.";
+        if (i.MaxTiltMotionAngstrom is <= 0 || i.WorstTiltCtfAngstrom is <= 0) return "The tilt motion and CTF fit limits must be positive.";
+        // A series of one tilt imports, but Warp reads its metadata from the .tomostar again, through the folder relative to
+        // the space: only workers, which run in the space, find it.
+        if (i.MinUsableTilts < 1) return "A series needs at least one usable tilt.";
+        if (i.TomogramXAngstrom is <= 0 || i.TomogramYAngstrom is <= 0 || i.TomogramZAngstrom is <= 0) return "The tomogram dimensions must be positive.";
         return null;
     }
 
