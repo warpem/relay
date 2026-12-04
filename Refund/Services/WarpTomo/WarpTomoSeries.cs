@@ -161,13 +161,73 @@ public sealed record WarpTomoSeries
     /// <summary>Why the import failed with the inputs of <see cref="FailedKey"/>; "" otherwise.</summary>
     public string Error { get; set; } = "";
     public ulong? FailedKey { get; set; }
+    /// <summary>When the current alignment was imported.</summary>
+    public DateTime? AlignedAt { get; set; }
+    /// <summary>The tilt axis the current alignment found, ° within (−180, 180]; null with <see cref="AlignedAxisProblem"/>.</summary>
+    public double? AlignedAxisDegrees { get; set; }
+    public string AlignedAxisProblem { get; set; } = "";
+    /// <summary>What the current MissAlignment run did; null before it ran.</summary>
+    public WarpTomoMissOutcome Miss { get; set; }
+    /// <summary>The series stage that failed, under the key it failed with; null when none did.</summary>
+    public WarpTomoStageFailure StageFailure { get; set; }
+    /// <summary>The current tomogram and its slab thumbnail; "" before they are made.</summary>
+    public string TomogramPath { get; set; } = "";
+    public string ThumbnailPath { get; set; } = "";
 
     /// <summary>Where completion stands, as of the session's latest look.</summary>
     [JsonIgnore] public WarpTomoCompletionState Completion { get; set; } = WarpTomoCompletionState.Unknown;
     [JsonIgnore] public WarpTomoSeriesState State { get; set; }
     /// <summary>The import's key for the current inputs; null while they are not all there.</summary>
     [JsonIgnore] public ulong? ImportKey { get; set; }
+    /// <summary>
+    /// The import's key without the series' tilt edits (deselection, trim): what the checkpoint's defocus handedness
+    /// depends on of a member.
+    /// </summary>
+    [JsonIgnore] public ulong? DataKey { get; set; }
+    /// <summary>Each series stage's status, from the stack to the thumbnail; empty before the series is imported.</summary>
+    [JsonIgnore] public IReadOnlyDictionary<string, WarpTomoStageStatus> Stages { get; set; } = new Dictionary<string, WarpTomoStageStatus>();
+    /// <summary>The stages a worker task is making now, e.g. "stack → align"; "" when none.</summary>
+    [JsonIgnore] public string ActiveStage { get; set; } = "";
+    /// <summary>The series stages' keys under the current settings and checkpoint; a stage without one is held.</summary>
+    [JsonIgnore] internal IReadOnlyDictionary<string, ulong> StageKeys { get; set; } = new Dictionary<string, ulong>();
+    /// <summary>The stages to make next, in order, up to the first one held back.</summary>
+    [JsonIgnore] internal string[] PendingStages { get; set; } = [];
 }
+
+[JsonConverter(typeof(JsonStringEnumConverter<WarpTomoStageStatus>))]
+public enum WarpTomoStageStatus
+{
+    /// <summary>Turned off in the settings.</summary>
+    Off,
+    /// <summary>Waiting for the stages before it.</summary>
+    Waiting,
+    /// <summary>Held at the tilt axis &amp; defocus handedness checkpoint.</summary>
+    Held,
+    /// <summary>A worker task makes it now.</summary>
+    Queued,
+    Done,
+    /// <summary>Done, with something to look at: MissAlignment steps that failed, or a run that failed and was skipped.</summary>
+    DoneWithWarning,
+    /// <summary>Made under inputs that changed since; it is made anew.</summary>
+    Outdated,
+    /// <summary>Failed with its current inputs; see <see cref="WarpTomoSeries.StageFailure"/>.</summary>
+    Failed,
+    /// <summary>Made from a stage that failed.</summary>
+    Blocked
+}
+
+/// <summary>
+/// A series stage that failed under <see cref="Key"/>. A file-system error is tried again from <see cref="RetryAt"/>, on
+/// Relay's clock; any other failure holds until the stage's inputs change or it is retried.
+/// </summary>
+public sealed record WarpTomoStageFailure(string Stage, ulong Key, string Error, DateTime? RetryAt = null);
+
+/// <summary>
+/// What a MissAlignment run did to a series: its refinement steps, those that failed (1-based), and the median axis offset
+/// correction over used tilts (Å). <see cref="Error"/> says why the tool itself failed (it exited with an error or left no
+/// usable refinement); the series then goes on from its alignment.
+/// </summary>
+public sealed record WarpTomoMissOutcome(int StepsTotal, int StepsFailed, IReadOnlyList<int> FailedSteps, double? MedianCorrectionAngstrom, string Error);
 
 /// <summary>How a series' fingerprint compares with the one it was imported with.</summary>
 internal enum WarpTomoSeriesChange

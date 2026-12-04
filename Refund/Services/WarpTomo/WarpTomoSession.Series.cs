@@ -149,7 +149,7 @@ public sealed partial class WarpTomoSession
                 case WarpTomoSeriesChange.NewSeries:
                     Uncomplete(s); s.Deselected = []; s.TrimDegrees = null;
                     s.ImportedFingerprint = null; s.ImportedTilts = []; s.ImportedAt = null; s.Completed = new Dictionary<string, ulong>();
-                    s.Error = ""; s.FailedKey = null;
+                    s.Error = ""; s.FailedKey = null; ClearSeriesResults(s);
                     break;
             }
         s.Tilts = tilts; s.FingerprintChangedAt = now; _seriesChanged = _seriesViewDirty = true;
@@ -198,7 +198,11 @@ public sealed partial class WarpTomoSession
     /// </summary>
     private void DecideSeries(DateTime now)
     {
-        if (_series.Count == 0) return;
+        if (_series.Count > 0) DecideCompletion(now);
+        DecideStages(now);
+    }
+    private void DecideCompletion(DateTime now)
+    {
         var spans = _series.Select(s => (s.Name, Times: s.Tilts.Select(t => t.AcquiredAt).Where(t => t != default).ToArray())).Where(s => s.Times.Length > 0)
             .Select(s => new SeriesSpan(s.Name, s.Times.Min(), s.Times.Max())).ToArray();
         var markers = EndMarkers();
@@ -218,13 +222,13 @@ public sealed partial class WarpTomoSession
                 if (_observedThisRun.ContainsKey(s.MdocPath)) { s.CompletedBy = completion.Signal; s.CompletedAt = now; _seriesChanged = true; }
                 else completion = completion with { Signal = WarpTomoCompletionSignal.None, Ready = false };
             }
-            ulong? key = null;
+            ulong? key = null, data = null;
             if (completion.Ready)
             {
                 if (missingSettings != null) completion = completion with { Ready = false, Waits = [.. completion.Waits, new(WarpTomoWaitKind.ImportSettings)] };
-                else key = ImportKey(s, rows, completion.Dropped);
+                else (key, data) = ImportKey(s, rows, completion.Dropped);
             }
-            s.Completion = completion; s.ImportKey = key;
+            s.Completion = completion; s.ImportKey = key; s.DataKey = data;
             s.State = key is { } k && s.Completed.TryGetValue("import", out var done) && done == k ? WarpTomoSeriesState.Imported
                 : key is { } failed && s.FailedKey == failed ? WarpTomoSeriesState.Failed
                 : s.ImportedFingerprint != null ? (completion.Complete ? WarpTomoSeriesState.Outdated : WarpTomoSeriesState.Reopened)
@@ -235,9 +239,10 @@ public sealed partial class WarpTomoSession
 
     /// <summary>
     /// The import's key: the import settings and dose, and for each tilt (in identity order) its mdoc entry and either
-    /// why it is dropped or the session tilt and stage results it is read from; with the deselection and trim.
+    /// why it is dropped or the session tilt and stage results it is read from; with the deselection and trim. The data
+    /// key is the same without the deselection and trim.
     /// </summary>
-    private ulong ImportKey(WarpTomoSeries s, WarpTomoTilt[] rows, IReadOnlyList<(WarpTomoTiltIdentity Tilt, WarpTomoTiltExclusion Reason)> dropped)
+    private (ulong Key, ulong Data) ImportKey(WarpTomoSeries s, WarpTomoTilt[] rows, IReadOnlyList<(WarpTomoTiltIdentity Tilt, WarpTomoTiltExclusion Reason)> dropped)
     {
         var import = Settings.Import;
         var droppedBy = dropped.ToDictionary(d => d.Tilt, d => d.Reason);
@@ -252,7 +257,7 @@ public sealed partial class WarpTomoSession
                 };
             }).ToArray();
         var identities = s.Tilts.Select(t => t.Identity).ToHashSet();
-        return StageKey.Fingerprint(new
+        var data = new
         {
             s.Name,
             Import = new
@@ -262,10 +267,14 @@ public sealed partial class WarpTomoSession
                 import.TomogramXAngstrom, import.TomogramYAngstrom, import.TomogramZAngstrom
             },
             Settings.Microscope.DosePerTiltElectronsPerA2,
-            Tilts = tilts,
+            Tilts = tilts
+        };
+        return (StageKey.Fingerprint(new
+        {
+            data.Name, data.Import, data.DosePerTiltElectronsPerA2, data.Tilts,
             Deselected = s.Deselected.Where(identities.Contains).OrderBy(t => t.Stem, StringComparer.Ordinal).ThenBy(t => t.AngleHundredths).ToArray(),
             s.TrimDegrees
-        });
+        }), StageKey.Fingerprint(data));
     }
 
     /// <summary>Imports the series that are ready and not imported with their current inputs, outside the lock.</summary>
@@ -281,6 +290,8 @@ public sealed partial class WarpTomoSession
                 if (due.Count >= ImportsPerTick) break;
                 if (s.ImportKey is not { } key || s.State is WarpTomoSeriesState.Imported or WarpTomoSeriesState.Failed || !_observedThisRun.ContainsKey(s.MdocPath)) continue;
                 if (_importRetryAt.TryGetValue(s, out var retry) && retry > now) continue;
+                // A series a worker is making stages of is imported anew once that task is collected; a waiting task is taken back.
+                if (s.ActiveStage.Length > 0 && !WithdrawSeriesTasks(s)) continue;
                 var dropped = s.Completion.Dropped.ToDictionary(d => d.Tilt, d => d.Reason);
                 var sources = new Dictionary<WarpTomoTiltIdentity, SeriesImport.TiltSource>();
                 foreach (var t in s.Tilts)
@@ -294,7 +305,7 @@ public sealed partial class WarpTomoSession
         {
             token.ThrowIfCancellationRequested();
             IReadOnlyList<WarpTomoImportedTilt> imported = null; Exception failure = null;
-            try { imported = SeriesImport.Run(request, tomostar, metadata, dataDirectory); }
+            try { imported = SeriesImport.Run(request, tomostar, metadata, dataDirectory); SaveSnapshot(s.Name, "import"); }
             catch (Exception ex) when (ex is not OperationCanceledException) { failure = ex; }
             lock (_sync)
             {
@@ -309,8 +320,9 @@ public sealed partial class WarpTomoSession
                 else if (failure != null) { s.Error = failure.Message; s.FailedKey = key; _importRetryAt.Remove(s); }
                 else
                 {
-                    // Recorded with the key it was made with: inputs that changed meanwhile leave it outdated.
-                    s.Completed = new Dictionary<string, ulong> { ["import"] = key }; s.ImportedFingerprint = request.Tilts.Select(t => t.Identity).ToArray();
+                    // Recorded with the key it was made with: inputs that changed meanwhile leave it outdated. The later stages
+                    // keep their results, outdated by the new key, until they are made anew.
+                    s.Completed = new Dictionary<string, ulong>(s.Completed) { ["import"] = key }; s.ImportedFingerprint = request.Tilts.Select(t => t.Identity).ToArray();
                     s.ImportedTilts = imported; s.ImportedAt = now; s.TomostarPath = tomostar; s.MetadataPath = Path.ChangeExtension(metadata, ".xml");
                     s.Error = ""; s.FailedKey = null; _importRetryAt.Remove(s);
                 }

@@ -12,7 +12,7 @@ namespace Refund.Tests.WarpTomo;
 
 // Exercises the real session, scheduler, worker executable, transport and result readers on the Live lane.
 // Only the child worker's explicit --mock command handlers replace GPU computation.
-public sealed class WarpTomoMockWorkerTests
+public sealed partial class WarpTomoMockWorkerTests
 {
     [Fact]
     public async Task EveryTiltGetsMotionAndCtfAndARestartRestoresWithoutReprocessing()
@@ -121,10 +121,9 @@ public sealed class WarpTomoMockWorkerTests
         var series = fixture.Session.Series.Single();
         Assert.Equal("L03_Pos12", series.Name);
         Assert.True(File.Exists(series.TomostarPath)); Assert.True(File.Exists(series.MetadataPath));
-        var used = series.ImportedTilts.Where(t => t.Excluded == null).ToArray();
-        // The mock's averages vary in brightness: only the intensity walk may leave tilts out.
-        Assert.All(series.ImportedTilts.Where(t => t.Excluded != null), t => Assert.Equal(WarpTomoTiltExclusion.Intensity, t.Excluded));
-        Assert.NotEmpty(used);
+        // The mock's averages are about as bright at every tilt: none is left out.
+        Assert.All(series.ImportedTilts, t => Assert.Null(t.Excluded));
+        var used = series.ImportedTilts.ToArray();
         var tilts = fixture.Session.Tilts.ToDictionary(t => t.Id);
         Assert.All(tilts.Values, t => Assert.Matches("^[0-9a-f]{64}_L03_Pos12_tilt_00[0-4].mrc$", Path.GetFileName(t.ProcessingPath)));
         Assert.All(tilts.Values, t => Assert.Matches("^L03_Pos12 tilt 00[0-4].mrc$", t.Name));
@@ -143,13 +142,13 @@ public sealed class WarpTomoMockWorkerTests
         Assert.Equal(new float3(256, 256, 64), metadata.VolumeDimensionsPhysical);
     }
 
-    sealed class Fixture : IAsyncDisposable
+    sealed partial class Fixture : IAsyncDisposable
     {
         public string Root { get; } = Path.Combine(Path.GetTempPath(), "Warp Tomo mock's " + Guid.NewGuid().ToString("N"));
         public LiveSessionManager<WarpTomoSession, WarpTomoSettings, WarpTomoSessionSummary> Manager { get; } = new();
         public LiveSessionIdentity Identity { get; }
         public WarpTomoSession Session { get; private set; }
-        Process? _worker; Task? _run; CancellationTokenSource? _cancel; Task<string>? _stdout, _stderr;
+        readonly List<(Process Worker, Task<string> Stdout, Task<string> Stderr)> _workers = []; Task? _run; CancellationTokenSource? _cancel;
         public Fixture(Func<WarpTomoSettings, WarpTomoSettings>? configure = null)
         {
             string input = Path.Combine(Root, "input"), job = Path.Combine(Root, "session"); Directory.CreateDirectory(input);
@@ -170,31 +169,39 @@ public sealed class WarpTomoMockWorkerTests
             using var image = new Image(slices, new int3(128, 128, 4)); image.WriteMRC(path, 1, true);
         }
         public void WriteFile(string relative) => File.WriteAllText(Path.Combine(Root, "input", relative), "[ZValue = 0]\n");
-        public Task StartAsync(string? failCommand = null, string? failPath = null, bool worker = true)
+        public Task StartAsync(string? failCommand = null, string? failPath = null, bool worker = true, bool heavy = false)
         {
             // Mirrors the job's Stage: only terminal attempts have their task directories cleared.
             if (Directory.Exists(Identity.QueueDirectory)) Directory.Delete(Identity.QueueDirectory, true);
             _cancel = new(); _run = Manager.RunAsync(Identity, Session.Settings, _cancel.Token);
-            if (!worker) return Task.CompletedTask;
-            string path = typeof(WarpTomoMockWorkerTests).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>().Single(a => a.Key == "WarpWorkerAssemblyPath").Value!;
-            Assert.True(File.Exists(path), "The build-only WarpWorker2 project dependency must produce " + path);
-            var start = new ProcessStartInfo(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet") { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
-            foreach (string arg in new[] { path, "--device", "0", "--queue-dir", Identity.LaneQueue("live"), "--persistent", "--mock", "--mock-delay-ms", "0" }) start.ArgumentList.Add(arg);
-            if (failCommand != null) { start.ArgumentList.Add("--mock-fail-command"); start.ArgumentList.Add(failCommand); start.ArgumentList.Add("--mock-fail-path"); start.ArgumentList.Add(failPath!); }
-            _worker = Process.Start(start)!; _stdout = _worker.StandardOutput.ReadToEndAsync(); _stderr = _worker.StandardError.ReadToEndAsync();
+            if (worker) StartWorker("live", failCommand, failPath);
+            if (heavy) StartWorker("heavy", failCommand, failPath);
             return Task.CompletedTask;
         }
-        public async Task UntilAsync(Func<bool> condition)
+        void StartWorker(string lane, string? failCommand, string? failPath)
+        {
+            string path = typeof(WarpTomoMockWorkerTests).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>().Single(a => a.Key == "WarpWorkerAssemblyPath").Value!;
+            Assert.True(File.Exists(path), "The build-only WarpWorker2 project dependency must produce " + path);
+            // Workers run in the space, which the series' metadata names its folders relative to.
+            var start = new ProcessStartInfo(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet") { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, WorkingDirectory = Root };
+            foreach (string arg in new[] { path, "--device", "0", "--queue-dir", Identity.LaneQueue(lane), "--persistent", "--mock", "--mock-delay-ms", "0" }) start.ArgumentList.Add(arg);
+            if (failCommand != null) { start.ArgumentList.Add("--mock-fail-command"); start.ArgumentList.Add(failCommand); start.ArgumentList.Add("--mock-fail-path"); start.ArgumentList.Add(failPath!); }
+            var process = Process.Start(start)!;
+            _workers.Add((process, process.StandardOutput.ReadToEndAsync(), process.StandardError.ReadToEndAsync()));
+        }
+        public async Task UntilAsync(Func<bool> condition, int seconds = 55)
         {
             var elapsed = Stopwatch.StartNew();
-            while (!condition() && elapsed.Elapsed < TimeSpan.FromSeconds(55))
+            while (!condition() && elapsed.Elapsed < TimeSpan.FromSeconds(seconds))
             {
                 if (_run!.IsFaulted) await _run;
-                if (_worker!.HasExited) throw new InvalidOperationException($"Mock worker exited {_worker.ExitCode}: {await _stdout!} {await _stderr!}");
+                foreach (var (worker, stdout, stderr) in _workers)
+                    if (worker.HasExited) throw new InvalidOperationException($"Mock worker exited {worker.ExitCode}: {await stdout} {await stderr}");
                 await Task.Delay(100);
             }
-            Assert.True(condition(), $"Timed out: {Session.Problem}; {Session.Counts}; mdocs={Session.Mdocs.Count}; " +
-                string.Join(" | ", Session.Series.Select(s => $"{s.Name}:{s.State}/{s.Tilts.Count}/{string.Join(",", s.Completion.Waits.Select(w => w.Kind))}/{s.Error}")) + "; " +
+            Assert.True(condition(), $"Timed out: {Session.Problem}; {Session.Counts}; mdocs={Session.Mdocs.Count}; checkpoint={Session.Checkpoint.Phase}/{Session.Checkpoint.Problem}; " +
+                string.Join(" | ", Session.Series.Select(s => $"{s.Name}:{s.State}/{s.Tilts.Count}/{string.Join(",", s.Completion.Waits.Select(w => w.Kind))}/{s.Error}/" +
+                    $"{string.Join(",", s.Stages.Select(x => x.Key + "=" + x.Value))}/{s.ActiveStage}/{s.StageFailure?.Error}")) + "; " +
                 string.Join(" | ", Session.Tilts.Select(t => $"{t.Name}:{string.Join(",", t.Completed.Keys)}/{t.ActiveStage}/{t.Error}")));
         }
         public void Reload() => Session = Manager.GetOrCreate(Identity);
@@ -204,7 +211,8 @@ public sealed class WarpTomoMockWorkerTests
             try { if (_run != null) await _run.WaitAsync(TimeSpan.FromSeconds(10)); }
             finally
             {
-                if (_worker != null) { if (!_worker.HasExited) _worker.Kill(true); await _worker.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5)); _worker.Dispose(); _worker = null; }
+                foreach (var (worker, _, _) in _workers) { if (!worker.HasExited) worker.Kill(true); await worker.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5)); worker.Dispose(); }
+                _workers.Clear();
                 _cancel?.Dispose(); _cancel = null; _run = null;
             }
         }

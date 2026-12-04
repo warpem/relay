@@ -157,6 +157,7 @@ public sealed record WarpTomoAlignment
     public int? LocalPatchesX { get; init; }
     public int? LocalPatchesY { get; init; }
     public decimal MinFieldOfViewPercent { get; init; }
+    /// <summary>Deletes the aligner's files once its alignment is imported; the tilt stack stays.</summary>
     public bool DeleteIntermediateFiles { get; init; }
 }
 
@@ -184,14 +185,11 @@ public enum WarpTomoFailedStep { KeepResult, RevertToGlobalAlignment }
 public sealed record WarpTomoMissAlignment
 {
     public bool Enabled { get; init; } = true;
+    /// <summary>The image warp grid its local refinement steps fit, nodes along X and Y.</summary>
     public int WarpGridX { get; init; } = 3;
     public int WarpGridY { get; init; } = 3;
+    /// <summary>Patches per model evaluation: a memory and throughput setting that leaves the result as it is.</summary>
     public int PatchBatch { get; init; } = 32;
-    /// <summary>Tomogram dimensions of its own; otherwise the session's.</summary>
-    public bool OwnDimensions { get; init; }
-    public decimal? TomogramXAngstrom { get; init; }
-    public decimal? TomogramYAngstrom { get; init; }
-    public decimal? TomogramZAngstrom { get; init; }
     public WarpTomoFailedStep OnFailedStep { get; init; } = WarpTomoFailedStep.KeepResult;
 }
 

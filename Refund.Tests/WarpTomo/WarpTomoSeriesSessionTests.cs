@@ -360,7 +360,7 @@ public sealed class WarpTomoSeriesSessionTests
                     Completed = new(keys), HalvesAsked = true, MotionAngstrom = 1, CtfAngstrom = 6, DiscoveredAt = T0
                 };
             }).ToArray();
-            var state = new WarpTomoState(1, settings, tilts, [], null, null, null, null, "", 0, 0, null, null);
+            var state = new WarpTomoState(1, settings, tilts, [], null, null, null, null, "", 0, 0, null, null, new());
             File.WriteAllText(Path.Combine(session, "warp-tomo.json"), JsonSerializer.Serialize(state, new JsonSerializerOptions { NumberHandling = JsonNumberHandling.AllowNamedFloatingPointLiterals }));
             Reload();
         }

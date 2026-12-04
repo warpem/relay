@@ -1,0 +1,583 @@
+using Refund.Services.LiveSession;
+using Refund.Services.Warp;
+using VYaml.Serialization;
+using Warp;
+using Warp.Tools;
+using Warp.Workers;
+using Warp.Workers.Queue;
+
+namespace Refund.Services.WarpTomo;
+
+/// <summary>
+/// The series stages after the import, each keyed by its own settings, the keys of its inputs and the checkpoint values
+/// it uses (<see cref="SeriesStageKeys"/>). Workers run them in batches on the Live lane (stack and alignment; CTF,
+/// reconstruction and thumbnail) and the Heavy lane (MissAlignment). After each stage the series' metadata is kept as a
+/// snapshot, and a batch starts from its input's snapshot, so a stage made anew never sees what a later stage wrote.
+/// </summary>
+public sealed partial class WarpTomoSession
+{
+    /// <summary>The series stages in order; MissAlignment is left out while it is off.</summary>
+    internal static readonly string[] SeriesStageNames = ["stack", "align", "miss", "ctf", "reconstruct", "thumbnail"];
+    /// <summary>The stages each series stage's results are made from; the CTF follows MissAlignment while it is on.</summary>
+    internal static string[] SeriesStageInputs(string stage, bool miss) => stage switch
+    {
+        "import" => [],
+        "stack" => ["import"],
+        "align" => ["stack"],
+        "miss" => ["align"],
+        "ctf" => [miss ? "miss" : "align"],
+        "reconstruct" => ["ctf"],
+        "thumbnail" => ["reconstruct"],
+        _ => throw new ArgumentOutOfRangeException(nameof(stage))
+    };
+    private static StageChain SeriesChain(WarpTomoSettings s) =>
+        new(["import", .. SeriesStageNames.Where(stage => stage != "miss" || s.MissAlignment.Enabled)], stage => SeriesStageInputs(stage, s.MissAlignment.Enabled));
+
+    /// <summary>A series' task, issued for the import made under <see cref="ImportKey"/> with the settings its stage keys were made under.</summary>
+    internal sealed record SeriesTask(WarpTomoSeries Series, TaskStage[] Stages, ulong ImportKey, SeriesOutputs Outputs, WarpTomoSettings Settings) : LaneTask;
+    /// <summary>The files a series task's stages leave, which the session checks for.</summary>
+    internal sealed record SeriesOutputs(string MissResult, string Tomogram, string[] Halves, string Thumbnail);
+    /// <summary>The checkpoint's defocus handedness estimate, for one restart of it and its members' data.</summary>
+    internal sealed record HandTask(int Generation, ulong Inputs, string Output) : LaneTask;
+
+    /// <summary>
+    /// What a series' stage keys take besides the settings: its import's key, the tilt axis (fixed, or where its search
+    /// starts), the defocus handedness (null while unknown, which holds every stage after the alignment) and whether
+    /// MissAlignment's result is applied.
+    /// </summary>
+    internal sealed record SeriesKeyInputs(ulong Import, double? FixedAxisDegrees, double SearchFromDegrees, bool? Flipped, bool MissApplied);
+
+    /// <summary>The slab thumbnail's largest side, px, and its slab's thickness, Å.</summary>
+    internal const int SlabThumbnailPx = 512;
+    internal const decimal SlabAngstrom = 200;
+    /// <summary>MissAlignment's models work on stacks of about 10 Å/px: the stacks it prepares are at least that coarse.</summary>
+    internal const decimal MissStackMinAngstrom = 10;
+    internal const string AreTomo2Executable = "AreTomo2", AreTomo3Executable = "AreTomo3", MissAlignmentExecutable = "miss-alignment";
+    private const int SeriesTaskSeconds = 4 * 3600, HandTaskSeconds = 15 * 60;
+    /// <summary>How long after a file-system error a series stage is made again.</summary>
+    internal TimeSpan StageRetryInterval { get; set; } = TimeSpan.FromSeconds(60);
+
+    /// <summary>
+    /// The series stages' keys: the import's, then each stage's own settings, the keys of its inputs and the checkpoint
+    /// values it uses. Without a defocus handedness the stages after the alignment have none.
+    /// </summary>
+    internal static Dictionary<string, ulong> SeriesStageKeys(WarpTomoSettings s, SeriesKeyInputs x)
+    {
+        bool miss = s.MissAlignment.Enabled;
+        var keys = new Dictionary<string, ulong> { ["import"] = x.Import };
+        foreach (string stage in SeriesStageNames)
+        {
+            if (stage == "miss" && !miss) continue;
+            if (x.Flipped is null && keys.ContainsKey("align")) break;
+            keys[stage] = StageKey.Fingerprint(new { Own = OwnInputs(s, stage, x), Inputs = SeriesStageInputs(stage, miss).Select(input => keys[input]).ToArray() });
+        }
+        return keys;
+    }
+    private static object OwnInputs(WarpTomoSettings s, string stage, SeriesKeyInputs x)
+    {
+        var a = s.Alignment; var m = s.Microscope; var r = s.Reconstruction;
+        return stage switch
+        {
+            "stack" => new { a.AlignmentPixelSizeAngstrom },
+            "align" => new
+            {
+                a.Aligner, Tool = AlignerInputs(s), a.MinFieldOfViewPercent,
+                Axis = x.FixedAxisDegrees is { } axis ? (object)new { Fixed = axis } : new { Search = x.SearchFromDegrees }
+            },
+            "miss" => new { StackPixelAngstrom = MissStackPixel(s), WarpGrid = new[] { s.MissAlignment.WarpGridX, s.MissAlignment.WarpGridY }, x.Flipped },
+            "ctf" => new
+            {
+                s.SeriesCtf, m.VoltageKv, m.CsMillimeter, m.AmplitudeContrast, m.PhasePlate, x.Flipped,
+                MissApplied = s.MissAlignment.Enabled ? x.MissApplied : (bool?)null
+            },
+            "reconstruct" => new { r.PixelSizeAngstrom, r.NormalizeTilts, r.InvertContrast, r.OnlyFullySampledVoxels, Halves = s.Denoising.Enabled ? r.HalvesFrom.ToString() : "" },
+            "thumbnail" => new { SlabThumbnailPx, SlabAngstrom },
+            _ => throw new ArgumentOutOfRangeException(nameof(stage))
+        };
+    }
+    /// <summary>The aligner's own settings; AreTomo 2 needs a thickness, and takes the tomogram's without an expected one.</summary>
+    private static object AlignerInputs(WarpTomoSettings s)
+    {
+        var a = s.Alignment;
+        return a.Aligner switch
+        {
+            WarpTomoAligner.EtomoPatchTracking => new { a.PatchSizeAngstrom },
+            WarpTomoAligner.EtomoFiducials => new { a.FiducialDiameterNanometer, a.Fiducials },
+            WarpTomoAligner.AreTomo2 => new { ThicknessAngstrom = a.ExpectedThicknessAngstrom ?? s.Import.TomogramZAngstrom, Patches = LocalPatches(a) },
+            WarpTomoAligner.AreTomo3 => new { ThicknessAngstrom = a.ExpectedThicknessAngstrom, Patches = LocalPatches(a) },
+            _ => throw new ArgumentOutOfRangeException(nameof(s))
+        };
+    }
+    private static int[] LocalPatches(WarpTomoAlignment a) => a.LocalPatchesX is { } x && a.LocalPatchesY is { } y ? [x, y] : [0, 0];
+    private static float3 ImportDimensions(WarpTomoSettings s) =>
+        new((float)s.Import.TomogramXAngstrom!.Value, (float)s.Import.TomogramYAngstrom!.Value, (float)s.Import.TomogramZAngstrom!.Value);
+    private static decimal MissStackPixel(WarpTomoSettings s) => Math.Max(MissStackMinAngstrom, s.Microscope.TargetPixelSizeAngstrom!.Value);
+    /// <summary>
+    /// MissAlignment's result is applied while it is on, unless the run failed, or a step did and failed steps revert to
+    /// the alignment.
+    /// </summary>
+    private bool MissApplied(WarpTomoSeries s) => Settings.MissAlignment.Enabled &&
+        (s.Miss is not { } m || m.Error.Length == 0 && !(Settings.MissAlignment.OnFailedStep == WarpTomoFailedStep.RevertToGlobalAlignment && m.StepsFailed > 0));
+
+    /// <summary>The worker options the series stages' commands take their processing options from.</summary>
+    private static OptionsWarp SeriesOptions(WarpTomoSettings s)
+    {
+        var o = Processing(s, 1, 1).Options();
+        decimal pixel = s.Microscope.PixelSizeAngstrom!.Value; var i = s.Import;
+        o.Tomo.DimensionsX = i.TomogramXAngstrom!.Value / pixel; o.Tomo.DimensionsY = i.TomogramYAngstrom!.Value / pixel; o.Tomo.DimensionsZ = i.TomogramZAngstrom!.Value / pixel;
+        var c = s.SeriesCtf;
+        o.CTF.Window = c.WindowPx; o.CTF.RangeMin = c.LowResolutionAngstrom; o.CTF.RangeMax = c.HighResolutionAngstrom;
+        o.CTF.ZMin = c.DefocusMinMicrometer; o.CTF.ZMax = c.DefocusMaxMicrometer; o.CTF.FitThickness = false;
+        var r = s.Reconstruction;
+        o.Tasks.TomoFullReconstructPixel = r.PixelSizeAngstrom; o.Tasks.TomoFullReconstructDoDeconv = false;
+        o.Tasks.InputInvert = r.InvertContrast; o.Tasks.InputNormalize = r.NormalizeTilts; o.Tasks.TomoFullReconstructOnlyFullVoxels = r.OnlyFullySampledVoxels;
+        o.Tasks.TomoFullReconstructPrepareDenoising = s.Denoising.Enabled;
+        o.Tasks.TomoFullReconstructDenoisingFrames = s.Denoising.Enabled && r.HalvesFrom == WarpTomoHalves.Frames;
+        o.Tasks.TomoFullReconstructDenoisingTilts = s.Denoising.Enabled && r.HalvesFrom == WarpTomoHalves.Tilts;
+        return o;
+    }
+    private static ProcessingOptionsTomoStack StackOptions(WarpTomoSettings s, OptionsWarp o)
+    {
+        var stack = (ProcessingOptionsTomoStack)o.FillTomoProcessingBase(new ProcessingOptionsTomoStack());
+        stack.ApplyMask = false; stack.CreateThumbnails = true;
+        stack.BinTimes = (decimal)Math.Log2((double)(s.Alignment.AlignmentPixelSizeAngstrom / s.Microscope.PixelSizeAngstrom!.Value));
+        return stack;
+    }
+    private static ProcessingOptionsTomoFullReconstruction ReconstructionOptions(OptionsWarp o)
+    {
+        var r = o.GetProcessingTomoFullReconstruction(); r.OverwriteFiles = true; return r;
+    }
+    private static NamedSerializableObject AlignCommand(string path, WarpTomoSettings s, OptionsWarp o, SeriesKeyInputs x)
+    {
+        var a = s.Alignment; var stack = StackOptions(s, o);
+        decimal axis = (decimal)(x.FixedAxisDegrees ?? x.SearchFromDegrees); bool search = x.FixedAxisDegrees is null;
+        int AlignZ(decimal? thicknessAngstrom) => thicknessAngstrom is { } t ? (int)Math.Round(t / stack.BinnedPixelSizeMean) : 0;
+        switch (a.Aligner)
+        {
+            case WarpTomoAligner.EtomoPatchTracking:
+                var patch = (ProcessingOptionsTomoEtomoPatch)o.FillTomoProcessingBase(new ProcessingOptionsTomoEtomoPatch());
+                patch.AxisAngle = axis; patch.DoPatchTracking = true; patch.DoTiltAlign = true; patch.DoAxisAngleSearch = search;
+                patch.TiltStackAngPix = a.AlignmentPixelSizeAngstrom; patch.PatchSizeAngstroms = a.PatchSizeAngstrom;
+                return WorkerCommands.TomoEtomoPatchTrack(path, patch);
+            case WarpTomoAligner.EtomoFiducials:
+                var fiducials = (ProcessingOptionsTomoEtomoFiducials)o.FillTomoProcessingBase(new ProcessingOptionsTomoEtomoFiducials());
+                fiducials.AxisAngle = axis; fiducials.DoFiducialTracking = true; fiducials.FiducialSizeNanometers = a.FiducialDiameterNanometer;
+                fiducials.DoTiltAlign = true; fiducials.DoAxisAngleSearch = search; fiducials.TiltStackAngPix = a.AlignmentPixelSizeAngstrom; fiducials.TargetNBeads = a.Fiducials;
+                return WorkerCommands.TomoEtomoFiducials(path, fiducials);
+            case WarpTomoAligner.AreTomo2:
+                var aretomo = (ProcessingOptionsTomoAretomo)o.FillTomoProcessingBase(new ProcessingOptionsTomoAretomo());
+                aretomo.Executable = AreTomo2Executable; aretomo.AlignZ = AlignZ(a.ExpectedThicknessAngstrom ?? s.Import.TomogramZAngstrom);
+                aretomo.NPatchesXY = LocalPatches(a); aretomo.AxisAngle = axis; aretomo.DoAxisSearch = search;
+                return WorkerCommands.TomoAretomo(path, aretomo);
+            case WarpTomoAligner.AreTomo3:
+                var aretomo3 = (ProcessingOptionsTomoAretomo3)o.FillTomoProcessingBase(new ProcessingOptionsTomoAretomo3());
+                // An AlignZ of 0 lets AreTomo 3 measure the thickness.
+                aretomo3.Executable = AreTomo3Executable; aretomo3.AlignZ = AlignZ(a.ExpectedThicknessAngstrom);
+                aretomo3.AtPatch = LocalPatches(a); aretomo3.AxisAngle = axis; aretomo3.DoAxisSearch = search;
+                return WorkerCommands.TomoAretomo3(path, aretomo3);
+            default: throw new ArgumentOutOfRangeException(nameof(s));
+        }
+    }
+
+    /// <summary>Where a series' metadata is, as Warp opens it: the .tomostar's name in the series folder, its XML beside it.</summary>
+    private string SeriesPath(string name) => Path.Combine(SeriesDirectory, name + ".tomostar");
+    private string SeriesXml(string name) => Path.Combine(SeriesDirectory, name + ".xml");
+    /// <summary>The series' metadata as the stage left it, opened as a series by its .tomostar name.</summary>
+    private string SnapshotPath(string name, string stage) => Path.Combine(SeriesDirectory, "stages", $"{name}.{stage}.xml");
+    private void SaveSnapshot(string name, string stage)
+    {
+        string snapshot = SnapshotPath(name, stage), temporary = snapshot + ".writing";
+        Directory.CreateDirectory(Path.GetDirectoryName(snapshot)!);
+        File.Copy(SeriesXml(name), temporary, true); File.Move(temporary, snapshot, true);
+    }
+    /// <summary>The snapshot a batch starting with <paramref name="stage"/> starts from; null for one that reads no metadata it changes.</summary>
+    private static string StartsFrom(string stage, bool missApplied) => stage switch
+    {
+        "stack" => "import", "align" => "stack", "miss" => "align", "ctf" => missApplied ? "miss" : "align", "reconstruct" => "ctf", _ => null
+    };
+    /// <summary>The worker lane each stage runs on, and the stages that share a task: a batch is the leading pending stages of one group.</summary>
+    private static (string Lane, int Group) StageLane(string stage) => stage switch
+    {
+        "stack" or "align" => (Live, 0), "miss" => (Heavy, 1), _ => (Live, 2)
+    };
+    private static string SeriesStageLabel(string stage) => stage switch
+    {
+        "stack" => "stack", "align" => "alignment", "miss" => "MissAlignment", "ctf" => "CTF", "reconstruct" => "reconstruction", "thumbnail" => "thumbnail", _ => stage
+    };
+    private string MissConfigDirectory => Path.Combine(Identity.SessionDirectory, "missalignment");
+    /// <summary>One file per configuration, so a task waiting for a worker keeps the one it was issued with.</summary>
+    private string MissConfigPath(string config) => Path.Combine(MissConfigDirectory, $"infer-{StageKey.Fingerprint(config):x16}.yaml");
+    private string MissResultPath(string name) => Path.Combine(SeriesDirectory, "missalignment-results", name + ".json");
+    private string HandName(int generation, ulong inputs) => Path.Combine(Identity.SessionDirectory, "checkpoint", $"defocus-handedness-{generation}-{inputs:x16}");
+    private string HandOutputPath(int generation, ulong inputs) => HandName(generation, inputs) + ".json";
+    /// <summary>
+    /// The inference configuration for MissAlignment's general models, with the schedule they were trained for (8 steps:
+    /// anchoring at 3× and 2× downsampling, 2 global, 4 local) whose local steps fit the user's warp grid. The working
+    /// folder each run passes overrides the data directory.
+    /// </summary>
+    internal static string MissConfig(WarpTomoMissAlignment m, string dataDirectory)
+    {
+        static Dictionary<string, object> Step(int downsample, object alignment) => new() { ["downsample"] = downsample, ["alignment"] = alignment };
+        object[] schedule = [Step(3, "anchoring"), Step(2, "anchoring"), Step(1, "global"), Step(1, "global"), .. Enumerable.Range(0, 4).Select(_ => Step(1, new[] { m.WarpGridX, m.WarpGridY }))];
+        return YamlSerializer.SerializeToString(new Dictionary<string, object>
+        {
+            ["general"] = new Dictionary<string, object> { ["data_directory"] = dataDirectory, ["apply_ctf"] = false, ["seed"] = 123, ["iteration_settings"] = schedule },
+            ["tilt_series_alignment"] = new Dictionary<string, object> { ["batch_size"] = m.PatchBatch }
+        });
+    }
+    /// <summary>
+    /// Deletes what the aligners left in a series' tilt-stack folder, everything but the stack, its tilt angles and its
+    /// thumbnails, so that the alignment imported next is the one just made.
+    /// </summary>
+    private void DeleteAlignerFiles(string name)
+    {
+        string directory = Path.Combine(SeriesDirectory, TiltSeries.TiltStackDirName, name);
+        if (!Directory.Exists(directory)) return;
+        var keep = new HashSet<string>(StringComparer.Ordinal) { name + ".st", name + ".rawtlt", TiltSeries.TiltStackThumbnailDirName };
+        foreach (var entry in new DirectoryInfo(directory).EnumerateFileSystemInfos())
+            if (!keep.Contains(entry.Name)) { if (entry is DirectoryInfo folder) folder.Delete(true); else entry.Delete(); }
+    }
+    private static void DeleteFile(string path) { if (File.Exists(path)) File.Delete(path); }
+
+    private sealed record SeriesPlan(WarpTomoSeries Series, string Lane, string[] Stages, ulong ImportKey, IReadOnlyDictionary<string, ulong> Keys, SeriesKeyInputs Inputs);
+
+    /// <summary>
+    /// Issues the next batch of each imported series with pending stages, oldest import first, while its lane has room;
+    /// and the checkpoint's defocus handedness estimate once it is due. A batch's stages and those made from them are
+    /// forgotten as it is planned, since outside the lock its metadata is put back to its input's snapshot and the
+    /// files its stages make are deleted, so that only the batch's own results are taken. A snapshot that is gone or
+    /// unreadable makes that stage and those after it anew; a file-system error is tried again later.
+    /// </summary>
+    private void IssueSeriesTasks(CancellationToken token)
+    {
+        var plans = new List<SeriesPlan>(); (ulong Inputs, string[] Members)? hand = null; (WarpTomoSeries Series, ulong ImportKey)[] handMembers = []; int generation = 0; WarpTomoSettings settings;
+        lock (_sync)
+        {
+            settings = Settings; var chain = SeriesChain(settings);
+            var room = Lanes.ToDictionary(l => l.Name, l => Math.Max(4, 2 * (WorkerProcesses?.Invoke(l.Name) ?? 0) + 1) - _dispatchers[l.Name].InFlight.Values.Count(t => t is SeriesTask));
+            foreach (var s in _series.Where(s => s.State == WarpTomoSeriesState.Imported && s.ActiveStage.Length == 0 && s.PendingStages.Length > 0).OrderBy(s => s.ImportedAt))
+            {
+                var (lane, group) = StageLane(s.PendingStages[0]);
+                if (room[lane] <= 0) continue;
+                room[lane]--;
+                string[] stages = s.PendingStages.TakeWhile(stage => StageLane(stage).Group == group).ToArray();
+                plans.Add(new(s, lane, stages, s.Completed["import"], new Dictionary<string, ulong>(s.StageKeys), _keyInputs[s]));
+                var redo = chain.Redo(s.Completed, stages.ToHashSet());
+                if (redo.Count > 0) { s.Completed = s.Completed.Where(c => !redo.Contains(c.Key)).ToDictionary(c => c.Key, c => c.Value); _seriesChanged = true; }
+                if (stages.Contains("reconstruct")) s.TomogramPath = "";
+                if (stages.Contains("reconstruct") || stages.Contains("thumbnail")) s.ThumbnailPath = "";
+            }
+            if (_handDue is { } due && !_dispatchers[Live].InFlight.Values.Any(t => t is HandTask))
+            {
+                hand = due; generation = _checkpoint.Generation;
+                handMembers = due.Members.Select(name => _series.First(x => x.Name == name)).Select(x => (x, x.Completed["import"])).ToArray();
+            }
+            if (plans.Count > 0) _seriesViewDirty = true;
+        }
+        if (plans.Count == 0 && hand == null) return;
+        var options = SeriesOptions(settings);
+        var missing = new List<(WarpTomoSeries Series, ulong ImportKey, string Stage)>();
+        var failed = new List<(SeriesPlan Plan, string Error, bool Transient)>();
+        var ready = new List<(SeriesPlan Plan, TaskItem Item, SeriesTask Task)>();
+        foreach (var plan in plans)
+        {
+            token.ThrowIfCancellationRequested();
+            var s = plan.Series; string path = SeriesPath(s.Name), stackDirectory = Path.Combine(SeriesDirectory, TiltSeries.TiltStackDirName, s.Name);
+            try
+            {
+                if (StartsFrom(plan.Stages[0], plan.Inputs.MissApplied) is { } from)
+                {
+                    if (!File.Exists(SnapshotPath(s.Name, from))) { missing.Add((s, plan.ImportKey, from)); continue; }
+                    File.Copy(SnapshotPath(s.Name, from), SeriesXml(s.Name), true);
+                    TiltSeries series;
+                    // Metadata that cannot be read makes Warp look for the series' tilts in the .tomostar, which it has none of.
+                    try { series = new TiltSeries(path); series.ThrowIfMetaUnreadable(); }
+                    catch (Exception ex) when (ex is InvalidDataException or FileNotFoundException) { missing.Add((s, plan.ImportKey, from)); continue; }
+                    if (plan.Stages.Contains("miss") || plan.Stages.Contains("ctf"))
+                    {
+                        // MissAlignment, the CTF fit and everything after them take the defocus handedness from the metadata.
+                        series.AreAnglesInverted = plan.Inputs.Flipped!.Value;
+                        series.SaveMeta();
+                    }
+                }
+                var recon = ReconstructionOptions(options);
+                var outputs = new SeriesOutputs(MissResultPath(s.Name), Path.Combine(SeriesDirectory, TiltSeries.ToReconstructionTomogramPath(s.Name, recon.BinnedPixelSizeMean)),
+                    recon.PrepareDenoising ? [Path.Combine(SeriesDirectory, TiltSeries.ToReconstructionOddPath(s.Name, recon.BinnedPixelSizeMean)), Path.Combine(SeriesDirectory, TiltSeries.ToReconstructionEvenPath(s.Name, recon.BinnedPixelSizeMean))] : [],
+                    Path.Combine(SeriesDirectory, TiltSeries.ToReconstructionSlabThumbnailPath(s.Name, recon.BinnedPixelSizeMean)));
+                if (plan.Stages.Contains("stack")) { if (Directory.Exists(stackDirectory)) Directory.Delete(stackDirectory, true); }
+                else if (plan.Stages[0] == "align") DeleteAlignerFiles(s.Name);
+                if (plan.Stages.Contains("miss")) DeleteFile(outputs.MissResult);
+                if (plan.Stages.Contains("reconstruct")) foreach (string file in outputs.Halves.Append(outputs.Tomogram)) DeleteFile(file);
+                if (plan.Stages.Contains("reconstruct") || plan.Stages.Contains("thumbnail")) DeleteFile(outputs.Thumbnail);
+                string missConfig = "";
+                if (plan.Stages.Contains("miss"))
+                {
+                    string config = MissConfig(settings.MissAlignment, MissConfigDirectory); missConfig = MissConfigPath(config);
+                    if (!File.Exists(missConfig))
+                    {
+                        Directory.CreateDirectory(MissConfigDirectory);
+                        File.WriteAllText(missConfig + ".writing", config); File.Move(missConfig + ".writing", missConfig, true);
+                    }
+                }
+                var commands = new List<NamedSerializableObject>(); var stages = new List<TaskStage>();
+                foreach (string stage in plan.Stages)
+                {
+                    commands.Add(stage switch
+                    {
+                        "stack" => WorkerCommands.TomoStack(path, StackOptions(settings, options)),
+                        "align" => AlignCommand(path, settings, options, plan.Inputs),
+                        "miss" => WorkerCommands.TomoMissAlignment(path, MissAlignmentExecutable, missConfig, MissStackPixel(settings), ImportDimensions(settings), outputs.MissResult),
+                        "ctf" => WorkerCommands.TomoProcessCTF(path, options.GetProcessingMovieCTF()),
+                        "reconstruct" => WorkerCommands.TomoReconstruct(path, recon),
+                        "thumbnail" => WorkerCommands.TomoSlabThumbnails(path, recon.BinnedPixelSizeMean, SlabThumbnailPx,
+                            Math.Max(1, (int)Math.Round(SlabAngstrom / settings.Reconstruction.PixelSizeAngstrom))),
+                        _ => throw new InvalidOperationException("Unknown series stage " + stage)
+                    });
+                    commands.Add(WorkerCommands.WaitAsyncTasks());
+                    stages.Add(new(stage, plan.Keys[stage], commands.Count));
+                }
+                var item = new TaskItem { TaskId = $"{_runId}-{s.Name}-{plan.Stages[0]}-{Guid.NewGuid():N}", Stage = plan.Stages[0], RequiresGpu = true, Main = [.. commands], MaxRuntimeSeconds = SeriesTaskSeconds };
+                item.ComputeInitFingerprint();
+                ready.Add((plan, item, new(s, [.. stages], plan.ImportKey, outputs, settings)));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { failed.Add((plan, "The series' files could not be prepared: " + ex.Message, true)); }
+            catch (Exception ex) when (ex is not OperationCanceledException) { failed.Add((plan, ex.Message, false)); }
+        }
+        TaskItem handItem = null;
+        if (hand is { } h)
+        {
+            string output = HandOutputPath(generation, h.Inputs), inputs = HandName(generation, h.Inputs);
+            try
+            {
+                // Each member's alignment with the axis fixed as it was made, whatever its later stages wrote since, under the
+                // member's own name, which the estimate takes as the series'.
+                if (Directory.Exists(inputs)) Directory.Delete(inputs, true);
+                Directory.CreateDirectory(inputs); DeleteFile(output);
+                var members = new List<string>();
+                foreach (var (member, importKey) in handMembers)
+                {
+                    if (!File.Exists(SnapshotPath(member.Name, "align"))) { missing.Add((member, importKey, "align")); continue; }
+                    File.Copy(SnapshotPath(member.Name, "align"), Path.Combine(inputs, member.Name + ".xml"));
+                    members.Add(Path.Combine(inputs, member.Name + ".tomostar"));
+                }
+                if (members.Count == h.Members.Length)
+                {
+                    handItem = new TaskItem
+                    {
+                        TaskId = $"{_runId}-checkpoint-{generation}-{Guid.NewGuid():N}", Stage = "handedness", RequiresGpu = false, MaxRuntimeSeconds = HandTaskSeconds,
+                        Main = [WorkerCommands.EstimateDefocusHand([.. members], ImportDimensions(settings), output)]
+                    };
+                    handItem.ComputeInitFingerprint();
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { _logger.Warning(ex, "Warp Tomo could not prepare the defocus handedness estimate"); }
+        }
+        lock (_sync)
+        {
+            token.ThrowIfCancellationRequested();
+            var chain = SeriesChain(Settings); DateTime now = Clock();
+            bool Current(WarpTomoSeries s, ulong importKey) => _series.Contains(s) && s.Completed.TryGetValue("import", out ulong import) && import == importKey;
+            foreach (var (s, importKey, stage) in missing)
+            {
+                if (!Current(s, importKey)) continue;
+                var redo = chain.Redo(s.Completed, new HashSet<string> { stage });
+                s.Completed = s.Completed.Where(c => !redo.Contains(c.Key)).ToDictionary(c => c.Key, c => c.Value);
+                _logger.Warning("Warp Tomo series {Series}: the {Stage} metadata is gone or unreadable; {Redo} are made anew", s.Name, stage, string.Join(", ", redo));
+                _seriesChanged = true;
+            }
+            foreach (var (plan, error, transient) in failed)
+            {
+                var s = plan.Series; string stage = plan.Stages[0];
+                if (!Current(s, plan.ImportKey) || !s.StageKeys.TryGetValue(stage, out ulong key) || key != plan.Keys[stage]) continue;
+                s.StageFailure = new(stage, key, error, transient ? now + StageRetryInterval : null);
+                _logger.Warning("Warp Tomo series {Series}: {Stage} could not be issued: {Error}", s.Name, stage, error);
+                _seriesChanged = true;
+            }
+            foreach (var (plan, item, task) in ready)
+            {
+                var s = plan.Series;
+                if (!Current(s, plan.ImportKey) || s.ActiveStage.Length > 0 || !plan.Stages.All(stage => s.StageKeys.TryGetValue(stage, out ulong key) && key == plan.Keys[stage])) continue;
+                _dispatchers[plan.Lane].Enqueue(item, task);
+                s.ActiveStage = string.Join(" → ", plan.Stages.Select(SeriesStageLabel));
+            }
+            if (handItem != null && hand is { } issued && _handDue is { } due && due.Inputs == issued.Inputs && _checkpoint.Generation == generation)
+                _dispatchers[Live].Enqueue(handItem, new HandTask(generation, issued.Inputs, HandOutputPath(generation, issued.Inputs)));
+            DecideSeries(now);
+        }
+    }
+
+    /// <summary>
+    /// What the session read of one finished stage of a series task; a stage with <see cref="Error"/> failed, and a
+    /// <see cref="Transient"/> failure is made again after <see cref="StageRetryInterval"/>.
+    /// </summary>
+    private sealed record StageOutcome(TaskStage Stage, string Error, bool Transient = false, double? AxisDegrees = null, string AxisProblem = "", WarpTomoMissOutcome Miss = null);
+
+    /// <summary>
+    /// Collects the series and checkpoint tasks workers finished: what each stage left is read and checked outside the
+    /// lock (the alignment imported into the metadata, each stage's snapshot kept), then recorded under the key it was
+    /// issued with, unless the series was imported anew meanwhile. A failed stage is kept with its key and holds the
+    /// stages after it. MissAlignment's own failure (the tool exited with an error, or left no usable refinement) is
+    /// its result: done with a warning, and the series goes on from its alignment.
+    /// </summary>
+    private void CollectSeriesTasks(CancellationToken token)
+    {
+        foreach (var dispatcher in _dispatchers.Values)
+        {
+            KeyValuePair<string, LaneTask>[] pending;
+            lock (_sync) pending = dispatcher.InFlight.Where(p => p.Value is SeriesTask or HandTask).ToArray();
+            foreach (var (id, task, success, record, unreadable, recordFile) in dispatcher.Collect(pending, 16, token))
+            {
+                bool current;
+                lock (_sync)
+                {
+                    if (!dispatcher.InFlight.ContainsKey(id)) continue;
+                    current = task is not SeriesTask st || _series.Contains(st.Series) && st.Series.Completed.TryGetValue("import", out ulong import) && import == st.ImportKey;
+                }
+                int finished = success ? int.MaxValue : record?.CompletedCommands ?? 0;
+                string error = success ? null : unreadable != null ? "The worker's record of the failed task cannot be read: " + unreadable.Message : record?.Error ?? "Worker task exhausted retries.";
+                List<StageOutcome> outcomes = null; DefocusHandEstimate estimate = null;
+                if (current && task is SeriesTask series) outcomes = ReadSeriesStages(series, finished, error);
+                if (task is HandTask hand && error == null)
+                    try { estimate = DefocusHandEstimate.Load(hand.Output) ?? throw new InvalidDataException("The estimate is empty."); }
+                    catch (Exception ex) when (ex is not OperationCanceledException) { error = "The defocus handedness estimate cannot be read: " + ex.Message; }
+                lock (_sync)
+                {
+                    try
+                    {
+                        if (task is SeriesTask st) ApplySeriesStages(st, outcomes);
+                        else if (task is HandTask h) ApplyHandedness(h, estimate, error);
+                    }
+                    finally
+                    {
+                        dispatcher.Remove(id); _stateFile.DeleteAfterSave(recordFile);
+                        if (success) _stateFile.DeleteAfterSave(dispatcher.LogFile(id));
+                        _seriesChanged = true; DecideSeries(Clock());
+                    }
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Outside the lock: checks and takes in each stage the task finished, in order, up to the first that failed. A
+    /// file-system error is transient; a result the worker did not leave is not.
+    /// </summary>
+    private List<StageOutcome> ReadSeriesStages(SeriesTask task, int finished, string error)
+    {
+        var outcomes = new List<StageOutcome>(); string name = task.Series.Name, path = SeriesPath(name);
+        static InvalidDataException NotWritten(string what) => new("The worker did not write " + what + ".");
+        foreach (var stage in task.Stages)
+        {
+            if (stage.End > finished) { outcomes.Add(new(stage, error)); break; }
+            try
+            {
+                switch (stage.Stage)
+                {
+                    case "stack":
+                        if (!File.Exists(new TiltSeries(path).TiltStackPath)) throw NotWritten("the tilt stack");
+                        SaveSnapshot(name, "stack"); outcomes.Add(new(stage, null)); break;
+                    case "align":
+                        var (axis, problem) = ImportAlignment(path, task.Settings);
+                        SaveSnapshot(name, "align");
+                        if (task.Settings.Alignment.DeleteIntermediateFiles)
+                            try { DeleteAlignerFiles(name); }
+                            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { _logger.Warning(ex, "Warp Tomo could not delete the aligner's files of {Series}", name); }
+                        outcomes.Add(new(stage, null, AxisDegrees: axis, AxisProblem: problem ?? "")); break;
+                    case "miss":
+                        var result = MissAlignmentResult.Load(task.Outputs.MissResult) ?? throw new InvalidDataException("MissAlignment's result is empty.");
+                        var miss = new WarpTomoMissOutcome(result.StepsTotal, result.StepsFailed, result.FailedSteps, result.MedianCorrectionAngstrom, result.Error ?? "");
+                        if (miss.Error.Length == 0) SaveSnapshot(name, "miss");
+                        outcomes.Add(new(stage, null, Miss: miss)); break;
+                    case "ctf":
+                        var series = new TiltSeries(path); series.ThrowIfMetaUnreadable();
+                        if (series.OptionsCTF == null) throw NotWritten("the tilt-series CTF");
+                        SaveSnapshot(name, "ctf"); outcomes.Add(new(stage, null)); break;
+                    case "reconstruct":
+                        if (!File.Exists(task.Outputs.Tomogram)) throw NotWritten("the tomogram");
+                        if (task.Outputs.Halves.FirstOrDefault(h => !File.Exists(h)) is { } half) throw NotWritten("the half-tomogram " + Path.GetFileName(half));
+                        outcomes.Add(new(stage, null)); break;
+                    case "thumbnail":
+                        if (!File.Exists(task.Outputs.Thumbnail)) throw NotWritten("the slab thumbnail");
+                        outcomes.Add(new(stage, null)); break;
+                }
+            }
+            catch (Exception ex) when (ex is IOException and not FileNotFoundException and not DirectoryNotFoundException or UnauthorizedAccessException) { outcomes.Add(new(stage, ex.Message, Transient: true)); break; }
+            catch (Exception ex) when (ex is not OperationCanceledException) { outcomes.Add(new(stage, ex.Message)); break; }
+        }
+        return outcomes;
+    }
+
+    /// <summary>
+    /// Imports what the aligner left in the tilt-stack folder into the series' metadata, as the alignment commands do
+    /// after their tasks, and returns the axis it found. The import reads the detector size from the first tilt's
+    /// average, through the data folder relative to the space, so that folder is given in full meanwhile.
+    /// </summary>
+    private (double? Axis, string Problem) ImportAlignment(string path, WarpTomoSettings settings)
+    {
+        var series = new TiltSeries(path); series.ThrowIfMetaUnreadable();
+        var processing = SeriesOptions(settings); var stack = StackOptions(settings, processing);
+        var options = (ProcessingOptionsTomoImportAlignments)processing.FillTomoProcessingBase(new ProcessingOptionsTomoImportAlignments());
+        options.MinFOV = settings.Alignment.MinFieldOfViewPercent / 100; options.BinTimes = stack.BinTimes;
+        string dataDirectory = series.DataDirectoryName;
+        series.DataDirectoryName = Path.GetFullPath(Path.Combine(Identity.SpaceDirectory, series.DataOrProcessingDirectoryName));
+        try { series.ImportAlignments(options); }
+        finally { series.DataDirectoryName = dataDirectory; }
+        series.SaveMeta();
+        return TiltAxisConsensus.MemberAxis(series);
+    }
+
+    /// <summary>Under the lock: records what a series task made, unless the series was imported anew since it was issued.</summary>
+    private void ApplySeriesStages(SeriesTask task, List<StageOutcome> outcomes)
+    {
+        var s = task.Series; s.ActiveStage = ""; _seriesViewDirty = true;
+        if (outcomes == null || !_series.Contains(s) || !s.Completed.TryGetValue("import", out ulong import) || import != task.ImportKey) return;
+        var completed = new Dictionary<string, ulong>(s.Completed); DateTime now = Clock();
+        foreach (var outcome in outcomes)
+        {
+            var stage = outcome.Stage;
+            if (outcome.Error != null)
+            {
+                s.StageFailure = new(stage.Stage, stage.Key, outcome.Error, outcome.Transient ? now + StageRetryInterval : null);
+                _logger.Warning("Warp Tomo series {Series}: {Stage} failed: {Error}", s.Name, stage.Stage, outcome.Error);
+                break;
+            }
+            completed[stage.Stage] = stage.Key;
+            if (s.StageFailure?.Stage == stage.Stage) s.StageFailure = null;
+            switch (stage.Stage)
+            {
+                case "align": s.AlignedAt = now; s.AlignedAxisDegrees = outcome.AxisDegrees; s.AlignedAxisProblem = outcome.AxisProblem; break;
+                case "miss": s.Miss = outcome.Miss; break;
+                case "reconstruct": s.TomogramPath = task.Outputs.Tomogram; break;
+                case "thumbnail": s.ThumbnailPath = task.Outputs.Thumbnail; break;
+            }
+        }
+        s.Completed = completed; LastResultAt = now;
+    }
+
+    /// <summary>Makes the series' failed stage again with its current inputs.</summary>
+    public void RetrySeriesStage(string series)
+    {
+        lock (_sync)
+        {
+            var s = SeriesNamed(series);
+            if (s.StageFailure == null) throw new InvalidOperationException($"No stage of {series} failed.");
+            s.StageFailure = null; _seriesChanged = _seriesViewDirty = true; Commanded();
+        }
+        Publish();
+    }
+
+    /// <summary>Under the lock: takes back the series' waiting tasks; false while a worker holds one.</summary>
+    private bool WithdrawSeriesTasks(WarpTomoSeries s)
+    {
+        foreach (var dispatcher in _dispatchers.Values) dispatcher.Withdraw(t => t is SeriesTask task && task.Series == s);
+        if (_dispatchers.Values.Any(d => d.InFlight.Values.Any(t => t is SeriesTask task && task.Series == s))) return false;
+        s.ActiveStage = ""; _seriesViewDirty = true;
+        return true;
+    }
+
+    /// <summary>Under the lock: forgets what the stages after the import made of a series whose mdoc now lists other files.</summary>
+    private static void ClearSeriesResults(WarpTomoSeries s)
+    {
+        s.AlignedAt = null; s.AlignedAxisDegrees = null; s.AlignedAxisProblem = ""; s.Miss = null; s.StageFailure = null; s.TomogramPath = s.ThumbnailPath = "";
+    }
+}

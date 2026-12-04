@@ -87,4 +87,67 @@ public sealed record WarpTomoSessionSummary(int Tilts, int Processed, int Pendin
 internal sealed record WarpTomoState(int Schema, WarpTomoSettings Settings, IReadOnlyList<WarpTomoTilt> Tilts,
     IReadOnlyList<WarpTomoMdoc> Mdocs, ReferenceRevision GainRevision, ReferenceRevision DefectsRevision,
     DateTime? LastInputAt, DateTime? LastResultAt, string ModelPath, int Model, int ModelRedoFloor, PendingTraining PendingTraining,
-    IReadOnlyList<WarpTomoSeries> Series);
+    IReadOnlyList<WarpTomoSeries> Series, WarpTomoCheckpointState Checkpoint);
+
+/// <summary>
+/// The tilt axis &amp; defocus handedness checkpoint as estimated so far. <see cref="Generation"/> counts its restarts: an
+/// estimate made for an earlier one is dropped. <see cref="Basis"/> is the fingerprint of the axis settings it was
+/// estimated under (source, known axis, starting axis); a new one restarts it.
+/// </summary>
+public sealed record WarpTomoCheckpointState
+{
+    public int Generation { get; set; }
+    public ulong? Basis { get; set; }
+    /// <summary>The series the estimates are made from, by name, in the order they joined.</summary>
+    public IReadOnlyList<string> Members { get; set; } = [];
+    /// <summary>The members before Re-estimate, which this restart takes only after every other imported series.</summary>
+    public IReadOnlyList<string> Previous { get; set; } = [];
+    /// <summary>The members' consensus tilt axis, °; null until estimated, or with <see cref="AxisProblem"/>.</summary>
+    public double? AxisDegrees { get; set; }
+    public IReadOnlyList<WarpTomoAxisMember> AxisMembers { get; set; } = [];
+    /// <summary>Why the members give no consensus axis; "" otherwise.</summary>
+    public string AxisProblem { get; set; } = "";
+    /// <summary>The latest defocus handedness estimate; null before the first.</summary>
+    public WarpTomoHandednessEstimate Handedness { get; set; }
+    /// <summary>Why the estimate for the members' data of <see cref="HandednessErrorInputs"/> failed; "" otherwise.</summary>
+    public string HandednessError { get; set; } = "";
+    public ulong? HandednessErrorInputs { get; set; }
+}
+
+/// <summary>One member's tilt axis, °, and its signed difference from the consensus; or why it has none.</summary>
+public sealed record WarpTomoAxisMember(string Series, double? AxisDegrees, double? DeviationDegrees, string MissingReason);
+
+/// <summary>
+/// A defocus handedness estimate: <see cref="Flipped"/> null when undecided; the pooled slope k with its standard error
+/// and how many usable members agree with its sign. <see cref="Inputs"/> is the fingerprint of the members' data it was
+/// made from.
+/// </summary>
+public sealed record WarpTomoHandednessEstimate(bool? Flipped, double? Slope, double? SlopeStandardError, int? AgreeingMembers, int UsableMembers, ulong Inputs);
+
+[JsonConverter(typeof(JsonStringEnumConverter<WarpTomoCheckpointPhase>))]
+public enum WarpTomoCheckpointPhase
+{
+    /// <summary>Both values are known from the settings; nothing is estimated and nothing holds.</summary>
+    Manual,
+    /// <summary>Fewer members than the estimate needs have aligned: with a search for an estimated axis, else with the known one.</summary>
+    Collecting,
+    /// <summary>The members are in; the estimates are being made.</summary>
+    Estimating,
+    /// <summary>Both values are there.</summary>
+    Settled,
+    /// <summary>The members give no consensus axis, or the defocus handedness is undecided: set the value as known, or re-estimate from other series.</summary>
+    NeedsInput,
+    /// <summary>The defocus handedness estimate failed for the members' current data; it can be tried again on its own.</summary>
+    Failed
+}
+
+/// <summary>
+/// The checkpoint as published: its phase, members collected of those needed, the values series use (null while
+/// unavailable), and whether series are held after alignment. <see cref="HandednessStale"/> marks a settled checkpoint
+/// whose defocus handedness is estimated again because a member's data changed.
+/// </summary>
+public sealed record WarpTomoCheckpointStatus(WarpTomoCheckpointPhase Phase, int Collected, int Needed, double? AxisDegrees, bool? Flipped,
+    bool HandednessStale, bool Holds, string Problem, WarpTomoCheckpointState State)
+{
+    public static readonly WarpTomoCheckpointStatus Unknown = new(WarpTomoCheckpointPhase.Collecting, 0, 0, null, null, false, true, "", new());
+}

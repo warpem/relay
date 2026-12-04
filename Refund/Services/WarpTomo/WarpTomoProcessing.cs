@@ -15,7 +15,7 @@ public sealed partial class WarpTomoSession
     /// <summary>The tilt stages in order, each with the stages its results are made from; their keys follow these inputs.</summary>
     private static readonly (string Stage, string[] Inputs)[] TiltStages = [("motion", []), ("average", ["motion"]), ("ctf", ["motion"])];
     private readonly StageChain _stages;
-    private readonly Dictionary<string, TaskDispatcher<TiltTask>> _dispatchers = [];
+    private readonly Dictionary<string, TaskDispatcher<LaneTask>> _dispatchers = [];
     private readonly ModelVersions _models;
     private readonly FileListing<WarpTomoTilt> _movieListing;
     private readonly FileListing<WarpTomoMdoc> _mdocListing;
@@ -27,10 +27,12 @@ public sealed partial class WarpTomoSession
     /// <summary>Worker processes each lane's pool runs, by lane name; the task window grows with it so none of them waits for work.</summary>
     public Func<string, int> WorkerProcesses { get; set; }
 
-    /// <summary>A stage a tilt's task finishes, with the key it is recorded under; End is the number of task commands that finish it.</summary>
-    internal sealed record TiltStage(string Stage, ulong Key, int End);
+    /// <summary>What a lane's in-flight task was issued for.</summary>
+    internal abstract record LaneTask;
+    /// <summary>A stage a task finishes, with the key it is recorded under; End is the number of task commands that finish it.</summary>
+    internal sealed record TaskStage(string Stage, ulong Key, int End);
     /// <summary>A tilt's task, with the raw movie's size and time it was issued for, and whether its average exports halves.</summary>
-    internal sealed record TiltTask(int Tilt, TiltStage[] Stages, long SourceLength, long SourceWriteTicks, bool Halves);
+    internal sealed record TiltTask(int Tilt, TaskStage[] Stages, long SourceLength, long SourceWriteTicks, bool Halves) : LaneTask;
 
     /// <summary>The fixed per-tilt CTF grid, nodes along X and Y.</summary>
     internal const int CtfGrid = 2;
@@ -163,8 +165,10 @@ public sealed partial class WarpTomoSession
                     ReadMdocs(token);
                     MeasureTilts(token);
                     CollectCompletions(token);
+                    CollectSeriesTasks(token);
                     lock (_sync) { token.ThrowIfCancellationRequested(); IssueTasks(token); DecideSeries(Clock()); }
                     ImportSeries(token);
+                    IssueSeriesTasks(token);
                     lock (_sync)
                     {
                         token.ThrowIfCancellationRequested();
@@ -191,16 +195,21 @@ public sealed partial class WarpTomoSession
         finally
         {
             foreach (var dispatcher in _dispatchers.Values) dispatcher.Stop();
-            var unclaimed = new List<(TaskDispatcher<TiltTask> Dispatcher, string[] Ids)>();
+            var unclaimed = new List<(TaskDispatcher<LaneTask> Dispatcher, string[] Ids)>();
             lock (_sync)
             {
                 Running = false; _movieListing.EndPass(); _mdocListing.EndPass(); _toAdd.Clear();
                 foreach (var dispatcher in _dispatchers.Values)
                 {
-                    foreach (var task in dispatcher.InFlight.Values) { _tilts[task.Tilt].ActiveStage = ""; _changedRows.Add(task.Tilt); }
+                    foreach (var task in dispatcher.InFlight.Values)
+                        switch (task)
+                        {
+                            case TiltTask tilt: _tilts[tilt.Tilt].ActiveStage = ""; _changedRows.Add(tilt.Tilt); break;
+                            case SeriesTask series: series.Series.ActiveStage = ""; _seriesViewDirty = true; break;
+                        }
                     unclaimed.Add((dispatcher, dispatcher.Clear()));
                 }
-                _runCancellation.Dispose(); _runCancellation = null; RefreshStates(); Save();
+                _runCancellation.Dispose(); _runCancellation = null; RefreshStates(); DecideSeries(Clock()); Save();
             }
             foreach (var (dispatcher, ids) in unclaimed) dispatcher.WithdrawUnclaimed(ids);
             await SaveAsync(); Publish();
@@ -424,10 +433,11 @@ public sealed partial class WarpTomoSession
         var live = _dispatchers[Live];
         // Each worker process holds one task: twice as many keep its read-ahead busy.
         int window = Math.Max(64, 2 * (WorkerProcesses?.Invoke(Live) ?? 0) + 1), perTick = Math.Max(16, window / 4), submitted = 0;
+        int inFlight = live.InFlight.Values.Count(task => task is TiltTask);
         bool halves = ExportsHalves(Settings);
         foreach (var t in _tilts)
         {
-            if (live.InFlight.Count >= window || submitted >= perTick) break;
+            if (inFlight + submitted >= window || submitted >= perTick) break;
             token.ThrowIfCancellationRequested();
             if (t.Failed || !t.InputReady || t.WidthPx == 0 || t.ActiveStage.Length > 0) continue;
             string[] stages = PendingStages(t); if (stages.Length == 0) continue;
@@ -442,7 +452,7 @@ public sealed partial class WarpTomoSession
             }).ToArray());
             var task = MovieCommands.Task($"{_runId}-{t.Index:D8}-{stages[0]}-{Guid.NewGuid():N}", stages[0], processing, _gainRevision?.Token, _defectsRevision?.Token, commands);
             task.MaxRuntimeSeconds = WarpSession.MovieTaskSeconds(stages.Length);
-            live.Enqueue(task, new(t.Index, stages.Select((stage, i) => new TiltStage(stage, keys[stage], ends[i])).ToArray(), t.SourceLength, t.SourceWriteTicks, halves));
+            live.Enqueue(task, new TiltTask(t.Index, stages.Select((stage, i) => new TaskStage(stage, keys[stage], ends[i])).ToArray(), t.SourceLength, t.SourceWriteTicks, halves));
             t.ActiveStage = string.Join(" → ", stages.Select(StageLabel)); _changedRows.Add(t.Index); submitted++;
         }
     }
@@ -452,11 +462,16 @@ public sealed partial class WarpTomoSession
     {
         foreach (var dispatcher in _dispatchers.Values)
         {
-            KeyValuePair<string, TiltTask>[] pending; Dictionary<string, string> inputs;
-            lock (_sync) { pending = dispatcher.InFlight.ToArray(); inputs = pending.ToDictionary(p => p.Key, p => _tilts[p.Value.Tilt].InputPath); }
-            // Read before taking the lock: a failed task's record, and the raw movie's size and time.
-            foreach (var (id, task, success, record, unreadable, recordFile) in dispatcher.Collect(pending, 16, token))
+            KeyValuePair<string, LaneTask>[] pending; Dictionary<string, string> inputs;
+            lock (_sync)
             {
+                pending = dispatcher.InFlight.Where(p => p.Value is TiltTask).ToArray();
+                inputs = pending.ToDictionary(p => p.Key, p => _tilts[((TiltTask)p.Value).Tilt].InputPath);
+            }
+            // Read before taking the lock: a failed task's record, and the raw movie's size and time.
+            foreach (var (id, laneTask, success, record, unreadable, recordFile) in dispatcher.Collect(pending, 16, token))
+            {
+                var task = (TiltTask)laneTask;
                 var found = FileStats.Of(new FileInfo(inputs[id]));
                 lock (_sync)
                 {

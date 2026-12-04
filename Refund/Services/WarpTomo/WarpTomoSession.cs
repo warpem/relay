@@ -123,6 +123,7 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
                 _mdocsChanged = true;
                 _series.AddRange((saved.Series ?? []).Select(x => MapPaths(x, Restore)));
                 foreach (var x in _series) _seriesByMdoc[x.MdocPath] = x;
+                _checkpoint = saved.Checkpoint ?? throw new InvalidDataException("The Warp Tomo session state has no checkpoint.");
                 _gainRevision = saved.GainRevision; _defectsRevision = saved.DefectsRevision;
                 LastInputAt = saved.LastInputAt; LastResultAt = saved.LastResultAt;
                 _models.Version = saved.Model; _models.CurrentFile = Restore(saved.ModelPath ?? ""); _models.RedoFloor = saved.ModelRedoFloor;
@@ -219,7 +220,10 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
         ProcessingPath = map(t.ProcessingPath), MetadataPath = map(t.MetadataPath), AveragePath = map(t.AveragePath), ThumbnailPath = map(t.ThumbnailPath)
     };
     /// <summary>The series with the session's files for it mapped; its mdoc stays as it is.</summary>
-    private static WarpTomoSeries MapPaths(WarpTomoSeries s, Func<string, string> map) => s with { TomostarPath = map(s.TomostarPath), MetadataPath = map(s.MetadataPath) };
+    private static WarpTomoSeries MapPaths(WarpTomoSeries s, Func<string, string> map) => s with
+    {
+        TomostarPath = map(s.TomostarPath), MetadataPath = map(s.MetadataPath), TomogramPath = map(s.TomogramPath), ThumbnailPath = map(s.ThumbnailPath)
+    };
     private void WriteSummary()
     {
         string path = Path.Combine(Identity.SessionDirectory, SummaryFile), temporary = path + ".writing";
@@ -232,7 +236,7 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
         {
             CountChangedRows(); PublishRows();
             return new WarpTomoState(1, Settings, _view, _mdocView, _gainRevision, _defectsRevision, LastInputAt, LastResultAt,
-                _models.CurrentFile, _models.Version, _models.RedoFloor, _models.Pending, _seriesView);
+                _models.CurrentFile, _models.Version, _models.RedoFloor, _models.Pending, _seriesView, _checkpoint with { });
         }, saved =>
         {
             // The session's own files are saved relative to its folder, so the state holds when the space moves.
@@ -269,7 +273,7 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
             return $"Frame skips count EER frame groups: skipping {mc.SkipFirstGroups + mc.SkipLastGroups} of {m.EerFrameGroups} leaves none.";
         if (mc.ManualMotionGrid && (mc.MotionGridX < 1 || mc.MotionGridY < 1 || mc.MotionGridTime < 1)) return "Motion grid node counts must be at least 1.";
         if (mc.MotionHighResolutionAngstrom <= 0 || mc.MotionLowResolutionAngstrom <= mc.MotionHighResolutionAngstrom) return "The motion low-resolution limit must be coarser than the high-resolution limit.";
-        if (mc.CtfHighResolutionAngstrom < 2 * target) return $"The CTF high-resolution limit must be at least Nyquist: {2 * target:0.###} Å at the binned pixel size.";
+        if (BeyondNyquist("CTF", mc.CtfHighResolutionAngstrom, target) is { } ctf) return ctf;
         if (mc.CtfLowResolutionAngstrom <= mc.CtfHighResolutionAngstrom) return "The CTF low-resolution limit must be coarser than the high-resolution limit.";
         if (mc.DefocusMinMicrometer < 0 || mc.DefocusMaxMicrometer <= mc.DefocusMinMicrometer) return "The defocus search range must be positive and increasing.";
         if (mc.CtfWindowPx < 64) return "The CTF window must be at least 64 px.";
@@ -285,8 +289,29 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
         // the space: only workers, which run in the space, find it.
         if (i.MinUsableTilts < 1) return "A series needs at least one usable tilt.";
         if (i.TomogramXAngstrom is <= 0 || i.TomogramYAngstrom is <= 0 || i.TomogramZAngstrom is <= 0) return "The tomogram dimensions must be positive.";
+        var a = s.Alignment;
+        if (a.AlignmentPixelSizeAngstrom < target) return $"The alignment pixel size must be at least the binned pixel size, {target:0.###} Å.";
+        if (a.MinFieldOfViewPercent is < 0 or > 100) return "The minimum field of view is a percentage from 0 to 100.";
+        if (a.ExpectedThicknessAngstrom is <= 0) return "The expected sample thickness must be positive.";
+        if (a.LocalPatchesX is < 1 || a.LocalPatchesY is < 1 || a.LocalPatchesX.HasValue != a.LocalPatchesY.HasValue) return "Local alignment patches need at least 1 along X and Y, or none along both.";
+        if (a.Aligner == WarpTomoAligner.EtomoPatchTracking && a.PatchSizeAngstrom <= 0) return "The patch size must be positive.";
+        if (a.Aligner == WarpTomoAligner.EtomoFiducials && (a.FiducialDiameterNanometer <= 0 || a.Fiducials < 1)) return "Set the fiducials' diameter and how many to track.";
+        var cp = s.Checkpoint;
+        if (cp.SeriesForEstimate < 1) return "The checkpoint estimates from at least one series.";
+        if (cp.TiltAxis == WarpTomoAxisSource.Known && cp.KnownAxisDegrees is null) return "Set the known tilt axis.";
+        var ma = s.MissAlignment;
+        if (ma.WarpGridX < 1 || ma.WarpGridY < 1) return "MissAlignment's warp grid needs at least 1 node along X and Y.";
+        if (ma.PatchBatch < 1) return "MissAlignment's patch batch must be at least 1.";
+        var sc = s.SeriesCtf;
+        if (BeyondNyquist("tilt-series CTF", sc.HighResolutionAngstrom, target) is { } seriesCtf) return seriesCtf;
+        if (sc.LowResolutionAngstrom <= sc.HighResolutionAngstrom) return "The tilt-series CTF low-resolution limit must be coarser than the high-resolution limit.";
+        if (sc.DefocusMinMicrometer < 0 || sc.DefocusMaxMicrometer <= sc.DefocusMinMicrometer) return "The tilt-series defocus search range must be positive and increasing.";
+        if (sc.WindowPx < 128) return "The tilt-series CTF window must be at least 128 px.";
+        if (s.Reconstruction.PixelSizeAngstrom < target) return $"The reconstruction pixel size must be at least the binned pixel size, {target:0.###} Å.";
         return null;
     }
+    private static string BeyondNyquist(string fit, decimal highResolutionAngstrom, decimal binnedPixelAngstrom) =>
+        highResolutionAngstrom < 2 * binnedPixelAngstrom ? $"The {fit} high-resolution limit must be at least Nyquist: {2 * binnedPixelAngstrom:0.###} Å at the binned pixel size." : null;
 
     public void Dispose()
     {

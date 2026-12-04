@@ -144,6 +144,8 @@ public sealed class WarpTomoJobTests : IDisposable
         // Nyquist at 4 Å is 8 Å; the default 7 Å limit is finer.
         Assert.StartsWith("The CTF high-resolution limit must be at least Nyquist", _job.ValidateInputs()[nameof(WarpTomoJob.Settings)]);
         _job.Settings = _job.Settings with { MotionAndCtf = _job.Settings.MotionAndCtf with { CtfHighResolutionAngstrom = 8 } };
+        Assert.StartsWith("The tilt-series CTF high-resolution limit must be at least Nyquist", _job.ValidateInputs()[nameof(WarpTomoJob.Settings)]);
+        _job.Settings = _job.Settings with { SeriesCtf = _job.Settings.SeriesCtf with { HighResolutionAngstrom = 8 } };
         Assert.False(_job.ValidateInputs().ContainsKey(nameof(WarpTomoJob.Settings)));
     }
 

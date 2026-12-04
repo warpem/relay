@@ -24,14 +24,12 @@ public sealed record TiltAxisConsensus(double? AxisDegrees, string? MissingReaso
     public const double DisagreementDegrees = 90;
 
     /// <summary>
-    /// Each member's axis is the mean of its tilts' axis angles, as the aligners compute it. The consensus is the direction
-    /// of the geometric median of the members' unit axis vectors (the mean for 3 members or fewer, where a median is not
-    /// robust). Axes are 360°-periodic: with the tilt-angle sign fixed, axes 180° apart are opposite rotation senses, so
-    /// they are not merged.
+    /// The consensus of the members' axes as <see cref="MemberAxis"/> gives them: the direction of the geometric median of
+    /// their unit axis vectors (the mean for 3 members or fewer, where a median is not robust). Axes are 360°-periodic:
+    /// with the tilt-angle sign fixed, axes 180° apart are opposite rotation senses, so they are not merged.
     /// </summary>
-    public static TiltAxisConsensus Estimate(IReadOnlyList<TiltSeries> members)
+    public static TiltAxisConsensus Estimate(IReadOnlyList<(double? Axis, string? Reason)> axes)
     {
-        var axes = members.Select(MemberAxis).ToArray();
         var vectors = axes.Where(a => a.Axis.HasValue)
                           .Select(a => new float2((float)Math.Cos(a.Axis!.Value * Math.PI / 180), (float)Math.Sin(a.Axis.Value * Math.PI / 180)))
                           .ToArray();
@@ -55,14 +53,25 @@ public sealed record TiltAxisConsensus(double? AxisDegrees, string? MissingReaso
                                                     : new TiltAxisMember(null, null, a.Reason)).ToArray());
     }
 
-    private static (double? Axis, string? Reason) MemberAxis(TiltSeries series)
+    /// <summary>A series' axis: the circular mean of its used tilts' axis angles; or why it has none.</summary>
+    internal static (double? Axis, string? Reason) MemberAxis(TiltSeries series)
     {
         if (series.TiltAxisAngles == null || series.TiltAxisAngles.Length == 0)
             return (null, "The tilt series has no tilts.");
-        double mean = series.TiltAxisAngles.Average(a => (double)a);
-        if (!double.IsFinite(mean))
+        var used = series.TiltAxisAngles.Where((_, t) => t < series.UseTilt.Length && series.UseTilt[t]).Select(a => (double)a).ToArray();
+        if (used.Length == 0)
+            return (null, "The tilt series uses no tilt.");
+        if (used.Any(a => !double.IsFinite(a)))
             return (null, "The tilt series has non-finite tilt axis angles.");
-        return (WrapDegrees(mean), null);
+        return CircularMeanDegrees(used) is { } mean ? (mean, null) : (null, "The tilt series' axis angles cancel out.");
+    }
+
+    /// <summary>The direction of the mean of the angles' unit vectors, ° within (−180, 180]; null for none, or when they cancel.</summary>
+    internal static double? CircularMeanDegrees(IReadOnlyCollection<double> degrees)
+    {
+        if (degrees.Count == 0) return null;
+        double x = degrees.Average(a => Math.Cos(a * Math.PI / 180)), y = degrees.Average(a => Math.Sin(a * Math.PI / 180));
+        return Math.Sqrt(x * x + y * y) < 1e-6 ? null : WrapDegrees(Math.Atan2(y, x) * 180 / Math.PI);
     }
 
     /// <summary>Wraps an angle to (−180, 180].</summary>

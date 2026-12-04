@@ -92,4 +92,72 @@ public sealed class WarpTomoStageTests
         var eer = Base with { Input = Base.Input with { MoviePattern = "*.eer" } };
         Assert.NotEqual(Keys(eer)["motion"], Keys(eer with { Microscope = eer.Microscope with { EerFrameGroups = 8 } })["motion"]);
     }
+
+    static readonly WarpTomoSettings SeriesBase = Base with { Import = Base.Import with { TomogramXAngstrom = 4000, TomogramYAngstrom = 4000, TomogramZAngstrom = 1500 } };
+    static readonly WarpTomoSession.SeriesKeyInputs Searched = new(1, null, 85, false, true);
+    static string[] Outdated(WarpTomoSettings s, WarpTomoSession.SeriesKeyInputs x, WarpTomoSettings changed, WarpTomoSession.SeriesKeyInputs changedInputs = null)
+    {
+        var before = WarpTomoSession.SeriesStageKeys(s, x); var after = WarpTomoSession.SeriesStageKeys(changed, changedInputs ?? x);
+        return [.. WarpTomoSession.SeriesStageNames.Where(stage => before.GetValueOrDefault(stage) != after.GetValueOrDefault(stage))];
+    }
+
+    // Each series stage's key holds its own settings, the keys of its inputs and the checkpoint values it uses: a change
+    // outdates that stage and those made from it.
+    [Fact]
+    public void EachSeriesSettingOutdatesItsStageAndTheStagesAfterIt()
+    {
+        var s = SeriesBase; var x = Searched;
+        string[] all = ["stack", "align", "miss", "ctf", "reconstruct", "thumbnail"], fromAlign = all[1..], fromCtf = all[3..];
+        Assert.Equal(all, WarpTomoSession.SeriesStageKeys(s, x).Keys.Skip(1));
+
+        Assert.Equal(all, Outdated(s, x, s, x with { Import = 2 }));
+        Assert.Equal(all, Outdated(s, x, s with { Alignment = s.Alignment with { AlignmentPixelSizeAngstrom = 12 } }));
+        Assert.Equal(fromAlign, Outdated(s, x, s with { Alignment = s.Alignment with { PatchSizeAngstrom = 400 } }));
+        Assert.Equal(fromAlign, Outdated(s, x, s with { Alignment = s.Alignment with { MinFieldOfViewPercent = 80 } }));
+        Assert.Equal(fromAlign, Outdated(s, x, s with { Alignment = s.Alignment with { Aligner = WarpTomoAligner.AreTomo2 } }));
+        // Settings of another aligner leave the alignment as it is.
+        Assert.Empty(Outdated(s, x, s with { Alignment = s.Alignment with { FiducialDiameterNanometer = 5, LocalPatchesX = 4, LocalPatchesY = 4, ExpectedThicknessAngstrom = 900 } }));
+        // AreTomo 2 aligns with the expected thickness, or the tomogram's without one.
+        var aretomo = s with { Alignment = s.Alignment with { Aligner = WarpTomoAligner.AreTomo2 } };
+        Assert.Equal(fromAlign, Outdated(aretomo, x, aretomo with { Alignment = aretomo.Alignment with { ExpectedThicknessAngstrom = 900 } }));
+        Assert.Empty(Outdated(aretomo, x, aretomo with { Alignment = aretomo.Alignment with { ExpectedThicknessAngstrom = 1500 } }));
+
+        // The checkpoint's axis: a fixed axis aligns again, and the searched axis' start no longer matters.
+        var fixedAxis = x with { FixedAxisDegrees = 85.4 };
+        Assert.Equal(fromAlign, Outdated(s, x, s, fixedAxis));
+        Assert.Empty(Outdated(s, fixedAxis, s, fixedAxis with { SearchFromDegrees = 80 }));
+        Assert.Equal(fromAlign, Outdated(s, x, s, x with { SearchFromDegrees = 80 }));
+        // The defocus handedness reaches every stage after the alignment; without one, those stages have no keys.
+        string[] fromMiss = all[2..];
+        Assert.Equal(fromMiss, Outdated(s, x, s, x with { Flipped = true }));
+        Assert.Equal(["stack", "align"], WarpTomoSession.SeriesStageKeys(s, x with { Flipped = null }).Keys.Skip(1));
+
+        Assert.Equal(fromMiss, Outdated(s, x, s with { MissAlignment = s.MissAlignment with { WarpGridX = 5 } }));
+        Assert.Equal(fromMiss, Outdated(s, x, s with { MissAlignment = s.MissAlignment with { WarpGridY = 2 } }));
+        // Whether MissAlignment's result is applied decides what the CTF starts from; what decides it (the run's outcome and
+        // the failed-step rule) is not in MissAlignment's own key, nor is the patch batch, which leaves the result as it is.
+        Assert.Equal(fromCtf, Outdated(s, x, s, x with { MissApplied = false }));
+        Assert.Empty(Outdated(s, x, s with { MissAlignment = s.MissAlignment with { OnFailedStep = WarpTomoFailedStep.RevertToGlobalAlignment, PatchBatch = 8 } }));
+        // Turned off, MissAlignment has no key and the CTF is made from the alignment.
+        var off = s with { MissAlignment = s.MissAlignment with { Enabled = false } };
+        Assert.Equal(["stack", "align", "ctf", "reconstruct", "thumbnail"], WarpTomoSession.SeriesStageKeys(off, x).Keys.Skip(1));
+        Assert.Equal(["miss", "ctf", "reconstruct", "thumbnail"], Outdated(s, x, off));
+        Assert.Empty(Outdated(off, x, off, x with { MissApplied = false }));
+        Assert.Equal(fromCtf, Outdated(off, x, off, x with { Flipped = true }));
+        Assert.Empty(Outdated(off, x, off with { MissAlignment = off.MissAlignment with { WarpGridX = 5 } }));
+
+        Assert.Equal(fromCtf, Outdated(s, x, s with { SeriesCtf = s.SeriesCtf with { HighResolutionAngstrom = 8 } }));
+        Assert.Equal(fromCtf, Outdated(s, x, s with { Microscope = s.Microscope with { VoltageKv = 200 } }));
+        Assert.Equal(["reconstruct", "thumbnail"], Outdated(s, x, s with { Reconstruction = s.Reconstruction with { PixelSizeAngstrom = 12 } }));
+        Assert.Equal(["reconstruct", "thumbnail"], Outdated(s, x, s with { Reconstruction = s.Reconstruction with { HalvesFrom = WarpTomoHalves.Tilts } }));
+        // Without denoising no halves are made, whatever they would be made from.
+        var noDenoising = s with { Denoising = s.Denoising with { Enabled = false } };
+        Assert.Equal(["reconstruct", "thumbnail"], Outdated(s, x, noDenoising));
+        Assert.Empty(Outdated(noDenoising, x, noDenoising with { Reconstruction = s.Reconstruction with { HalvesFrom = WarpTomoHalves.Tilts } }));
+
+        // The checkpoint's own settings reach the stages only through the values it gives them; tilt settings, only through
+        // the import's key.
+        Assert.Empty(Outdated(s, x, s with { Checkpoint = s.Checkpoint with { SeriesForEstimate = 3, DefocusHandedness = WarpTomoHandedness.Flipped } }));
+        Assert.Empty(Outdated(s, x, s with { MotionAndCtf = s.MotionAndCtf with { CtfHighResolutionAngstrom = 6 } }));
+    }
 }
