@@ -130,8 +130,11 @@ internal sealed class FileListing<TRow>(object sync,IEnumerable<TRow> rows,IRead
     public void Unsettled(string path,FileStats source)=>_candidates[path]=(source.Length,source.WriteTicks,DateTime.UtcNow);
     /// <summary>Under the session's lock: a file the session made a row for, or moved a row to, waits no longer.</summary>
     public void Forget(string path)=>_candidates.Remove(path);
-    /// <summary>A confirmed file that is the same as one found without links: later passes pass over it, until the folder changes.</summary>
-    public void Duplicate(string path){_duplicates.Add(path);lock(sync)_candidates.Remove(path);}
+    /// <summary>
+    /// A confirmed file the session does not take (the same file as one found without links, a name it skips): later passes
+    /// pass over it, until the folder changes.
+    /// </summary>
+    public void Ignore(string path){_duplicates.Add(path);lock(sync)_candidates.Remove(path);}
     /// <summary>
     /// Lists for one tick, from where the last tick left off; returns how the pass ended, or null while it goes on. A pass
     /// that ended leaves its confirmed files to <see cref="TakeFound"/>.

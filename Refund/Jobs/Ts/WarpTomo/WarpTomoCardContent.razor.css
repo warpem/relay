@@ -1,0 +1,8 @@
+.tomo-card-hint { display: flex; align-items: center; justify-content: center; height: 100%; opacity: .6; }
+
+.card-stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px 12px; margin: 0; padding: 6px 14px; min-width: 0; height: 100%; align-content: center; box-sizing: border-box; font-size: 11px; line-height: 1.25; }
+.card-stats > div { min-width: 0; }
+.card-stats dt { color: var(--colorNeutralForeground3); white-space: nowrap; }
+.card-stats dd { margin: 0; font-weight: 600; color: var(--colorNeutralForeground1); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.card-stats .danger dt, .card-stats .danger dd { color: #d13438; }
+.card-stats .warning dt, .card-stats .warning dd { color: var(--colorStatusWarningForeground1); }

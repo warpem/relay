@@ -609,9 +609,6 @@ public partial class DataManager
             $"This job has several worker groups; name one of {string.Join(", ", groups.Select(group => group.Name))}.")
     };
 
-    private static string FirstWorkerGroup(Job job) =>
-        WorkerGroupsOf(job).FirstOrDefault()?.Name ?? WorkerGroupDefinition.SinglePoolName;
-
     /// <summary>
     /// Queues a job for execution on the local machine.
     /// </summary>
@@ -649,17 +646,17 @@ public partial class DataManager
     ///
     /// Cluster execution means the job will run on a remote computing cluster,
     /// which typically offers more computational resources than the local machine.
-    /// Jobs that control their own execution, such as Warp sessions, run only in Relay, so a cluster queue refuses them.
+    /// Jobs that control their own execution, such as live sessions, run only in Relay, so a cluster queue refuses them.
     /// </remarks>
     public Task QueueClusterJob(ReadOnlyUser user, ReadOnlyJob job, ReadOnlyJobQueue queue) =>
         QueueJob(user, job, queue);
 
     /// <summary>A live session runs in Relay and sends its GPU workers to its own worker queue, so it is queued only locally.</summary>
-    private void EnsureLiveSessionQueuedLocally(string session, int queueId, string queue)
+    private void EnsureLiveSessionQueuedLocally(string session, string type, int queueId, string queue)
     {
         if (queueId != _queueRepository.LocalQueue.Id)
             throw new InvalidOperationException(
-                $"{session} is a Warp session: it runs in Relay and sends its GPU workers to its worker queue, " +
+                $"{session} is a {type} session: it runs in Relay and sends its GPU workers to its worker queues, " +
                 $"so it cannot be queued on {queue}. Queue it locally to start processing.");
     }
 
@@ -671,7 +668,7 @@ public partial class DataManager
             // would skip its settings and worker queue.
             if (job is Refund.Jobs.LiveSession.ReadOnlyLiveSessionJob session)
             {
-                EnsureLiveSessionQueuedLocally(job.QualifiedName, queue.Id, queue.QualifiedName);
+                EnsureLiveSessionQueuedLocally(job.QualifiedName, job.TypeName, queue.Id, queue.QualifiedName);
                 await StartLiveSession(user, session);
                 return;
             }

@@ -95,6 +95,7 @@ Job.PopulateStatic();
 // DataManager is the central repository for all application data
 builder.Services.AddSingleton<DataManager>(new DataManager(relayOptions, cli.DropUnloadableSpaces));
 builder.Services.AddSingleton(sp => sp.GetRequiredService<DataManager>().WarpSessions);
+builder.Services.AddSingleton(sp => sp.GetRequiredService<DataManager>().WarpTomoSessions);
 
 // Measures every job folder in the background (Storage overlay); starts with the host and flushes measurements on stop.
 builder.Services.AddSingleton(sp => new Refund.Services.Storage.StorageService(sp.GetRequiredService<DataManager>(), relayOptions.Storage));

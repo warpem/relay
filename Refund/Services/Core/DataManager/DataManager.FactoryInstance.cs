@@ -353,8 +353,9 @@ public partial class DataManager
                     var queue = ResolveQueue(queueId);
                     if (job is Refund.Jobs.LiveSession.LiveSessionJob session)
                     {
-                        EnsureLiveSessionQueuedLocally(job.QualifiedName, queue.Id, queue.QualifiedName);
-                        applied.Add(AcceptLiveSessionStart(originalUser, session, session.PoolQueueId, session.NGpus));
+                        EnsureLiveSessionQueuedLocally(job.QualifiedName, job.TypeName, queue.Id, queue.QualifiedName);
+                        var first = session.WorkerLanes[0];
+                        applied.Add(AcceptLiveSessionStart(originalUser, session, first.QueueId, first.Workers));
                     }
                     toQueue.Add((job, queue));
                 }

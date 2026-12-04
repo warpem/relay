@@ -1,0 +1,33 @@
+@inherits Refund.Jobs.LiveSession.LiveSessionViewBase<ReadOnlyWarpTomoJob, WarpTomoSession>
+@using Refund.Jobs.LiveSession
+@using Refund.Services.WarpTomo
+@using Refund.Services.Core.DataManager
+@using Refund.Services.Core.Session
+@using Refund.DataModel.ReadOnly
+@inject DataManager DataManager
+@inject RelaySession RelaySession
+
+@if (!IsInitializing && Session == null && LeaseError != null) { <div class="tomo"><div class="message-bar danger" role="alert"><span>@LeaseError</span></div></div> }
+else if (IsInitializing || Session == null) { <Refund.Components.Jobs.ExpandedView.ExpandedViewLoading /> }
+else {
+var counts = Session.Counts;
+<div class="tomo">
+    <header class="session-header">
+        <div class="run-state @RunStateClass"><span class="run-label"><i aria-hidden="true"></i>@ExecutionLabel</span></div>
+        <dl class="telemetry" aria-label="Session status">
+            <div class="stat"><dt>Last input</dt><dd>@SessionText.Age(Session.LastInputAt)</dd></div>
+            <div class="stat" title="Tilts waiting for processing with the current settings"><dt>Queue</dt><dd>@SessionText.Queue(Session.Running, counts.Pending, counts.Outdated)</dd></div>
+            @if (SessionText.Workers(Job) is { } workers) { <div class="stat @(SessionText.WorkersShort(Job) ? "warning" : "")" title="@SessionText.WorkerDetail(Job)"><dt>Workers</dt><dd>@workers</dd></div> }
+            <div class="stat" title="Tilt movies in the session"><dt>Tilts</dt><dd id="tilt-count">@Session.Tilts.Count.ToString("N0")</dd></div>
+            <div class="stat" title="Tilts with current Motion &amp; CTF results"><dt>Processed</dt><dd>@counts.Processed.ToString("N0")</dd></div>
+            <div class="stat"><dt>Mdocs</dt><dd>@Session.Mdocs.Count.ToString("N0")</dd></div>
+            @if (counts.Failed > 0) { <div class="stat danger"><dt>Failed</dt><dd>@counts.Failed.ToString("N0")</dd></div> }
+        </dl>
+        <FluentSelect TOption="SelectOption<string>" TValue="string" Items="QueueOptions" OptionText="@(q => q.Text)" OptionValue="@(q => q.Value)" Value="@_queueId.ToString()" ValueChanged="@(v => _queueId = int.Parse(v))" Disabled="@(ExecutionActive || !HasWorkerQueues)" Width="200px" aria-label="Live lane worker queue" title="Live lane worker queue" />
+        <SessionRunToggle Active="ExecutionActive" Stopping="Stopping" Busy="_busy" BlockedReason="@StartBlockedReason" OnToggle="ToggleProcessing" />
+    </header>
+    @if (!string.IsNullOrEmpty(Session.Problem)) { <div class="message-bar danger" role="alert"><span>@Session.Problem</span></div> }
+    @if (!string.IsNullOrEmpty(_actionError)) { <div class="message-bar danger" role="alert"><span>@_actionError</span></div> }
+    @if (ExecutionActive && !string.IsNullOrWhiteSpace(Job.ExecutionWarning)) { <div class="message-bar warning" role="status"><span>@Job.ExecutionWarning</span></div> }
+</div>
+}

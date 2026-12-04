@@ -5,6 +5,10 @@ namespace Refund.Services.LiveSession;
 public sealed record LiveSessionIdentity(int ProjectId,int SpaceId,int JobId,string SessionDirectory,string QueueDirectory,string SpaceDirectory=null)
 {
     public string Key => $"{ProjectId}/{SpaceId}/{JobId}";
+    /// <summary>The task queue of the worker lane whose folder is <paramref name="folder"/> ("" is the queue folder itself).</summary>
+    public string LaneQueue(string folder) => Path.Combine(QueueDirectory, folder);
+    /// <summary>Where the workers of the lane whose folder is <paramref name="folder"/> write their task logs.</summary>
+    public string LaneLogs(string folder) => Path.Combine(SessionDirectory, "logs", folder);
 }
 
 /// <summary>What <see cref="LiveSessionManager{TSession,TSettings,TSummary}"/> and DataManager's lifecycle commands use of a loaded session.</summary>
@@ -22,8 +26,6 @@ public interface ILiveSession : IDisposable
     int ItemCount {get;}
     /// <summary>The job's progress: items in the catalog, failed, and processed (failed ones included), from one refresh.</summary>
     (int Total,int Failed,int Processed) Progress {get;}
-    /// <summary>How many worker processes the run's pool has now; the task window follows it.</summary>
-    Func<int> WorkerProcesses {get;set;}
     /// <summary>Saves what changed; commands that change the session under DataManager's lock call this once they have left it.</summary>
     Task FlushAsync();
 }

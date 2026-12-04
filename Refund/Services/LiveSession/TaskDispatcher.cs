@@ -48,7 +48,7 @@ internal sealed class TaskDispatcher<TTask>
         {
             if(!which(task))continue;
             try{if(!_queue.TryWithdraw(id))continue;}
-            catch(Exception ex) when(ex is IOException or UnauthorizedAccessException){if(_unwithdrawn.Add(id))_logger.Warning(ex,"Warp task {Task} could not be taken back",id);continue;}
+            catch(Exception ex) when(ex is IOException or UnauthorizedAccessException){if(_unwithdrawn.Add(id))_logger.Warning(ex,"Live session {Session}: task {Task} could not be taken back",_session,id);continue;}
             _inflight.Remove(id);withdrawn.Add(task);
         }
         return withdrawn;
@@ -117,7 +117,7 @@ internal sealed class TaskDispatcher<TTask>
                 }
                 stop.WaitHandle.WaitOne(1000);
             }
-        }){IsBackground=true,Name="Warp manager heartbeat"};
+        }){IsBackground=true,Name="Live session manager heartbeat"};
         _heartbeat.Start();
     }
     /// <summary>Outside the session's lock, at the end of a run, also one whose <see cref="Start"/> failed.</summary>

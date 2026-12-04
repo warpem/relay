@@ -1,0 +1,510 @@
+using System.Diagnostics;
+using System.Runtime.ExceptionServices;
+using System.Security.Cryptography;
+using System.Text;
+using Refund.Services.LiveSession;
+using Refund.Services.Warp;
+using Warp;
+using Warp.Workers;
+using Warp.Workers.Queue;
+
+namespace Refund.Services.WarpTomo;
+
+public sealed partial class WarpTomoSession
+{
+    /// <summary>The tilt stages in order, each with the stages its results are made from; their keys follow these inputs.</summary>
+    private static readonly (string Stage, string[] Inputs)[] TiltStages = [("motion", []), ("average", ["motion"]), ("ctf", ["motion"])];
+    private readonly StageChain _stages;
+    private readonly Dictionary<string, TaskDispatcher<TiltTask>> _dispatchers = [];
+    private readonly ModelVersions _models;
+    private readonly FileListing<WarpTomoTilt> _movieListing;
+    private readonly FileListing<WarpTomoMdoc> _mdocListing;
+    private ReferenceRevision _gainRevision, _defectsRevision;
+    /// <summary>The stage keys by tilt frame size, for the current settings and references.</summary>
+    private readonly Dictionary<(int Width, int Height), Dictionary<string, ulong>> _keys = [];
+    private string _runId = "";
+    private bool _processingChanged;
+    /// <summary>Worker processes each lane's pool runs, by lane name; the task window grows with it so none of them waits for work.</summary>
+    public Func<string, int> WorkerProcesses { get; set; }
+
+    /// <summary>A stage a tilt's task finishes, with the key it is recorded under; End is the number of task commands that finish it.</summary>
+    internal sealed record TiltStage(string Stage, ulong Key, int End);
+    /// <summary>A tilt's task, with the raw movie's size and time it was issued for, and whether its average exports halves.</summary>
+    internal sealed record TiltTask(int Tilt, TiltStage[] Stages, long SourceLength, long SourceWriteTicks, bool Halves);
+
+    /// <summary>The fixed per-tilt CTF grid, nodes along X and Y.</summary>
+    internal const int CtfGrid = 2;
+    /// <summary>The field of view one motion grid node covers along each axis, Å (500 nm).</summary>
+    internal const decimal MotionNodeAngstrom = 5000;
+    /// <summary>
+    /// The motion grid of a tilt of <paramref name="widthPx"/> × <paramref name="heightPx"/> raw pixels: a node per 500 nm of
+    /// the field of view along each axis and per e⁻/Å² of the tilt's dose, rounded up, each at least 1; or the fixed grid.
+    /// </summary>
+    internal static (int X, int Y, int Z) MotionGrid(WarpTomoSettings s, int widthPx, int heightPx)
+    {
+        var mc = s.MotionAndCtf;
+        if (mc.ManualMotionGrid) return (mc.MotionGridX, mc.MotionGridY, mc.MotionGridTime);
+        decimal pixel = s.Microscope.PixelSizeAngstrom!.Value;
+        return (Math.Max(1, (int)Math.Floor(widthPx * pixel / MotionNodeAngstrom)), Math.Max(1, (int)Math.Floor(heightPx * pixel / MotionNodeAngstrom)),
+            Math.Max(1, (int)Math.Ceiling(s.Microscope.DosePerTiltElectronsPerA2)));
+    }
+    /// <summary>Halves are exported for the denoiser, which trains on half-tomograms made from frames.</summary>
+    private static bool ExportsHalves(WarpTomoSettings s) => s.Denoising.Enabled && s.Reconstruction.HalvesFrom == WarpTomoHalves.Frames;
+    /// <summary>EER movies are rendered without the defect map, so workers need not load it.</summary>
+    private static bool CorrectsDefects(WarpTomoSettings s) => s.Microscope.CorrectDefects && !MovieCommands.IsEerPattern(s.Input.MoviePattern);
+
+    /// <summary>
+    /// What a tilt's commands take of <paramref name="s"/>: the movie's commands, with the tilt's motion grid and the fixed
+    /// CTF grid.
+    /// </summary>
+    internal static MovieProcessing Processing(WarpTomoSettings s, int widthPx, int heightPx)
+    {
+        var m = s.Microscope; var mc = s.MotionAndCtf; decimal pixel = m.PixelSizeAngstrom!.Value, target = m.TargetPixelSizeAngstrom!.Value;
+        var grid = MotionGrid(s, widthPx, heightPx);
+        return new()
+        {
+            PixelSizeAngstrom = pixel, TargetPixelSizeAngstrom = target, BinTimes = (decimal)Math.Log2((double)(target / pixel)),
+            EerGroups = m.EerFrameGroups, DosePerMovie = m.DosePerTiltElectronsPerA2,
+            CorrectGain = m.CorrectGain, GainPath = m.GainPath, CorrectDefects = CorrectsDefects(s), DefectsPath = m.DefectsPath,
+            GainFlipX = m.GainFlipX, GainFlipY = m.GainFlipY, GainTranspose = m.GainTranspose,
+            MotionMinAngstrom = mc.MotionLowResolutionAngstrom, MotionMaxAngstrom = mc.MotionHighResolutionAngstrom, MotionBfactor = mc.MotionBfactorA2,
+            MotionGridX = grid.X, MotionGridY = grid.Y, MotionGridZ = grid.Z,
+            SkipFirst = mc.SkipFirstGroups, SkipLast = mc.SkipLastGroups,
+            CtfWindowPx = mc.CtfWindowPx, CtfMinAngstrom = mc.CtfLowResolutionAngstrom, CtfMaxAngstrom = mc.CtfHighResolutionAngstrom,
+            DefocusMinMicrometer = mc.DefocusMinMicrometer, DefocusMaxMicrometer = mc.DefocusMaxMicrometer,
+            VoltageKv = m.VoltageKv, CsMillimeter = m.CsMillimeter, CcMillimeter = m.CcMillimeter, Amplitude = m.AmplitudeContrast,
+            FitPhase = m.PhasePlate, FitThickness = false, CtfGridX = CtfGrid, CtfGridY = CtfGrid
+        };
+    }
+
+    /// <summary>
+    /// The tilt stages' keys for a tilt of this frame size: each stage's own settings and the keys of its inputs
+    /// (<see cref="TiltStages"/>). A frame size of 0 has none: its motion grid is unknown.
+    /// </summary>
+    internal static Dictionary<string, ulong> StageKeys(WarpTomoSettings s, string gain, string defects, int widthPx, int heightPx)
+    {
+        if (widthPx <= 0 || heightPx <= 0) return null;
+        var p = Processing(s, widthPx, heightPx);
+        // EER frame groups apply only to EER movies; patterns that may match either kind keep them.
+        bool eerGroups = !MovieCommands.IsNotEerPattern(s.Input.MoviePattern);
+        var raw = new { p.PixelSizeAngstrom, p.TargetPixelSizeAngstrom, EerGroups = eerGroups ? p.EerGroups : 0, Gain = p.CorrectGain ? gain ?? "" : "",
+            Defects = p.CorrectDefects ? defects ?? "" : "", p.GainFlipX, p.GainFlipY, p.GainTranspose };
+        object Own(string stage) => stage switch
+        {
+            "motion" => new { raw, p.MotionMinAngstrom, p.MotionMaxAngstrom, p.MotionBfactor, p.MotionGridX, p.MotionGridY, p.MotionGridZ },
+            "average" => new { p.DosePerMovie, p.SkipFirst, p.SkipLast },
+            // Spectra come from aligned exposure groups sized by the dose. The stage also scores the CTF signal.
+            "ctf" => new { raw, p.DosePerMovie, global::Warp.Tools.CtfExposureGroups.DefaultExposure, p.CtfMinAngstrom, p.CtfMaxAngstrom, p.CtfWindowPx,
+                p.VoltageKv, p.CsMillimeter, p.Amplitude, p.DefocusMinMicrometer, p.DefocusMaxMicrometer, p.FitPhase, p.CtfGridX, p.CtfGridY,
+                global::Warp.Tools.CtfSignal.Revision },
+            _ => throw new ArgumentOutOfRangeException(nameof(stage))
+        };
+        var keys = new Dictionary<string, ulong>();
+        foreach (var (stage, inputs) in TiltStages) keys[stage] = StageKey.Fingerprint(new { Own = Own(stage), Inputs = inputs.Select(input => keys[input]).ToArray() });
+        return keys;
+    }
+    /// <summary>The keys, with the references taken anew unless running: workers load them once a run.</summary>
+    private void RecomputeStageKeys()
+    {
+        if (!Running)
+        {
+            var m = Settings.Microscope;
+            if (m.CorrectGain) _gainRevision = ReferenceRevision.Revise(_gainRevision, m.GainPath);
+            if (CorrectsDefects(Settings)) _defectsRevision = ReferenceRevision.Revise(_defectsRevision, m.DefectsPath);
+        }
+        _keys.Clear();
+    }
+    private Dictionary<string, ulong> KeysOf(int widthPx, int heightPx)
+    {
+        if (Settings.Microscope.PixelSizeAngstrom is null) return null;
+        if (!_keys.TryGetValue((widthPx, heightPx), out var keys)) _keys[(widthPx, heightPx)] = keys = StageKeys(Settings, _gainRevision?.Token, _defectsRevision?.Token, widthPx, heightPx);
+        return keys;
+    }
+    /// <summary>
+    /// The tilt's result of the stage is current: made under the key the settings give now. An average is also current
+    /// only with its halves while halves are exported, unless it was made asking for them.
+    /// </summary>
+    private bool Current(WarpTomoTilt t, string stage) => KeysOf(t.WidthPx, t.HeightPx) is { } keys && StageChain.Current(t.Completed, stage, keys[stage])
+        && (stage != "average" || !ExportsHalves(Settings) || t.HalvesReady || t.HalvesAsked);
+
+    public async Task RunAsync(WarpTomoSettings settings, CancellationToken cancellationToken)
+    {
+        lock (_sync)
+        {
+            if (_disposed) throw new ObjectDisposedException(nameof(WarpTomoSession));
+            if (Running) throw new InvalidOperationException("This Warp Tomo session is already running.");
+            string error = Validate(settings) ?? MovieCommands.UnreadableReference(settings.Microscope.CorrectGain, settings.Microscope.GainPath, CorrectsDefects(settings), settings.Microscope.DefectsPath);
+            if (error != null) throw new ArgumentException(error);
+            Directory.CreateDirectory(InputLinkDirectory);
+            Settings = settings; RecomputeStageKeys(); StartedAt = DateTime.UtcNow;
+            _runId = Guid.NewGuid().ToString("N");
+            foreach (var dispatcher in _dispatchers.Values) dispatcher.Clear();
+            _models.Prune(); RefreshStates(); _runCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            _movieListing.NextPass = _mdocListing.NextPass = DateTime.MinValue;
+            _runProblem = _discoveryProblem = _mdocProblem = "";
+            // Running last: whatever fails after it goes through the cleanup below.
+            Running = true; Save();
+        }
+        Publish();
+        var token = _runCancellation.Token;
+        try
+        {
+            // A queue that cannot be made (permissions, a file in its place) must not leave the session running.
+            foreach (var dispatcher in _dispatchers.Values) dispatcher.Start(_runCancellation);
+            var queueFailures = new QueueFailures(Identity.Key, _logger);
+            while (true)
+            {
+                token.ThrowIfCancellationRequested();
+                try
+                {
+                    DiscoverMovies(token);
+                    DiscoverMdocs(token);
+                    MeasureTilts(token);
+                    CollectCompletions(token);
+                    lock (_sync) { token.ThrowIfCancellationRequested(); IssueTasks(token); }
+                    lock (_sync)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        if (_changedRows.Count > 0 || _mdocsChanged || _processingChanged) { RefreshStates(); Save(); _processingChanged = false; }
+                    }
+                    queueFailures.Reached(true);
+                }
+                // The queues live on a shared filesystem that workers change all the time; every step above can be repeated,
+                // so the next tick tries again, and only a queue that stays unreadable stops processing.
+                catch (IOException ex) when (!token.IsCancellationRequested) { if (queueFailures.TooLong(ex)) throw; }
+                Publish();
+                await Task.Delay(1000, token);
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested && HeartbeatFailure == null) { }
+        catch (Exception caught)
+        {
+            // A queue a heartbeat could not reach for too long cancels the run; it is the reason processing stopped.
+            var ex = HeartbeatFailure ?? caught;
+            lock (_sync) _runProblem = "Processing stopped: " + ex.Message;
+            _logger.Error(ex, "Warp Tomo session coordinator failed for {Session}", Identity.Key);
+            ExceptionDispatchInfo.Throw(ex);
+        }
+        finally
+        {
+            foreach (var dispatcher in _dispatchers.Values) dispatcher.Stop();
+            var unclaimed = new List<(TaskDispatcher<TiltTask> Dispatcher, string[] Ids)>();
+            lock (_sync)
+            {
+                Running = false; _movieListing.EndPass(); _mdocListing.EndPass(); _toAdd.Clear();
+                foreach (var dispatcher in _dispatchers.Values)
+                {
+                    foreach (var task in dispatcher.InFlight.Values) { _tilts[task.Tilt].ActiveStage = ""; _changedRows.Add(task.Tilt); }
+                    unclaimed.Add((dispatcher, dispatcher.Clear()));
+                }
+                _runCancellation.Dispose(); _runCancellation = null; RefreshStates(); Save();
+            }
+            foreach (var (dispatcher, ids) in unclaimed) dispatcher.WithdrawUnclaimed(ids);
+            await SaveAsync(); Publish();
+        }
+    }
+    private Exception HeartbeatFailure => _dispatchers.Values.Select(d => d.HeartbeatFailure).FirstOrDefault(f => f != null);
+
+    /// <summary>Where discovery looks for tilt movies, as the settings say; the session's own folder is never listed.</summary>
+    private ListedFolder MovieFolder(WarpTomoSettings s) => new(s.Input.MovieFolder, s.Input.MoviePattern, s.Input.MovieSubfolders, (long)(s.Input.MinimumFileSizeMb * 1000000), Identity.SessionDirectory);
+    private ListedFolder MdocFolder(WarpTomoSettings s) => new(s.Input.MdocDirectory, s.Input.MdocPattern, s.Input.MdocSubfolders, 0, Identity.SessionDirectory);
+    private static KnownFile Listed(WarpTomoTilt t) => new(t.InputPath, t.Name, new(t.SourceLength, t.SourceWriteTicks), t.InputReady);
+    private static KnownFile Listed(WarpTomoMdoc m) => new(m.Path, m.Name, new(m.SourceLength, m.SourceWriteTicks), m.Settled);
+    /// <summary>Under the lock: a tilt movie found with another size or time starts over.</summary>
+    private void SourceChanged(WarpTomoTilt t, FileStats source)
+    {
+        t.SourceLength = source.Length; t.SourceWriteTicks = source.WriteTicks; t.InputReady = false;
+        ClearResults(t); _changedRows.Add(t.Index);
+    }
+    /// <summary>Forgets every result of the tilt, also its frame size: they described another file.</summary>
+    private static void ClearResults(WarpTomoTilt t)
+    {
+        t.Completed.Clear(); t.Failed = false; t.Error = ""; t.WidthPx = t.HeightPx = 0;
+        t.MotionAngstrom = t.CtfAngstrom = t.CtfSignal = t.DefocusMicrometer = t.AstigmatismMicrometer = t.AstigmatismAngleDegrees = double.NaN;
+        t.DefocusGrid = null; t.HalvesReady = t.HalvesAsked = false;
+    }
+    private void InputSettled(WarpTomoTilt t) { t.InputReady = true; _changedRows.Add(t.Index); }
+    private void MdocChanged(WarpTomoMdoc m, FileStats source) { m.SourceLength = source.Length; m.SourceWriteTicks = source.WriteTicks; m.Settled = false; _mdocsChanged = true; }
+
+    private readonly Queue<(string Path, string Name, FileStats Source, WarpTomoTilt Moved)> _toAdd = new();
+    private readonly HashSet<string> _unregistered = new(StringComparer.Ordinal);
+    /// <summary>The ids of the rows and of the tilts being added, taken anew as each pass starts: a new tilt gets one of its own.</summary>
+    private HashSet<string> _ids = [];
+    /// <summary>Tilt movies whose link and metadata are written at once: the filesystem's latency, not its bandwidth, limits it.</summary>
+    private const int AddConcurrency = 16;
+
+    private void DiscoverMovies(CancellationToken token)
+    {
+        if (_movieListing.FolderChanged) { _toAdd.Clear(); _movieListing.ClearRecheck(); }
+        // A pass starts once the last one's tilts are all added.
+        if (_toAdd.Count == 0 && _movieListing.PassDue)
+        {
+            if (_movieListing.List(token) is not { } pass) return;
+            Queue(_movieListing.TakeFound());
+            if (pass.Failure is { } ex) { _discoveryProblem = "Can't read the movie folder: " + ex.Message; _logger.Warning(ex, "Warp Tomo movie discovery failed"); }
+            else _discoveryProblem = pass.OnlySessionFiles ? "Only another session's files match in the movie folder; choose the folder the tilt movies themselves are in." : "";
+        }
+        else if (_movieListing.RecheckDue) { _movieListing.Recheck(token); Queue(_movieListing.TakeFound()); }
+        AddFound(token);
+        void Queue(List<(string, string, FileStats, WarpTomoTilt)> found) { foreach (var f in found) _toAdd.Enqueue(f); }
+    }
+    /// <summary>
+    /// Adds the queued tilt movies in order, each once its link and metadata are written, in batches outside the lock.
+    /// Rows already in the catalog keep their place: indices key their tasks.
+    /// </summary>
+    private void AddFound(CancellationToken token)
+    {
+        var time = Stopwatch.StartNew();
+        while (_toAdd.Count > 0 && time.ElapsedMilliseconds < 750)
+        {
+            token.ThrowIfCancellationRequested();
+            var batch = new List<(string Path, string Name, FileStats Source, WarpTomoTilt Moved, string Id)>();
+            while (_toAdd.Count > 0 && batch.Count < 4 * AddConcurrency)
+            {
+                var (path, name, source, moved) = _toAdd.Dequeue();
+                // A row moved away from a path keeps its id, and so its files: a movie found there anew gets its own.
+                string id = null;
+                if (moved == null)
+                {
+                    id = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(path))).ToLowerInvariant();
+                    for (int n = 1; _ids.Contains(id); n++) id = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{path}\n{n}"))).ToLowerInvariant();
+                    _ids.Add(id);
+                }
+                batch.Add((path, name, source, moved, id));
+            }
+            var written = new (Movie Metadata, Exception Error, bool Duplicate, bool Relinked)[batch.Count];
+            try { Parallel.For(0, batch.Count, new ParallelOptions { MaxDegreeOfParallelism = AddConcurrency, CancellationToken = token }, i => written[i] = WriteFound(batch[i].Path, batch[i].Name, batch[i].Source, batch[i].Moved, batch[i].Id)); }
+            catch (AggregateException ex) { ExceptionDispatchInfo.Throw(ex.InnerExceptions[0]); }
+            for (int i = 0; i < batch.Count; i++)
+            {
+                var (path, name, source, moved, id) = batch[i]; var (metadata, error, duplicate, relinked) = written[i];
+                if (duplicate) { _ids.Remove(id ?? ""); _movieListing.Ignore(path); continue; }
+                if (error != null)
+                {
+                    _ids.Remove(id ?? ""); _discoveryProblem = $"Couldn't add {name} to the session: {error.Message}";
+                    if (_unregistered.Add(path)) _logger.Warning(error, "Warp Tomo could not add tilt movie {Path}", path);
+                    continue;
+                }
+                if (moved != null)
+                {
+                    if (relinked) lock (_sync) { _byInput.Remove(moved.InputPath); moved.InputPath = path; moved.SourceWriteTicks = source.WriteTicks; _byInput[path] = moved; _movieListing.Forget(path); _changedRows.Add(moved.Index); }
+                    continue;
+                }
+                // A movie that changed while its batch was written waits to settle again.
+                if (metadata == null || FileStats.Of(new FileInfo(path)) != source) { _ids.Remove(id); continue; }
+                var t = new WarpTomoTilt
+                {
+                    Id = id, Name = name, InputPath = path, ProcessingPath = metadata.Path, MetadataPath = metadata.XMLPath, AveragePath = metadata.AveragePath,
+                    ThumbnailPath = metadata.ThumbnailsPath, SourceLength = source.Length, SourceWriteTicks = source.WriteTicks, DiscoveredAt = DateTime.UtcNow
+                };
+                lock (_sync) if (_byInput.TryAdd(path, t)) { t.Index = _tilts.Count; _tilts.Add(t); _changedRows.Add(t.Index); _movieListing.Forget(path); LastInputAt = DateTime.UtcNow; }
+            }
+        }
+    }
+    /// <summary>Writes a found tilt movie's link and metadata, or a moved row's link anew; touches no session state.</summary>
+    private (Movie Metadata, Exception Error, bool Duplicate, bool Relinked) WriteFound(string path, string name, FileStats source, WarpTomoTilt moved, string id)
+    {
+        try
+        {
+            if (_movieListing.FoundWithoutLinks(path, source)) return (null, null, true, false);
+            if (moved != null)
+            {
+                if (FileStats.Of(new FileInfo(path)) != source) return (null, null, false, false);
+                string relink = Path.Combine(InputLinkDirectory, Path.GetFileName(moved.ProcessingPath));
+                File.Delete(relink); File.CreateSymbolicLink(relink, path); return (null, null, false, true);
+            }
+            string link = Path.Combine(InputLinkDirectory, id + "_" + name);
+            if (!File.Exists(link)) File.CreateSymbolicLink(link, path);
+            // The metadata names its raw movie by the link's folder, relative to the space as workers read it, so it still
+            // leads there after the space moves.
+            var metadata = new Movie(Path.Combine(FrameSeriesDirectory, id + "_" + name), WarpPaths.Relative(Identity.SpaceDirectory, InputLinkDirectory), []);
+            metadata.SaveMeta();
+            return (metadata, null, false, false);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return (null, ex, false, false); }
+    }
+
+    /// <summary>Lists the mdocs; their rows only record them, reading them is the completion stage's.</summary>
+    private void DiscoverMdocs(CancellationToken token)
+    {
+        List<(string Path, string Name, FileStats Source, WarpTomoMdoc Moved)> found;
+        if (_mdocListing.PassDue)
+        {
+            if (_mdocListing.List(token) is not { } pass) return;
+            if (pass.Failure is { } ex) { _mdocProblem = "Can't read the mdoc folder: " + ex.Message; _logger.Warning(ex, "Warp Tomo mdoc discovery failed"); return; }
+            _mdocProblem = "";
+        }
+        else if (_mdocListing.RecheckDue) _mdocListing.Recheck(token);
+        else return;
+        found = _mdocListing.TakeFound();
+        var skip = Settings.Input.SkipMdocsContaining ?? [];
+        lock (_sync)
+            foreach (var (path, name, source, moved) in found)
+            {
+                if (skip.Any(part => part.Length > 0 && name.Contains(part, StringComparison.OrdinalIgnoreCase))) { _mdocListing.Ignore(path); continue; }
+                if (moved != null) { _mdocByPath.Remove(moved.Path); moved.Path = path; moved.SourceWriteTicks = source.WriteTicks; _mdocByPath[path] = moved; }
+                else if (!_mdocByPath.ContainsKey(path))
+                {
+                    var m = new WarpTomoMdoc { Path = path, Name = name, SourceLength = source.Length, SourceWriteTicks = source.WriteTicks, Settled = true, DiscoveredAt = DateTime.UtcNow };
+                    _mdocs.Add(m); _mdocByPath[path] = m;
+                }
+                _mdocListing.Forget(path); _mdocsChanged = true;
+            }
+    }
+
+    /// <summary>How long a header that could not be opened waits before it is read again.</summary>
+    internal TimeSpan HeaderRetryInterval { get; set; } = TimeSpan.FromSeconds(30);
+    // Under the lock: tilts whose header could not be opened, and when to try again.
+    private readonly Dictionary<int, DateTime> _headerRetryAt = new();
+
+    /// <summary>
+    /// Reads the frame size of settled tilts that have none yet from their headers, outside the lock; the motion grid and
+    /// so every stage key need it. A header that is read but invalid fails the tilt; one that cannot be opened (a
+    /// file-system error) is read again after <see cref="HeaderRetryInterval"/>.
+    /// </summary>
+    private void MeasureTilts(CancellationToken token)
+    {
+        (int Index, string Path, long Length, long WriteTicks)[] unmeasured;
+        DateTime now = DateTime.UtcNow;
+        lock (_sync) unmeasured = _tilts.Where(t => t.InputReady && !t.Failed && t.WidthPx == 0 && !(_headerRetryAt.TryGetValue(t.Index, out var at) && at > now))
+                                        .Take(32).Select(t => (t.Index, t.InputPath, t.SourceLength, t.SourceWriteTicks)).ToArray();
+        foreach (var (index, path, length, writeTicks) in unmeasured)
+        {
+            token.ThrowIfCancellationRequested();
+            global::Warp.Tools.int3 dims = default; string invalid = null, unreadable = null;
+            try { dims = global::Warp.Headers.MapHeader.ReadFromFile(path).Dimensions; if (dims.X <= 0 || dims.Y <= 0) invalid = "Its header gives no frame size."; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { unreadable = ex.Message; }
+            catch (Exception ex) when (ex is not OperationCanceledException) { invalid = ex.Message; }
+            lock (_sync)
+            {
+                var t = _tilts[index];
+                if (t.InputPath != path || t.SourceLength != length || t.SourceWriteTicks != writeTicks || t.WidthPx != 0) continue;
+                if (unreadable != null)
+                {
+                    _headerRetryAt[index] = DateTime.UtcNow + HeaderRetryInterval;
+                    t.Error = "The movie's header cannot be opened yet: " + unreadable;
+                }
+                else
+                {
+                    _headerRetryAt.Remove(index);
+                    if (invalid != null) { t.Failed = true; t.Error = "The movie's header cannot be read: " + invalid; }
+                    else { (t.WidthPx, t.HeightPx) = (dims.X, dims.Y); t.Error = ""; }
+                }
+                _changedRows.Add(index);
+            }
+        }
+    }
+
+    private string[] PendingStages(WarpTomoTilt t) => _stages.Pending(stage => Current(t, stage), _ => false);
+    /// <summary>Under the lock. Each task is written before anything is marked for it, so one that cannot be written leaves its tilt waiting.</summary>
+    private void IssueTasks(CancellationToken token)
+    {
+        var live = _dispatchers[Live];
+        // Each worker process holds one task: twice as many keep its read-ahead busy.
+        int window = Math.Max(64, 2 * (WorkerProcesses?.Invoke(Live) ?? 0) + 1), perTick = Math.Max(16, window / 4), submitted = 0;
+        bool halves = ExportsHalves(Settings);
+        foreach (var t in _tilts)
+        {
+            if (live.InFlight.Count >= window || submitted >= perTick) break;
+            token.ThrowIfCancellationRequested();
+            if (t.Failed || !t.InputReady || t.WidthPx == 0 || t.ActiveStage.Length > 0) continue;
+            string[] stages = PendingStages(t); if (stages.Length == 0) continue;
+            var keys = KeysOf(t.WidthPx, t.HeightPx);
+            var processing = Processing(Settings, t.WidthPx, t.HeightPx); var options = processing.Options();
+            var (commands, ends) = MovieCommands.Batch(stages.Select(stage => stage switch
+            {
+                "motion" => MovieCommands.Motion(t.InputPath, t.ProcessingPath, processing, options),
+                "average" => MovieCommands.Average(t.InputPath, t.ProcessingPath, t.AveragePath, WarpSession.PreviewPath(t.AveragePath), WarpSession.PreviewSize, halves, processing, options),
+                "ctf" => MovieCommands.Ctf(t.InputPath, t.ProcessingPath, processing, options),
+                _ => throw new InvalidOperationException("Unknown tilt stage " + stage)
+            }).ToArray());
+            var task = MovieCommands.Task($"{_runId}-{t.Index:D8}-{stages[0]}-{Guid.NewGuid():N}", stages[0], processing, _gainRevision?.Token, _defectsRevision?.Token, commands);
+            task.MaxRuntimeSeconds = WarpSession.MovieTaskSeconds(stages.Length);
+            live.Enqueue(task, new(t.Index, stages.Select((stage, i) => new TiltStage(stage, keys[stage], ends[i])).ToArray(), t.SourceLength, t.SourceWriteTicks, halves));
+            t.ActiveStage = string.Join(" → ", stages.Select(StageLabel)); _changedRows.Add(t.Index); submitted++;
+        }
+    }
+    private static string StageLabel(string stage) => stage switch { "motion" => "motion", "average" => "average", "ctf" => "CTF", _ => stage };
+
+    private void CollectCompletions(CancellationToken token)
+    {
+        foreach (var dispatcher in _dispatchers.Values)
+        {
+            KeyValuePair<string, TiltTask>[] pending; Dictionary<string, string> inputs;
+            lock (_sync) { pending = dispatcher.InFlight.ToArray(); inputs = pending.ToDictionary(p => p.Key, p => _tilts[p.Value.Tilt].InputPath); }
+            // Read before taking the lock: a failed task's record, and the raw movie's size and time.
+            foreach (var (id, task, success, record, unreadable, recordFile) in dispatcher.Collect(pending, 16, token))
+            {
+                var found = FileStats.Of(new FileInfo(inputs[id]));
+                lock (_sync)
+                {
+                    if (!dispatcher.InFlight.ContainsKey(id)) continue;
+                    bool failed = false; var t = _tilts[task.Tilt];
+                    try
+                    {
+                        // Only a movie that is there with other contents outdates what the task made; one that cannot be read
+                        // just now keeps it, and discovery notices if it returns changed.
+                        if (found is { } source && (source.Length != task.SourceLength || source.WriteTicks != task.SourceWriteTicks) || t.SourceLength != task.SourceLength || t.SourceWriteTicks != task.SourceWriteTicks)
+                        {
+                            ClearResults(t); t.InputReady = false; t.ActiveStage = "";
+                            if (found is { } now) { t.SourceLength = now.Length; t.SourceWriteTicks = now.WriteTicks; _movieListing.Unsettled(t.InputPath, now); }
+                            _changedRows.Add(t.Index); continue;
+                        }
+                        if (unreadable != null) ExceptionDispatchInfo.Throw(unreadable);
+                        // A failed task keeps the stages it finished.
+                        int finished = int.MaxValue; string error = null;
+                        if (!success) { finished = record?.CompletedCommands ?? 0; error = record?.Error ?? "Worker task exhausted retries."; }
+                        bool averaged = false, fitted = false;
+                        foreach (var stage in task.Stages)
+                        {
+                            if (stage.End > finished) break;
+                            ReadResult(t, stage.Stage, task);
+                            t.Completed[stage.Stage] = stage.Key;
+                            averaged |= stage.Stage is "motion" or "average"; fitted |= stage.Stage == "ctf";
+                        }
+                        if (averaged) t.AverageRevision++;
+                        if (fitted) t.CtfRevision++;
+                        if (error != null) throw new IOException(error);
+                        t.ActiveStage = ""; t.Failed = false; t.Error = ""; _changedRows.Add(t.Index);
+                        LastResultAt = DateTime.UtcNow;
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        failed = true; t.ActiveStage = ""; t.Failed = true; t.Error = ex.Message; _changedRows.Add(t.Index);
+                        _logger.Warning(ex, "Warp Tomo task {Task} failed", id);
+                    }
+                    // A finished task's log is not needed any more; a failed one's tells why. Records are pruned after the next save.
+                    finally
+                    {
+                        dispatcher.Remove(id); _stateFile.DeleteAfterSave(recordFile);
+                        if (success && !failed) _stateFile.DeleteAfterSave(dispatcher.LogFile(id));
+                        _models.Release(); _processingChanged = true;
+                    }
+                }
+            }
+        }
+    }
+
+    /// <summary>Reads what a finished stage measured into the tilt; a result that is missing or unreadable fails it.</summary>
+    private static void ReadResult(WarpTomoTilt t, string stage, TiltTask task)
+    {
+        if (!File.Exists(t.MetadataPath)) throw new IOException("Worker did not produce the tilt's metadata.");
+        var metadata = new Movie(t.ProcessingPath);
+        if (metadata.MetaLoadError != null) throw new InvalidDataException("Tilt metadata cannot be read: " + metadata.MetaLoadError.Message);
+        switch (stage)
+        {
+            case "motion":
+                if (metadata.OptionsMovement == null) throw new InvalidDataException("Motion metadata is missing.");
+                t.MotionAngstrom = (double)metadata.MeanFrameMovement; break;
+            case "average":
+                if (!File.Exists(t.AveragePath)) throw new IOException("Aligned average is missing.");
+                t.HalvesReady = task.Halves && File.Exists(metadata.AverageOddPath) && File.Exists(metadata.AverageEvenPath); t.HalvesAsked = task.Halves; break;
+            case "ctf":
+                if (metadata.OptionsCTF == null) throw new InvalidDataException("CTF metadata is missing.");
+                t.CtfAngstrom = WarpSession.CtfFit(metadata.CTFResolutionEstimate); t.CtfSignal = metadata.CTFSignal;
+                t.DefocusMicrometer = (double)metadata.CTF.Defocus; t.AstigmatismMicrometer = (double)metadata.CTF.DefocusDelta; t.AstigmatismAngleDegrees = (double)metadata.CTF.DefocusAngle;
+                t.DefocusGrid = metadata.GridCTFDefocus is { Values.Length: > 0 } grid ? new(grid.Dimensions.X, grid.Dimensions.Y, grid.Dimensions.Z, grid.Values.ToArray()) : null;
+                break;
+        }
+    }
+}

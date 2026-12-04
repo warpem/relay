@@ -43,7 +43,9 @@ public abstract class LiveSessionViewBase<TJob, TSession> : LoadingExpandedViewB
     /// <remarks>View ids are also the saved view in localStorage, so a label can change without losing it.</remarks>
     protected abstract IReadOnlyList<string> Views { get; }
     protected string CurrentView => _view ?? Views[0];
-    private string ViewStorageKey => $"relay.warp.{Job.Identity.Key}.view";
+    /// <summary>The session type's part of the saved view's localStorage key, <c>relay.{name}.{job key}.view</c>.</summary>
+    protected abstract string ViewStorageName { get; }
+    private string ViewStorageKey => $"relay.{ViewStorageName}.{Job.Identity.Key}.view";
 
     protected bool ExecutionActive => Session?.Running == true || Job.Status == JobStatus.Waiting || Job.Status.IsUnsettled();
     protected bool Stopping => Job.Status is JobStatus.Aborting or JobStatus.Finalizing;

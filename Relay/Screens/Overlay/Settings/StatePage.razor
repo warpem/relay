@@ -54,28 +54,32 @@ else if (_state is { } s)
 
         <section>
             <header>
-                <h3>Warp sessions in memory</h3>
-                <FluentButton Appearance="ButtonAppearance.Outline" Disabled="@(s.WarpSessions.Count == 0)" OnClick="UnloadIdle" Title="Unloads every session that is not open, processing or exporting">Unload idle now</FluentButton>
+                <h3>Sessions in memory</h3>
+                <FluentButton Appearance="ButtonAppearance.Outline" Disabled="@(s.LiveSessions.All(k => k.Sessions.Count == 0))" OnClick="UnloadIdle" Title="Unloads every session that is not open, processing or exporting">Unload idle now</FluentButton>
                 @if (_unloaded is { } u) { <span class="state-note">@u.ToString("N0") @(u == 1 ? "session" : "sessions") unloaded</span> }
             </header>
-            @if (s.WarpSessions.Count == 0)
+            @if (s.LiveSessions.All(k => k.Sessions.Count == 0))
             {
-                <p class="state-note">None. Cards show saved summaries; a session loads when its Warp view opens.</p>
+                <p class="state-note">None. Cards show saved summaries; a session loads when its view opens.</p>
             }
             else
             {
                 <table class="state-table">
-                    <thead><tr><th>Session</th><th>Movies</th><th title="About @(RelayState.WarpBytesPerMovie / 1000) KB per movie">Memory (est.)</th><th>In use</th><th>Last used</th></tr></thead>
+                    <thead><tr><th>Session</th><th>Kind</th><th>Items</th><th title="Measured per item where known">Memory (est.)</th><th>In use</th><th>Last used</th></tr></thead>
                     <tbody>
-                        @foreach (var w in s.WarpSessions)
+                        @foreach (var kind in s.LiveSessions)
                         {
-                            <tr>
-                                <td>@SessionName(w.Identity)</td>
-                                <td>@w.Items.ToString("N0")</td>
-                                <td>@MB(w.Items * RelayState.WarpBytesPerMovie)</td>
-                                <td>@InUse(w)</td>
-                                <td>@Ago(w.LastUsed)@if (w.Leases == 0 && !w.Running && !w.Exporting && s.WarpIdleUnload is { } idle) { <small> · unloads @UnloadsIn(w.LastUsed, w.SavesFailing ? idle + LiveSessionManager.KeepUnsaved : idle)</small> }</td>
-                            </tr>
+                            @foreach (var w in kind.Sessions)
+                            {
+                                <tr>
+                                    <td>@SessionName(w.Identity)</td>
+                                    <td>@kind.Kind</td>
+                                    <td>@w.Items.ToString("N0") @kind.ItemsName</td>
+                                    <td>@(kind.BytesPerItem is { } bytes ? MB(w.Items * bytes) : "–")</td>
+                                    <td>@InUse(w)</td>
+                                    <td>@Ago(w.LastUsed)@if (w.Leases == 0 && !w.Running && !w.Exporting && kind.IdleUnload is { } idle) { <small> · unloads @UnloadsIn(w.LastUsed, w.SavesFailing ? idle + LiveSessionManager.KeepUnsaved : idle)</small> }</td>
+                                </tr>
+                            }
                         }
                     </tbody>
                 </table>
@@ -171,7 +175,7 @@ else if (_state is { } s)
 
     private void UnloadIdle()
     {
-        _unloaded = DataManager.WarpSessions.UnloadIdle(DateTime.UtcNow, TimeSpan.Zero);
+        _unloaded = DataManager.WarpSessions.UnloadIdle(DateTime.UtcNow, TimeSpan.Zero) + DataManager.WarpTomoSessions.UnloadIdle(DateTime.UtcNow, TimeSpan.Zero);
         _state = Collector.Collect();
     }
 

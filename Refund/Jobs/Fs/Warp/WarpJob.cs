@@ -51,6 +51,18 @@ public class WarpJob : LiveSessionJob
         return errors;
     }
 
+    // One lane on the job's own pool fields: its queue folder is tasks, its logs logs.
+    internal override IReadOnlyList<LiveSessionLane> WorkerLanes =>
+        [new(WorkerGroupDefinition.SinglePoolName, "", PoolQueueId, NGpus, 1, PerDevice, MemoryPerWorker, WorkerGpuMemoryGb)];
+    internal override void ConfigureLane(string lane, int? queueId, int workers, int processesPerWorker, int memoryPerProcessGb)
+    {
+        Lane(lane);
+        PoolQueueId = queueId ?? throw new ArgumentNullException(nameof(queueId)); NGpus = workers;
+        PerDevice = processesPerWorker; MemoryPerWorker = memoryPerProcessGb;
+    }
+    internal override void ResizeLane(string lane, int workers) { Lane(lane); NGpus = workers; }
+    internal override void FollowWorkers(ILiveSession session) => ((WarpSession)session).WorkerProcesses = () => WorkerProcesses(null);
+
     internal override ILiveSessionLease<ILiveSession> AcquireSession(DataManager dataManager) => dataManager.WarpSessions.Acquire(Identity, Settings);
     internal override void ApplySettings(ILiveSession session) => ((WarpSession)session).Apply(Settings with { OutputPath = DirectoryPath }, save: false);
     internal override void KeepSettings(ILiveSession session) => Settings = ((WarpSession)session).Settings;

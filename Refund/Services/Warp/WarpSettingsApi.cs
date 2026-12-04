@@ -136,9 +136,9 @@ public sealed partial class WarpSession
     /// <summary>The most EER frame groups that keep every movie within motion correction's 256 frames.</summary>
     internal const int MaxEerGroups=128;
     /// <summary>Whether the pattern names EER movies, which are rendered without the defect map.</summary>
-    internal static bool IsEer(WarpSettings s)=>Path.GetExtension(s.InputPattern??"").Equals(".eer",StringComparison.OrdinalIgnoreCase);
+    internal static bool IsEer(WarpSettings s)=>MovieCommands.IsEerPattern(s.InputPattern);
     /// <summary>Whether the pattern names only TIFF or MRC movies, which have no EER frame groups.</summary>
-    internal static bool IsNotEer(WarpSettings s)=>Path.GetExtension(s.InputPattern??"").ToLowerInvariant() is ".tif" or ".tiff" or ".mrc" or ".mrcs";
+    internal static bool IsNotEer(WarpSettings s)=>MovieCommands.IsNotEerPattern(s.InputPattern);
     public Task<IReadOnlyList<WarpInputCheck>> CheckInputAsync(WarpSettings draft) => Task.Run<IReadOnlyList<WarpInputCheck>>(() =>
     {
         var checks = new List<WarpInputCheck>();

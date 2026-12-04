@@ -63,36 +63,9 @@ public sealed partial class WarpSession
     private static WarpStage StaleFlag(string stage)=>stage=="junk"?WarpStage.Enhance:StageFlag(stage);
     /// <summary>Whether the denoiser's inputs have their junk erased: it needs the junk found first.</summary>
     internal static bool ErasesJunk(WarpSettings s)=>s.EraseObjects&&s.DetectJunk;
-    /// <summary>
-    /// The gain reference or defect map the stage keys hold (<see cref="Token"/>), measured through links. Saved with the
-    /// session, and taken anew only while stopped: a file that cannot be read just now (moved, archived, a mount down)
-    /// keeps it, and so does one with the same contents (<see cref="Hash"/>) touched, or copied with the path pointed there.
-    /// </summary>
-    internal sealed record ReferenceRevision(string Path,string Token,long Length,long WriteTicks,string Hash);
     private ReferenceRevision _gainRevision,_defectsRevision;
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<(string,long,long),string> ContentHashes=new();
-    private static ReferenceRevision Revise(ReferenceRevision previous,string path)
-    {
-        if(string.IsNullOrEmpty(path))return previous;
-        // A path that cannot be read keeps the revision results were made with: Start refuses it, and pointing back at that
-        // file again (touched meanwhile) still finds its contents.
-        if(FileStats.Of(new FileInfo(path)) is not {} s)return previous??new(path,path+"|missing",0,0,null);
-        if(previous?.Path==path&&previous.Length==s.Length&&previous.WriteTicks==s.WriteTicks)return previous;
-        string hash=ContentHash(path,s);
-        if(hash!=null&&previous?.Hash==hash)return previous with{Path=path,Length=s.Length,WriteTicks=s.WriteTicks};
-        return new(path,$"{path}|{s.Length}|{s.WriteTicks}",s.Length,s.WriteTicks,hash);
-    }
-    // Hashed once per size and time; null when unreadable, so that a new time then counts as new contents.
-    private static string ContentHash(string path,FileStats s)
-    {
-        if(ContentHashes.TryGetValue((path,s.Length,s.WriteTicks),out string known))return known;
-        try{using var stream=File.OpenRead(path);return ContentHashes[(path,s.Length,s.WriteTicks)]=Convert.ToHexString(SHA256.HashData(stream));}
-        catch(Exception ex) when(ex is IOException or UnauthorizedAccessException){return null;}
-    }
     /// <summary>An enabled reference Relay cannot read: every worker would fail to load it, so processing does not start.</summary>
-    internal static string UnreadableReference(WarpSettings s)=>
-        s.CorrectGain&&FileStats.Of(new FileInfo(s.GainPath))==null?"The gain reference cannot be read on Relay: "+s.GainPath:
-        s.CorrectDefects&&!IsEer(s)&&FileStats.Of(new FileInfo(s.DefectsPath))==null?"The defect map cannot be read on Relay: "+s.DefectsPath:null;
+    internal static string UnreadableReference(WarpSettings s)=>MovieCommands.UnreadableReference(s.CorrectGain,s.GainPath,s.CorrectDefects&&!IsEer(s),s.DefectsPath);
     private static readonly WarpSettings Defaults=new();
     // The denoiser model is not part of any key: a newer model applies to movies not yet denoised,
     // and RedoDenoising is the explicit way to bring older results up to date.
@@ -134,7 +107,7 @@ public sealed partial class WarpSession
     }
     // A reference not in use keeps its revision, so that turning its correction on again keeps the results made with it.
     private (ReferenceRevision Gain,ReferenceRevision Defects) RevisedReferences(WarpSettings s)=>
-        (s.CorrectGain?Revise(_gainRevision,s.GainPath):_gainRevision,s.CorrectDefects?Revise(_defectsRevision,s.DefectsPath):_defectsRevision);
+        (s.CorrectGain?ReferenceRevision.Revise(_gainRevision,s.GainPath):_gainRevision,s.CorrectDefects?ReferenceRevision.Revise(_defectsRevision,s.DefectsPath):_defectsRevision);
     /// <summary>The keys <paramref name="s"/> would give, with the references taken anew; changes nothing.</summary>
     private Dictionary<string,ulong> KeysFor(WarpSettings s){var (gain,defects)=RevisedReferences(s);return StageKeys(s,gain?.Token,defects?.Token);}
     /// <summary>
@@ -302,7 +275,7 @@ public sealed partial class WarpSession
             for(int i=0;i<batch.Count;i++)
             {
                 var (path,name,source,moved,id)=batch[i];var (metadata,error,duplicate,relinked)=written[i];
-                if(duplicate){_ids.Remove(id??"");_listing.Duplicate(path);continue;}
+                if(duplicate){_ids.Remove(id??"");_listing.Ignore(path);continue;}
                 // One movie that cannot be added (a name too long for its link, a job folder without links) is tried again
                 // next pass, rather than stopping every pass at it.
                 if(error!=null)
@@ -511,50 +484,26 @@ public sealed partial class WarpSession
     }
     /// <summary>An extraction that keeps nothing: no particles, and no stack or list left from an earlier extraction.</summary>
     private static void ClearExtraction(WarpMovie m){m.Particles=0;DeleteQuietly(m.ParticleStackPath,m.ExtractedStarPath);}
-    /// <summary>Whether movies are defect-corrected: EER movies are rendered without the map, so workers need not load it.</summary>
-    private bool CorrectsDefects=>Settings.CorrectDefects&&!IsEer(Settings);
-    private TaskItem MakeTask(string stage,int index,NamedSerializableObject[] commands)
-    {
-        var item=new TaskItem{TaskId=$"{_runId}-{index:D8}-{stage}-{Guid.NewGuid():N}",Stage=stage,RequiresGpu=true,
-            Init=[WorkerCommands.LoadGainRef(Settings.CorrectGain?Settings.GainPath:"",Settings.GainFlipX,Settings.GainFlipY,Settings.GainTranspose,CorrectsDefects?Settings.DefectsPath:"")],Main=commands};
-        // A worker keeps its references while the fingerprint stays the same: a new revision of the same file loads anew.
-        item.ComputeInitFingerprint();
-        item.InitFingerprint=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{item.InitFingerprint}|{(Settings.CorrectGain?_gainRevision?.Token:"")}|{(CorrectsDefects?_defectsRevision?.Token:"")}")));
-        return item;
-    }
-    private (NamedSerializableObject[] Commands,int[] Ends) BuildCommandBatch(WarpMovie movie,string[] stages,bool trainingPair)
-    {
-        var commands=new List<NamedSerializableObject>();string loadedPath=null;var ends=new int[stages.Length];
-        for(int i=0;i<stages.Length;i++)
-        {
-            foreach(var command in BuildCommands(movie,stages[i],trainingPair))
-            {
-                if(command.Name==WorkerCommandNames.LoadStack)
-                {
-                    string path=(string)command.Content[0];
-                    if(path==loadedPath)continue;
-                    loadedPath=path;
-                }
-                commands.Add(command);
-            }
-            ends[i]=commands.Count;
-        }
-        return (commands.ToArray(),ends);
-    }
+    private TaskItem MakeTask(string stage,int index,NamedSerializableObject[] commands)=>
+        MovieCommands.Task($"{_runId}-{index:D8}-{stage}-{Guid.NewGuid():N}",stage,Processing(Settings),_gainRevision?.Token,_defectsRevision?.Token,commands);
+    private (NamedSerializableObject[] Commands,int[] Ends) BuildCommandBatch(WarpMovie movie,string[] stages,bool trainingPair)=>
+        MovieCommands.Batch(stages.Select(stage=>BuildCommands(movie,stage,trainingPair)).ToArray());
     private NamedSerializableObject[] BuildCommands(WarpMovie m,string stage,bool trainingPair)
     {
-        var options=WorkerOptions();
-        decimal scale=Settings.Pixel/Settings.TargetPixelSize;
-        var load=WorkerCommands.LoadStack(m.InputPath,scale,-Settings.EerGrouping);
+        var processing=Processing(Settings);var options=WorkerOptions(processing);
+        switch(stage)
+        {
+            case "motion":return MovieCommands.Motion(m.InputPath,m.ProcessingPath,processing,options);
+            case "average":return MovieCommands.Average(m.InputPath,m.ProcessingPath,m.AveragePath,PreviewPath(m.AveragePath),PreviewSize,trainingPair,processing,options);
+            case "ctf":return MovieCommands.Ctf(m.InputPath,m.ProcessingPath,processing,options);
+        }
+        var load=MovieCommands.Load(m.InputPath,processing);
         var commands=new List<NamedSerializableObject>();
         switch(stage)
         {
-            case "motion":commands.Add(load);commands.Add(WorkerCommands.MovieProcessMovement(m.ProcessingPath,options.GetProcessingMovieMovement()));break;
-            case "average":commands.Add(load);var export=options.GetProcessingMovieExport();export.DoAverage=true;export.DoDenoise=trainingPair;export.DoDenoiseDeconv=false;export.DoDeconv=false;commands.Add(WorkerCommands.MovieExportMovie(m.ProcessingPath,export));commands.Add(WorkerCommands.WaitAsyncTasks());commands.Add(WorkerCommands.MovieCreateThumbnail(m.ProcessingPath,384,3));commands.Add(WorkerCommands.MicrographCreatePreview(m.AveragePath,PreviewPath(m.AveragePath),PreviewSize));break;
             // JunkNet reads the exported average; the raw movie is not needed.
             // The average's preview is drawn again with the junk left out of its contrast, as the viewer stretches it.
             case "junk":if(Settings.DetectJunk){commands.Add(WorkerCommands.MovieSegmentJunk(m.ProcessingPath,(float)Settings.TargetPixelSize));commands.Add(WorkerCommands.MicrographCreatePreview(m.AveragePath,PreviewPath(m.AveragePath),PreviewSize,new Movie(m.ProcessingPath).MaskPath));}break;
-            case "ctf":commands.Add(load);commands.Add(WorkerCommands.MovieProcessCTF(m.ProcessingPath,options.GetProcessingMovieCTF()));break;
             case "denoise":
             {
                 // Without denoising, picking reads the average, whose preview the average stage made.
@@ -582,18 +531,24 @@ public sealed partial class WarpSession
         }
         commands.Add(WorkerCommands.WaitAsyncTasks());return commands.ToArray();
     }
-    private OptionsWarp WorkerOptions()
+    /// <summary>
+    /// What the movie commands take of <paramref name="s"/>; a grid Warp sizes itself is 0. EER movies are rendered without
+    /// the defect map, so workers need not load it.
+    /// </summary>
+    private static MovieProcessing Processing(WarpSettings s)=>new()
     {
-        var o=new OptionsWarp();o.Import.PixelSize=Settings.Pixel;o.Import.BinTimes=Settings.BinTimes;o.Import.BinnedPixelSize=Settings.TargetPixelSize;
-        o.Import.EERGroupFrames=-Settings.EerGrouping;o.Import.DosePerAngstromFrame=-Settings.TotalDose;
-        o.Import.GainPath=Settings.CorrectGain?Settings.GainPath:"";o.Import.CorrectGain=Settings.CorrectGain;o.Import.DefectsPath=CorrectsDefects?Settings.DefectsPath:"";o.Import.CorrectDefects=CorrectsDefects;
-        o.Import.GainFlipX=Settings.GainFlipX;o.Import.GainFlipY=Settings.GainFlipY;o.Import.GainTranspose=Settings.GainTranspose;
-        o.Movement.RangeMin=Settings.MotionMin;o.Movement.RangeMax=Settings.MotionMax;o.Movement.Bfactor=Settings.MotionBfactor;
-        o.Grids.MovementX=Settings.MotionGridAuto?0:Settings.MotionGrid;o.Grids.MovementY=Settings.MotionGridAuto?0:Settings.MotionGridY;o.Grids.MovementZ=Settings.MotionGridAuto?0:Settings.MotionGridZ;
-        o.CTF.Window=Settings.CtfWindow;o.CTF.RangeMin=Settings.CtfMin;o.CTF.RangeMax=Settings.CtfMax;o.CTF.ZMin=Settings.DefocusMin;o.CTF.ZMax=Settings.DefocusMax;
-        o.CTF.Voltage=Settings.Voltage;o.CTF.Cs=Settings.Cs;o.CTF.Cc=Settings.Cc;o.CTF.Amplitude=Settings.Amplitude;o.CTF.DoPhase=Settings.FitPhase;o.CTF.FitThickness=Settings.FitThickness;
-        o.Grids.CTFX=Settings.CtfGridAuto?0:Settings.CtfGridX;o.Grids.CTFY=Settings.CtfGridAuto?0:Settings.CtfGridY;
-        o.Export.DoAverage=true;o.Export.DoStack=false;o.Export.SkipFirstN=Settings.SkipFirst;o.Export.SkipLastN=Settings.SkipLast;
+        PixelSizeAngstrom=s.Pixel,TargetPixelSizeAngstrom=s.TargetPixelSize,BinTimes=s.BinTimes,EerGroups=s.EerGrouping,DosePerMovie=s.TotalDose,
+        CorrectGain=s.CorrectGain,GainPath=s.GainPath,CorrectDefects=s.CorrectDefects&&!IsEer(s),DefectsPath=s.DefectsPath,GainFlipX=s.GainFlipX,GainFlipY=s.GainFlipY,GainTranspose=s.GainTranspose,
+        MotionMinAngstrom=s.MotionMin,MotionMaxAngstrom=s.MotionMax,MotionBfactor=s.MotionBfactor,
+        MotionGridX=s.MotionGridAuto?0:s.MotionGrid,MotionGridY=s.MotionGridAuto?0:s.MotionGridY,MotionGridZ=s.MotionGridAuto?0:s.MotionGridZ,
+        SkipFirst=s.SkipFirst,SkipLast=s.SkipLast,
+        CtfWindowPx=s.CtfWindow,CtfMinAngstrom=s.CtfMin,CtfMaxAngstrom=s.CtfMax,DefocusMinMicrometer=s.DefocusMin,DefocusMaxMicrometer=s.DefocusMax,
+        VoltageKv=s.Voltage,CsMillimeter=s.Cs,CcMillimeter=s.Cc,Amplitude=s.Amplitude,FitPhase=s.FitPhase,FitThickness=s.FitThickness,
+        CtfGridX=s.CtfGridAuto?0:s.CtfGridX,CtfGridY=s.CtfGridAuto?0:s.CtfGridY,
+    };
+    private OptionsWarp WorkerOptions(MovieProcessing processing)
+    {
+        var o=processing.Options();
         o.Picking.BoxSize=Settings.Box;o.Picking.Diameter=(int)Settings.Diameter;o.Tasks.Export2DPixel=Settings.TargetPixelSize;
         return o;
     }

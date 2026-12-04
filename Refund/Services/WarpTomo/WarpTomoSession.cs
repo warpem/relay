@@ -1,0 +1,267 @@
+using System.Collections.Immutable;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Refund.Services.LiveSession;
+using Refund.Services.Warp;
+
+namespace Refund.Services.WarpTomo;
+
+/// <summary>
+/// A live tomography session: finds tilt movies and mdocs as they are written, and runs each tilt's Motion &amp; CTF stage
+/// on the Live lane's workers. Its catalog and results are saved in <c>warp-tomo.json</c> in the session's folder.
+/// </summary>
+public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, WarpTomoSettings, WarpTomoSessionSummary>
+{
+    public const string Live = "Live", Heavy = "Heavy", Denoiser = "Denoiser";
+    /// <summary>The session's worker lanes, in order, with each one's folder under the job's <c>tasks</c> and <c>logs</c>.</summary>
+    internal static readonly IReadOnlyList<(string Name, string Folder)> Lanes = [(Live, "live"), (Heavy, "heavy"), (Denoiser, "denoiser")];
+    /// <summary>Whether <paramref name="lane"/> runs any stage with <paramref name="settings"/>: Live always; Heavy MissAlignment and template matching; Denoiser training and denoising.</summary>
+    internal static bool LaneHasWork(WarpTomoSettings settings, string lane) => lane switch
+    {
+        Heavy => settings.MissAlignment.Enabled || settings.TemplateMatching.Enabled,
+        Denoiser => settings.Denoising.Enabled,
+        _ => true
+    };
+
+    private readonly object _sync = new();
+    private readonly Serilog.ILogger _logger;
+    public LiveSessionIdentity Identity { get; }
+    private readonly List<WarpTomoTilt> _tilts = [];
+    private ImmutableList<WarpTomoTilt> _view = ImmutableList<WarpTomoTilt>.Empty;
+    private readonly HashSet<int> _changedRows = [];
+    private readonly Dictionary<string, WarpTomoTilt> _byInput = new(StringComparer.Ordinal);
+    private readonly List<WarpTomoMdoc> _mdocs = [];
+    private ImmutableList<WarpTomoMdoc> _mdocView = ImmutableList<WarpTomoMdoc>.Empty;
+    private bool _mdocsChanged;
+    private readonly Dictionary<string, WarpTomoMdoc> _mdocByPath = new(StringComparer.Ordinal);
+    private readonly SessionStateFile _stateFile;
+    private readonly CancellationTokenSource _lifetime = new();
+    private readonly Task _checkpointLoop;
+    private CancellationTokenSource _runCancellation;
+    private bool _disposed;
+    private static readonly JsonSerializerOptions JsonOptions = new() { NumberHandling = JsonNumberHandling.AllowNamedFloatingPointLiterals };
+    public event Action Changed;
+
+    public static string SummaryFile => "warp-tomo-summary.json";
+    public static string Name => "Warp Tomo session";
+    public static string ItemsName => "tilts";
+    public static WarpTomoSession Create(LiveSessionIdentity identity, Serilog.ILogger logger, WarpTomoSettings initialSettings) => new(identity, logger, initialSettings);
+    /// <summary>Only a loaded session processes; a saved one that says otherwise is from a run that ended without its last save.</summary>
+    public static WarpTomoSessionSummary Stopped(WarpTomoSessionSummary saved) => saved with { Running = false };
+
+    /// <summary>The settings processing runs with; discovery looks where they say.</summary>
+    public WarpTomoSettings Settings
+    {
+        get;
+        private set { field = value; _movieListing.Folder = MovieFolder(value); _mdocListing.Folder = MdocFolder(value); }
+    } = new();
+    public IReadOnlyList<WarpTomoTilt> Tilts => _view;
+    public IReadOnlyList<WarpTomoMdoc> Mdocs => _mdocView;
+    public int ItemCount => _view.Count;
+    public bool Running { get; private set; }
+    /// <summary>Warp Tomo sessions have no exports yet.</summary>
+    public bool Exporting => false;
+    public bool SavesFailing => _stateFile.Failure != null;
+    public DateTime SavedAt => _stateFile.SavedAt;
+    public DateTime? StartedAt { get; private set; }
+    public DateTime? LastInputAt { get; private set; }
+    public DateTime? LastResultAt { get; private set; }
+    private volatile WarpTomoCounts _counts = WarpTomoCounts.Empty;
+    /// <summary>The counts of the latest refresh, all from the same one.</summary>
+    public WarpTomoCounts Counts => _counts;
+    public (int Total, int Failed, int Processed) Progress { get { var c = _counts; return (_view.Count, c.Failed, c.Processed + c.Failed); } }
+    /// <summary>The latest problem that needs attention, or "".</summary>
+    public string Problem => _stateFile.Failure is { } failure ? "State could not be saved: " + failure
+        : _runProblem.Length > 0 ? _runProblem : _discoveryProblem.Length > 0 ? _discoveryProblem : _mdocProblem;
+    private string _runProblem = "", _discoveryProblem = "", _mdocProblem = "";
+
+    public WarpTomoSessionSummary Summary
+    {
+        get { lock (_sync) { var c = _counts; return new(_view.Count, c.Processed, c.Pending, c.Outdated, c.Failed, _mdocView.Count, LastInputAt, Running); } }
+    }
+
+    /// <summary>Where tilt movies are linked and processed: Warp's frame-series folder of the session.</summary>
+    internal string FrameSeriesDirectory => Path.Combine(Identity.SessionDirectory, "frameseries");
+    private string InputLinkDirectory => Path.Combine(FrameSeriesDirectory, "input");
+
+    internal WarpTomoSession(LiveSessionIdentity identity, Serilog.ILogger logger, WarpTomoSettings initialSettings = null)
+    {
+        Identity = identity; _logger = logger;
+        Directory.CreateDirectory(identity.SessionDirectory);
+        _stateFile = new(Path.Combine(identity.SessionDirectory, "warp-tomo.json"), _sync, JsonOptions, logger);
+        foreach (var (name, folder) in Lanes) _dispatchers[name] = new(identity.LaneQueue(folder), identity.LaneLogs(folder), identity.Key, logger);
+        _models = new(Path.Combine(identity.SessionDirectory, "models"), _stateFile, () => _dispatchers.Values.SelectMany(d => d.InFlight.Keys), logger, identity.Key);
+        _stages = new(TiltStages.Select(s => s.Stage).ToArray(), stage => TiltStages.Single(s => s.Stage == stage).Inputs);
+        _movieListing = new(_sync, _tilts, _byInput, Listed, (_, source) => source.WriteTicks, SourceChanged, InputSettled,
+            () => _ids = _tilts.Select(t => t.Id).ToHashSet(StringComparer.Ordinal));
+        _mdocListing = new(_sync, _mdocs, _mdocByPath, Listed, (_, source) => source.WriteTicks, MdocChanged, m => { m.Settled = true; _mdocsChanged = true; }, () => { });
+        // Only a state file that is not there makes a new session: File.Exists says false on any error, and the empty
+        // session's first save would replace the real state.
+        bool restore = true;
+        try { File.GetAttributes(_stateFile.Path); } catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { restore = false; }
+        if (restore)
+        {
+            try
+            {
+                var saved = JsonSerializer.Deserialize<WarpTomoState>(File.ReadAllText(_stateFile.Path), JsonOptions);
+                if (saved?.Schema != 1) throw new InvalidDataException("Unsupported Warp Tomo session state schema.");
+                string root = identity.SessionDirectory;
+                string Restore(string path) => WarpPaths.Resolve(root, path);
+                Settings = saved.Settings;
+                _tilts.AddRange(saved.Tilts.Select(t => MapPaths(t, Restore)));
+                foreach (var t in _tilts) { t.ActiveStage = ""; _byInput[t.InputPath] = t; _changedRows.Add(t.Index); }
+                _mdocs.AddRange(saved.Mdocs);
+                foreach (var m in _mdocs) _mdocByPath[m.Path] = m;
+                _mdocsChanged = true;
+                _gainRevision = saved.GainRevision; _defectsRevision = saved.DefectsRevision;
+                LastInputAt = saved.LastInputAt; LastResultAt = saved.LastResultAt;
+                _models.Version = saved.Model; _models.CurrentFile = Restore(saved.ModelPath ?? ""); _models.RedoFloor = saved.ModelRedoFloor;
+                _models.Pending = saved.PendingTraining is { } pending ? pending with { OutputModel = Restore(pending.OutputModel) } : null;
+                RecomputeStageKeys();
+                RefreshStates();
+                PublishRows();
+                _stateFile.SavedAt = File.GetLastWriteTimeUtc(_stateFile.Path);
+            }
+            catch (Exception ex) when (ex is IOException or JsonException or InvalidDataException)
+            {
+                _logger.Error(ex, "Cannot restore Warp Tomo session {Session}", identity.Key);
+                throw new InvalidDataException("Warp Tomo session state could not be restored; original file has been retained.", ex);
+            }
+        }
+        else { Settings = initialSettings ?? Settings; RecomputeStageKeys(); }
+        _checkpointLoop = Task.Run(async () =>
+        {
+            try { while (!_lifetime.IsCancellationRequested) { await Task.Delay(5000, _lifetime.Token); if (_stateFile.Due) await SaveAsync(); } }
+            catch (OperationCanceledException) { }
+            catch (Exception ex) { _logger.Error(ex, "Warp Tomo session state loop failed"); }
+        });
+    }
+
+    /// <param name="save">Write the state before returning; DataManager passes false and calls <see cref="FlushAsync"/>
+    /// once it has left its lock.</param>
+    public void Apply(WarpTomoSettings settings, bool save = true)
+    {
+        lock (_sync)
+        {
+            if (Running) throw new InvalidOperationException("Stop processing before changing settings.");
+            if (Validate(settings) is { } error) throw new ArgumentException(error);
+            if (settings != Settings)
+            {
+                var before = _tilts.Select(t => (t.WidthPx, t.HeightPx)).Distinct().ToDictionary(d => d, d => KeysOf(d.WidthPx, d.HeightPx));
+                var (gainBefore, defectsBefore) = (_gainRevision, _defectsRevision);
+                Settings = settings; RecomputeStageKeys();
+                // Settings that change processing also clear failures: the tilts are tried again under them.
+                if (before.Any(b => !KeysEqual(b.Value, KeysOf(b.Key.WidthPx, b.Key.HeightPx))) || _gainRevision != gainBefore || _defectsRevision != defectsBefore)
+                    foreach (var t in _tilts.Where(t => t.Failed)) { t.Failed = false; t.Error = ""; _changedRows.Add(t.Index); }
+                RefreshStates(); Save();
+            }
+        }
+        if (save) SaveAsync().GetAwaiter().GetResult();
+        Publish();
+    }
+    private static bool KeysEqual(IReadOnlyDictionary<string, ulong> a, IReadOnlyDictionary<string, ulong> b) =>
+        a == null ? b == null : b != null && a.Count == b.Count && a.All(k => b.TryGetValue(k.Key, out ulong v) && v == k.Value);
+    /// <summary>Writes the state now if anything is unsaved.</summary>
+    public Task FlushAsync() => SaveAsync();
+
+    private void Publish()
+    {
+        lock (_sync) { CountChangedRows(); PublishRows(); }
+        var handlers = Changed;
+        if (handlers == null) return;
+        foreach (Action handler in handlers.GetInvocationList())
+        {
+            try { handler(); }
+            catch (Exception ex) { _logger.Warning(ex, "Warp Tomo session view notification failed"); }
+        }
+    }
+    private void CountChangedRows() { if (_changedRows.Count > 0) RefreshStates(); }
+    private void RefreshStates()
+    {
+        int processed = 0, pending = 0, outdated = 0, failed = 0;
+        foreach (var t in _tilts)
+        {
+            if (t.Failed) failed++;
+            else if (_stages.Order.All(stage => Current(t, stage))) processed++;
+            else if (t.Completed.Keys.Any(stage => !Current(t, stage))) outdated++;
+            else pending++;
+        }
+        _counts = new(processed, pending, outdated, failed);
+    }
+    private void PublishRows()
+    {
+        foreach (int index in _changedRows.OrderBy(i => i))
+        {
+            var row = _tilts[index] with { Completed = new Dictionary<string, ulong>(_tilts[index].Completed) };
+            _view = index < _view.Count ? _view.SetItem(index, row) : _view.Add(row);
+        }
+        _changedRows.Clear();
+        if (_mdocsChanged) { _mdocView = _mdocs.Select(m => m with { }).ToImmutableList(); _mdocsChanged = false; }
+    }
+    private void Save() { PublishRows(); _stateFile.MarkChanged(); }
+    /// <summary>The row with the session's files for it mapped; its raw movie stays as it is.</summary>
+    private static WarpTomoTilt MapPaths(WarpTomoTilt t, Func<string, string> map) => t with
+    {
+        ProcessingPath = map(t.ProcessingPath), MetadataPath = map(t.MetadataPath), AveragePath = map(t.AveragePath), ThumbnailPath = map(t.ThumbnailPath)
+    };
+    private void WriteSummary()
+    {
+        string path = Path.Combine(Identity.SessionDirectory, SummaryFile), temporary = path + ".writing";
+        File.WriteAllText(temporary, JsonSerializer.Serialize(Summary, JsonOptions));
+        File.Move(temporary, path, true);
+    }
+    private async Task SaveAsync()
+    {
+        var (outcome, error) = await _stateFile.SaveAsync(() =>
+        {
+            CountChangedRows(); PublishRows();
+            return new WarpTomoState(1, Settings, _view, _mdocView, _gainRevision, _defectsRevision, LastInputAt, LastResultAt,
+                _models.CurrentFile, _models.Version, _models.RedoFloor, _models.Pending);
+        }, saved =>
+        {
+            // The session's own files are saved relative to its folder, so the state holds when the space moves.
+            string root = Identity.SessionDirectory;
+            string Relative(string path) => WarpPaths.Relative(root, path);
+            return saved with
+            {
+                Tilts = saved.Tilts.Select(t => MapPaths(t, Relative)).ToArray(),
+                ModelPath = Relative(saved.ModelPath),
+                PendingTraining = saved.PendingTraining is { } pending ? pending with { OutputModel = Relative(pending.OutputModel) } : null
+            };
+        }, WriteSummary).ConfigureAwait(false);
+        if (outcome == SaveOutcome.Recovered) _logger.Information("Warp Tomo session {Session} state saved again", Identity.Key);
+        else if (outcome == SaveOutcome.Failed) _logger.Error(error, "Warp Tomo session {Session} state could not be saved", Identity.Key);
+        else if (outcome == SaveOutcome.StillFailing) _logger.Debug(error, "Warp Tomo session {Session} state still cannot be saved", Identity.Key);
+    }
+
+    /// <summary>What keeps processing from starting with these settings; null when nothing does.</summary>
+    internal static string Validate(WarpTomoSettings s)
+    {
+        var input = s.Input; var m = s.Microscope; var mc = s.MotionAndCtf;
+        if (string.IsNullOrWhiteSpace(input.MovieFolder)) return "Select the folder the tilt movies are written to.";
+        if (string.IsNullOrWhiteSpace(input.MoviePattern)) return "Set the tilt movies' file pattern.";
+        if (string.IsNullOrWhiteSpace(input.MdocPattern)) return "Set the mdocs' file pattern.";
+        if (m.PixelSizeAngstrom is not { } pixel || pixel <= 0) return "Set the movies' pixel size.";
+        if (m.BinnedPixelSizeAngstrom is { } binned && binned < pixel) return "The binned pixel size must be at least the movies' pixel size.";
+        decimal target = m.TargetPixelSizeAngstrom!.Value;
+        if (m.DosePerTiltElectronsPerA2 <= 0) return "The dose per tilt must be positive.";
+        if (m.VoltageKv <= 0 || m.CsMillimeter < 0 || m.AmplitudeContrast is < 0 or >= 1) return "Set the microscope's voltage, spherical aberration and amplitude contrast.";
+        if (!MovieCommands.IsNotEerPattern(input.MoviePattern) && m.EerFrameGroups < 1) return "Use at least one EER frame group.";
+        if (mc.SkipFirstGroups < 0 || mc.SkipLastGroups < 0) return "Frame skips cannot be negative.";
+        if (MovieCommands.IsEerPattern(input.MoviePattern) && mc.SkipFirstGroups + mc.SkipLastGroups >= m.EerFrameGroups)
+            return $"Frame skips count EER frame groups: skipping {mc.SkipFirstGroups + mc.SkipLastGroups} of {m.EerFrameGroups} leaves none.";
+        if (mc.ManualMotionGrid && (mc.MotionGridX < 1 || mc.MotionGridY < 1 || mc.MotionGridTime < 1)) return "Motion grid node counts must be at least 1.";
+        if (mc.MotionHighResolutionAngstrom <= 0 || mc.MotionLowResolutionAngstrom <= mc.MotionHighResolutionAngstrom) return "The motion low-resolution limit must be coarser than the high-resolution limit.";
+        if (mc.CtfHighResolutionAngstrom < 2 * target) return $"The CTF high-resolution limit must be at least Nyquist: {2 * target:0.###} Å at the binned pixel size.";
+        if (mc.CtfLowResolutionAngstrom <= mc.CtfHighResolutionAngstrom) return "The CTF low-resolution limit must be coarser than the high-resolution limit.";
+        if (mc.DefocusMinMicrometer < 0 || mc.DefocusMaxMicrometer <= mc.DefocusMinMicrometer) return "The defocus search range must be positive and increasing.";
+        if (mc.CtfWindowPx < 64) return "The CTF window must be at least 64 px.";
+        return null;
+    }
+
+    public void Dispose()
+    {
+        lock (_sync) { if (_disposed) return; _disposed = true; _runCancellation?.Cancel(); Save(); }
+        _lifetime.Cancel(); _checkpointLoop.GetAwaiter().GetResult(); SaveAsync().GetAwaiter().GetResult();
+    }
+}

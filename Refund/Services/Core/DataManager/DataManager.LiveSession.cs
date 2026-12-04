@@ -26,8 +26,8 @@ public partial class DataManager
         var session = lease.Session;
         using var progressCancellation = new CancellationTokenSource();
         var progress = ProjectLiveSessionProgressAsync(job, session, progressCancellation.Token);
-        // The task window follows the first worker group's live size: a resize changes the target, not NGpus.
-        session.WorkerProcesses = () => Math.Max(1, job.PoolGroups.FirstOrDefault()?.Desired ?? job.NGpus) * Math.Max(1, job.PerDevice);
+        // Task windows follow each lane's live size: a resize changes the attempt's target, not the job's setup.
+        job.FollowWorkers(session);
         try { await job.RunSessionAsync(session, token); }
         finally
         {
@@ -89,8 +89,8 @@ public partial class DataManager
     }
 
     /// <summary>
-    /// Starts processing on the given worker queue and pool size; without them, on those the session is configured for,
-    /// read under the lock so a worker change that commits first is used rather than overwritten.
+    /// Starts processing with the first lane on the given worker queue and pool size; without them, on those the session
+    /// is configured for, read under the lock so a worker change that commits first is used rather than overwritten.
     /// </summary>
     public async Task StartLiveSession(ReadOnlyUser user, ReadOnlyLiveSessionJob job, int? poolQueueId = null, int? poolSize = null)
     {
@@ -100,7 +100,8 @@ public partial class DataManager
             await ExecuteWithLock(async () =>
             {
                 var (actor, sessionJob) = ResolveWritableLiveSession(user, job);
-                applied = AcceptLiveSessionStart(actor, sessionJob, poolQueueId ?? sessionJob.PoolQueueId, poolSize ?? sessionJob.NGpus);
+                var first = sessionJob.Lane(null);
+                applied = AcceptLiveSessionStart(actor, sessionJob, poolQueueId ?? first.QueueId, poolSize ?? first.Workers);
                 await QueueAcceptedLiveSessionStart(actor, sessionJob);
             });
             await FlushLiveSession(applied);
@@ -111,7 +112,7 @@ public partial class DataManager
 
     /// <summary>
     /// First half of a start, under the lock: checks everything that can refuse it (leaving a paused session paused) and
-    /// records the worker setup; factory runs accept every session sub-job before they queue any. The caller saves the
+    /// records the first lane's worker setup; factory runs accept every session sub-job before they queue any. The caller saves the
     /// session with <see cref="FlushLiveSession"/> once it has left the lock, then disposes the returned lease.
     /// </summary>
     private ILiveSessionLease<ILiveSession> AcceptLiveSessionStart(User actor, LiveSessionJob sessionJob, int poolQueueId, int poolSize)
@@ -131,8 +132,8 @@ public partial class DataManager
             {
                 sessionJob.KeepSettings(session);
                 sessionJob.UseWorkerPool = true;
-                sessionJob.PoolQueueId = poolQueueId;
-                sessionJob.NGpus = poolSize;
+                var first = sessionJob.WorkerLanes[0];
+                sessionJob.ConfigureLane(first.Name, poolQueueId, poolSize, first.ProcessesPerWorker, first.MemoryPerProcessGb);
             });
             EnsureJobInputsValid(sessionJob);
             return lease;
@@ -174,39 +175,50 @@ public partial class DataManager
         });
     }
 
-    public async Task ResizeLiveSession(ReadOnlyUser user, ReadOnlyLiveSessionJob job, int size)
+    /// <summary>
+    /// Sets the workers of lane <paramref name="lane"/> (null: the first): the running attempt's target for it, or the
+    /// setup the next start uses.
+    /// </summary>
+    public async Task ResizeLiveSession(ReadOnlyUser user, ReadOnlyLiveSessionJob job, int size, string lane = null)
     {
         await ExecuteWithLock(async () =>
         {
             var (actor, sessionJob) = ResolveWritableLiveSession(user, job);
-            if (size < 1) throw new ArgumentOutOfRangeException(nameof(size));
+            var target = sessionJob.Lane(lane);
+            if (size < target.MinimumWorkers) throw new ArgumentOutOfRangeException(nameof(size));
             if (_queueRepository.HasExecutionAttempt(sessionJob))
-                await _queueRepository.ResizeWorkerGroupAsync(sessionJob, FirstWorkerGroup(sessionJob), size);
+                await _queueRepository.ResizeWorkerGroupAsync(sessionJob, target.Name, size);
             else
             {
                 EnsureLiveSessionStopped(sessionJob);
-                _dataRepository.UpdateJob(actor, sessionJob, _ => sessionJob.NGpus = size);
+                _dataRepository.UpdateJob(actor, sessionJob, _ => sessionJob.ResizeLane(target.Name, size));
             }
         });
         await JobUpdated.InvokeHierarchy(job, GroupName.JobHierarchy(job.Space.Project.Id, job.Space.Id, job.Id));
     }
 
+    /// <summary>
+    /// Sets the worker setup of lane <paramref name="lane"/> (null: the first) while processing is stopped. A later lane
+    /// without a queue of its own (<paramref name="poolQueueId"/> null) uses the first lane's.
+    /// </summary>
     public async Task ConfigureLiveSessionWorkers(ReadOnlyUser user, ReadOnlyLiveSessionJob job,
-        int poolQueueId, int poolSize, int perDevice, int memoryPerWorker)
+        int? poolQueueId, int poolSize, int perDevice, int memoryPerWorker, string lane = null)
     {
         await ExecuteWithLock(() =>
         {
             var (actor, sessionJob) = ResolveWritableLiveSession(user, job);
             EnsureLiveSessionStopped(sessionJob);
-            if (poolSize < 1 || perDevice < 1 || memoryPerWorker < 1)
+            var target = sessionJob.Lane(lane);
+            if (poolSize < target.MinimumWorkers || perDevice < 1 || memoryPerWorker < 1)
                 throw new ArgumentOutOfRangeException(nameof(poolSize), "Worker resources must be positive.");
-            if (ResolveQueue(poolQueueId) is not Refund.JobQueues.ClusterQueue queue || queue.IsManaged || !queue.QueueType.HasFlag(JobQueueType.GPU))
-                throw new InvalidOperationException("Select an external scheduler queue.");
-            _dataRepository.UpdateJob(actor, sessionJob, _ =>
+            if (poolQueueId == null && target != sessionJob.WorkerLanes[0])
             {
-                sessionJob.PoolQueueId = poolQueueId; sessionJob.NGpus = poolSize;
-                sessionJob.PerDevice = perDevice; sessionJob.MemoryPerWorker = memoryPerWorker;
-            });
+                _dataRepository.UpdateJob(actor, sessionJob, _ => sessionJob.ConfigureLane(target.Name, null, poolSize, perDevice, memoryPerWorker));
+                return Task.CompletedTask;
+            }
+            if (poolQueueId is not { } queueId || ResolveQueue(queueId) is not Refund.JobQueues.ClusterQueue queue || queue.IsManaged || !queue.QueueType.HasFlag(JobQueueType.GPU))
+                throw new InvalidOperationException("Select an external scheduler queue.");
+            _dataRepository.UpdateJob(actor, sessionJob, _ => sessionJob.ConfigureLane(target.Name, queueId, poolSize, perDevice, memoryPerWorker));
             return Task.CompletedTask;
         });
         await JobUpdated.InvokeHierarchy(job, GroupName.JobHierarchy(job.Space.Project.Id, job.Space.Id, job.Id));

@@ -9,7 +9,7 @@ namespace Refund.Services.Warp;
 internal sealed record WarpCheckpoint(int Schema,WarpSettings Settings,IReadOnlyList<WarpMovie> Movies,
     string ModelPath,int Model,int LastTrainingCount,DateTime? LastInputAt,DateTime? LastResultAt,
     WarpFilters Filters,WarpHistogramCheckpoint Histogram,ulong ModelPreparationKey,int MinDenoiseModel,
-    WarpSession.ReferenceRevision GainRevision,WarpSession.ReferenceRevision DefectsRevision,PendingTraining PendingTraining);
+    ReferenceRevision GainRevision,ReferenceRevision DefectsRevision,PendingTraining PendingTraining);
 /// <summary>
 /// The histogram and the movies it counts, with the picking revision of each and the length and write time of the pick
 /// list counted, so a histogram still being built is kept too and a movie that left can still be subtracted.
@@ -158,7 +158,7 @@ public sealed partial class WarpSession : ILiveSession<WarpSession,WarpSettings,
         Identity=identity;_logger=logger;
         Directory.CreateDirectory(identity.SessionDirectory);
         _stateFile=new(Path.Combine(identity.SessionDirectory,"warp-mini.json"),_sync,JsonOptions,logger);
-        _dispatcher=new(identity.QueueDirectory,Path.Combine(identity.SessionDirectory,"logs"),identity.Key,logger);
+        _dispatcher=new(identity.LaneQueue(""),identity.LaneLogs(""),identity.Key,logger);
         _models=new(Path.Combine(identity.SessionDirectory,"models"),_stateFile,()=>_dispatcher.InFlight.Keys,logger,identity.Key);
         _stages=new(["motion","average","junk","ctf","denoise","pick","extract"],StageInputs);
         // Before Settings is first set: setting it points the listing at the settings' folder.

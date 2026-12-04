@@ -567,6 +567,7 @@ public partial class DataManager
     {
         await _queueRepository.ShutdownAsync();
         WarpSessions.Dispose();
+        WarpTomoSessions.Dispose();
         // Measurements wait up to a few minutes to be written; don't lose them on a normal shutdown.
         FlushChanges();
     }

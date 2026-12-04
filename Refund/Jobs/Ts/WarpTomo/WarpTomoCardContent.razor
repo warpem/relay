@@ -1,0 +1,68 @@
+@using Refund.Services.WarpTomo
+@using Refund.Services.Core.DataManager
+@using Refund.DataModel
+@using Refund.DataModel.ReadOnly
+@using Refund.Jobs.LiveSession
+@inject DataManager DataManager
+@implements IDisposable
+
+@* The card reads the session's summary, never the session: showing a board loads no session. *@
+@if (Job?.Status == JobStatus.Building)
+{
+    <div class="tomo-card-hint">Open to configure and run</div>
+}
+else if (_summary is { } summary)
+{
+    <dl class="card-stats">
+        <div><dt>Last input</dt><dd>@SessionText.Age(summary.LastInputAt)</dd></div>
+        <div><dt>Queue</dt><dd>@SessionText.Queue(summary.Running, summary.Pending, summary.Outdated)</dd></div>
+        @if (SessionText.Workers(_job) is { } workers)
+        {
+            <div class="@(SessionText.WorkersShort(_job) ? "warning" : null)" title="@SessionText.WorkerDetail(_job)"><dt>Workers</dt><dd>@workers</dd></div>
+        }
+        else { <div><dt>Tilts</dt><dd>@summary.Tilts.ToString("N0")</dd></div> }
+        <div><dt>Processed</dt><dd>@summary.Processed.ToString("N0")</dd></div>
+        <div><dt>Mdocs</dt><dd>@summary.Mdocs.ToString("N0")</dd></div>
+        @if (summary.Failed > 0) { <div class="danger"><dt>Failed</dt><dd>@summary.Failed.ToString("N0")</dd></div> }
+    </dl>
+}
+else
+{
+    <Refund.Components.Jobs.BasicJobCardContent Job="@Job" />
+}
+
+@code {
+    [Parameter] public ReadOnlyJob Job { get; set; }
+    private WarpTomoSessionSummary _summary;
+    private ReadOnlyWarpTomoJob _job;
+    private bool _subscribed;
+    private Timer _timer;
+    private int _changed;
+    private DateTime _drawn;
+
+    protected override void OnParametersSet()
+    {
+        _job = Job as ReadOnlyWarpTomoJob;
+        if (!_subscribed) { DataManager.WarpTomoSessions.SummaryChanged += Changed; _subscribed = true; }
+        Load();
+        _timer ??= new Timer(_ => Refresh(), null, 2000, 2000);
+    }
+
+    private void Load() => _summary = _job == null || _job.Status is JobStatus.Clearing or JobStatus.Deleted ? null : DataManager.WarpTomoSessions.GetSummary(_job.Identity);
+
+    // Redrawn at most every 2 s, and every 30 s regardless so "Last input" keeps ageing.
+    private void Changed(string key) { if (key == _job?.Identity.Key) Interlocked.Exchange(ref _changed, 1); }
+    private void Refresh()
+    {
+        if (Interlocked.Exchange(ref _changed, 0) == 0 && DateTime.UtcNow - _drawn < TimeSpan.FromSeconds(30)) return;
+        _ = InvokeAsync(() => { _drawn = DateTime.UtcNow; Load(); StateHasChanged(); });
+    }
+
+    public void Dispose()
+    {
+        _timer?.Dispose();
+        // The manager outlives every circuit; a handler left here would keep this card, and its circuit, alive.
+        if (_subscribed) DataManager.WarpTomoSessions.SummaryChanged -= Changed;
+        _subscribed = false;
+    }
+}

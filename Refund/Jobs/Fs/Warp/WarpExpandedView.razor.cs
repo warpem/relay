@@ -14,6 +14,7 @@ public partial class WarpExpandedView
 {
     private static readonly string[] ViewIds = ["Setup", "Monitor", "Picking", "Movies", "Exports"];
     protected override IReadOnlyList<string> Views => ViewIds;
+    protected override string ViewStorageName => "warp";
     private static string ViewLabel(string view) => view == "Picking" ? "Inspect picking" : view;
     private string _parameterError, _actionError;
     private readonly string _layoutId = "warp-" + Guid.NewGuid().ToString("N");

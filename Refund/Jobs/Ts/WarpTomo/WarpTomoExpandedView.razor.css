@@ -1,0 +1,20 @@
+.tomo { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.session-header {
+    display: flex; align-items: center; flex-wrap: wrap; gap: 8px 24px; padding: 12px 16px;
+    border-bottom: 1px solid var(--colorNeutralStroke2);
+}
+.run-state { display: flex; flex-direction: column; min-width: 128px; }
+.run-label { display: flex; align-items: center; gap: 8px; font-size: var(--type-ramp-plus-1-font-size); font-weight: 600; }
+.run-label i { width: 10px; height: 10px; border-radius: 50%; background: var(--colorNeutralForeground4); flex: none; }
+.running .run-label i { background: var(--colorStatusSuccessForeground1); }
+.pending .run-label i { background: var(--colorStatusWarningForeground1); }
+.failed .run-label i { background: var(--colorStatusDangerForeground1); }
+.telemetry { display: flex; flex-wrap: wrap; gap: 4px 24px; margin: 0; flex: 1; min-width: 0; }
+.stat { display: flex; flex-direction: column; min-width: 0; }
+.stat dt { font-size: var(--type-ramp-minus-1-font-size); color: var(--colorNeutralForeground3); white-space: nowrap; }
+.stat dd { margin: 0; font-weight: 600; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.stat.warning dd, .stat.warning dt { color: var(--colorStatusWarningForeground1); }
+.stat.danger dd, .stat.danger dt { color: var(--colorStatusDangerForeground1); }
+.message-bar { margin: 8px 16px 0; padding: 8px 12px; border-radius: 4px; }
+.message-bar.danger { background: var(--colorStatusDangerBackground1); color: var(--colorStatusDangerForeground1); }
+.message-bar.warning { background: var(--colorStatusWarningBackground1); color: var(--colorStatusWarningForeground1); }
