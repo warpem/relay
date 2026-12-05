@@ -47,6 +47,14 @@ public class WarpTomoJob : LiveSessionJob
         return errors;
     }
 
+    /// <summary>
+    /// The queue modules of the tools the workers run beside Warp: IMOD (Etomo), AreTomo and MissAlignment. Every lane
+    /// loads all of them, so an aligner chosen while the session runs finds its tool.
+    /// </summary>
+    internal static readonly string[] ToolModules = ["imod", "aretomo2", "missalignment"];
+    public override string[] SupportedModules => base.SupportedModules.Concat(ToolModules).ToArray();
+    public override string[] RequiredModules => base.RequiredModules.Concat(ToolModules).ToArray();
+
     // Lane names and folders are the session's; the Live lane runs on the job's own pool fields.
     protected override IReadOnlyList<LiveSessionLane> DeclareLanes()
     {

@@ -55,6 +55,23 @@ public sealed class WarpTomoJobTests : IDisposable
         Assert.All(resources, r => Assert.Equal("1", r["n_gpus"]));
     }
 
+    // Each lane's worker script, from a queue template like a cluster's, loads Warp and the tools its stages run.
+    [Fact]
+    public void EveryLanesWorkersLoadWarpAndTheAlignmentTools()
+    {
+        var queue = new Refund.JobQueues.ClusterQueue
+        {
+            SubmissionScriptTemplate = "#!/bin/bash\n{{ imod }}\nml IMOD\n{{ /imod }}\n{{ aretomo2 }}\nml aretomo3\n{{ /aretomo2 }}\n" +
+                "{{ missalignment }}\nml missalignment\n{{ /missalignment }}\n{{ warp }}\nml warptools\n{{ /warp }}\n{{ relion }}\nml relion\n{{ /relion }}\n{{ command }}\n"
+        };
+        foreach (var group in ((IPooledJob)_job).WorkerGroups)
+        {
+            string path = Path.Combine(_root, "scripts", group.Name + ".sh");
+            string script = File.ReadAllText(queue.BuildWorkerScript("worker", group.GetResourceValues(Path.Combine(_root, "worker-logs")), group.RequiredModules.ToArray(), path));
+            Assert.Equal(["ml IMOD", "ml aretomo3", "ml missalignment", "ml warptools"], script.Split('\n').Where(line => line.StartsWith("ml ")));
+        }
+    }
+
     [Fact]
     public void ALaneWhoseStagesAreOffStartsNoWorkers()
     {
