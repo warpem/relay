@@ -440,11 +440,35 @@ public sealed class ExecutionCoordinator
         _currentAttempts.Remove(attempt.Job);
     }
 
+    /// <summary>An attempt whose execution ends with this Relay process: local or under its managed host.</summary>
+    private static bool OwnerBound(ExecutionAttempt attempt) =>
+        !attempt.IsTerminal && attempt.BackendKind != ExecutionBackendKind.ExternalScheduler;
+
+    /// <summary>
+    /// As Relay stops: marks the scheduled workers of owner-bound attempts for cancellation and returns the requests
+    /// that cancel them, as no one else stops them before the next start. Workers still being submitted are left to
+    /// recovery, which also cancels the receipts that are not confirmed cancelled.
+    /// </summary>
+    public IReadOnlyList<CancelWorkers> CancelOwnerBoundWorkers()
+    {
+        var requests = new List<CancelWorkers>();
+        foreach (var attempt in _attempts.Values.Where(OwnerBound))
+        foreach (var group in attempt.WorkerGroups)
+        {
+            var workers = group.Workers
+                .Where(worker => worker.Receipt != null && worker.Phase is WorkerPhase.Pending or WorkerPhase.Running or WorkerPhase.Cancelling)
+                .ToArray();
+            foreach (var worker in workers)
+                worker.Phase = WorkerPhase.Cancelling;
+            if (workers.Length > 0)
+                requests.Add(new CancelWorkers(attempt.Id, group.Name, workers.Select(worker => worker.Receipt).ToArray()));
+        }
+        return requests;
+    }
+
     public void InterruptOwnerBoundAttempts()
     {
-        var interrupted = _attempts.Values.Where(attempt =>
-                !attempt.IsTerminal && attempt.BackendKind != ExecutionBackendKind.ExternalScheduler)
-            .ToList();
+        var interrupted = _attempts.Values.Where(OwnerBound).ToList();
 
         foreach (var attempt in interrupted)
         {

@@ -107,7 +107,8 @@ Relay is a platform for cryo-EM data processing workflows with these key compone
 - Managed runners stop on ownership-channel EOF. Restart interrupts the old attempt and releases
   its reservation; do not adopt, probe, or kill saved PIDs, or block admission waiting for them.
   Numeric IDs can be reused. Instant cleanup and simultaneous owner/supervisor failure are outside
-  this deliberately bounded restart contract.
+  this deliberately bounded restart contract. Graceful shutdown cancels the scheduled workers of the
+  attempts Relay owns (local and managed) within its grace period; recovery cancels those it could not.
 - Terminal execution outcomes map to Finished, Failed, Aborted, or Interrupted on the job.
 - An attempt owns the ordered worker groups its job's `IPooledJob.WorkerGroups` define (one `Workers`
   group for single-pool jobs). Each group has its own queue, script, target, minimum, submission budget

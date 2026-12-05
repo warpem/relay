@@ -197,11 +197,14 @@ public sealed class ExecutionRuntime : IAsyncDisposable
 
     private async Task ShutdownCoreAsync(CancellationToken cancellationToken)
     {
+        IReadOnlyList<CancelWorkers> cancellations;
         await _gate.WaitAsync(cancellationToken);
         try
         {
             _stopping = true;
             _lifetime.Cancel();
+            // Workers of the attempts this process owns would outlive it; they are cancelled within the grace period.
+            cancellations = _coordinator.CancelOwnerBoundWorkers();
         }
         finally
         {
@@ -211,10 +214,11 @@ public sealed class ExecutionRuntime : IAsyncDisposable
         foreach (var cancellation in _preparations.Values)
             cancellation.Cancel();
 
+        var cancelling = cancellations.Select(cancel => CancelWorkersAsync(cancel, CancellationToken.None)).ToArray();
         await _operations.ShutdownAsync(cancellationToken);
         try
         {
-            await Task.WhenAll(_runningEffects.Values.Select(completion => completion.Task))
+            await Task.WhenAll(_runningEffects.Values.Select(completion => completion.Task).Concat(cancelling))
                 .WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
         }
         catch (TimeoutException)

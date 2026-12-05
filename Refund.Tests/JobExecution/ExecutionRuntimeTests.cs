@@ -768,6 +768,29 @@ public class ExecutionRuntimeTests
         Assert.Equal(ExecutionPhase.Queued, recovered.CurrentAttempt(second.Job).Phase);
     }
 
+    // Nothing else stops the workers of an attempt this process owns before the next start: shutting down cancels
+    // them, and the saved state records the cancellation.
+    [Fact]
+    public async Task ShutdownCancelsTheWorkersOfAttemptsThisProcessOwns()
+    {
+        var operations = new FakeOperations();
+        var store = new RecordingStateStore();
+        var runtime = new ExecutionRuntime(
+            new ExecutionCoordinator([LocalQueue, LiveWorkerQueue, HeavyWorkerQueue]), operations, store, _ => Task.CompletedTask);
+        await runtime.InitializeAsync();
+        await runtime.RequestRunAsync(new JobAddress(1, 1, 1), -1, ResourceVector.None, true, LiveAndHeavy(2, 1, liveLimit: 2));
+        await WaitForGroupsAsync(runtime, 2, 1);
+        var receipts = runtime.Attempts.Single().WorkerGroups.SelectMany(group => group.Workers).Select(worker => worker.Receipt.Id).Order().ToArray();
+
+        await runtime.DisposeAsync();
+
+        Assert.Equal(["Heavy", "Live"], operations.WorkerCancellationGroups.Order());
+        Assert.Equal(receipts, operations.WorkerCancellations.SelectMany(cancelled => cancelled).Select(receipt => receipt.Id).Order());
+        var saved = Assert.Single(store.Snapshot.Attempts);
+        Assert.All(saved.WorkerGroups.SelectMany(group => group.Workers), worker => Assert.NotEqual(WorkerPhase.Running, worker.Phase));
+        Assert.All(saved.WorkerGroups.SelectMany(group => group.Workers), worker => Assert.NotEqual(WorkerPhase.Pending, worker.Phase));
+    }
+
     [Fact]
     public async Task FinalizationWaitsForOutstandingProgressTracking()
     {
