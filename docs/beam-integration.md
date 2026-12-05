@@ -137,8 +137,13 @@ particle diameter for tilt stacks only. `--dry-run`, `--quiet` and
 `--components` cannot be set through additional arguments. The editor shows the
 cost of the chosen symmetry and components as a read-only line: G sites × K
 components = D latent coordinates per particle, a per-view cost growing as
-(1 + D)², Beam's warning threshold (more than 4 sites or 32 coordinates) and
-how many particles the explorer can open. Beam's own warnings appear above the
+(1 + D)², how many particles the explorer can open and, once the connected
+particle count is known and it reaches 1 GB, the host memory of the embedding's
+latent covariances (8·N·D² float64 values at its peak, N capped by the maximum
+particles). Validation refuses a host memory below that figure. A single-image
+run caches every image at its working band, in the particle scratch directory
+when one is set and otherwise in the system temporary directory; Beam streams
+from the stacks when neither has room. Beam's own warnings appear above the
 explorer once the run has finished, with a line of particle counts, the layout
 and the phase timings.
 
@@ -156,7 +161,9 @@ table, particle STAR and embedding exist, Relay reads the summary tolerantly
 (missing keys are unknown; keys it does not use are ignored) and keeps the grid,
 the point group and its operators, the latent layout, the run's own K, the
 per-channel half-set FSC resolutions with Beam's resolved and band-limited
-flags, each generator's closure statistics (rank, Gram, spectrum, cross-closure
+flags and the mask that measured each (its own automatic mask or the solvent
+mask, with its share of the box, shown on the card's resolution badge), each
+generator's closure statistics (rank, Gram, spectrum, cross-closure
 overlap, masked energy, cross-site correlation), the warnings and the timings.
 The density counts only when the summary says the run wrote it. The run's own K
 and point group are used from then on, even if the job's fields are edited

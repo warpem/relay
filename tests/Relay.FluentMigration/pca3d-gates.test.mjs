@@ -414,7 +414,7 @@ for (const f of closureGolden.fixtures) {
         for (const entry of f.canonicalization) {
             const site = Math.floor(([entry.gate.axisX, entry.gate.axisY].find(a => a != null && a < layout.dimension)) / layout.generators) + 1;
             assert.throws(() => compileSelection({ gates: [f.cases.mix.selection.gates[0], entry.gate] }, layout),
-                { message: `pca3d selection: Gate 2 reads site ${site} first; a gate must read site 1 first (or only sum axes).` });
+                { message: `pca3d selection: Selection 2 reads site ${site} first; a selection must read site 1 first (or only sum axes).` });
             const { gate } = L.canonicalizeGate(layout, entry.gate);
             assert.doesNotThrow(() => compileSelection({ gates: [gate] }, layout));
             // With a component count (round 2) canonical forms are not checked.

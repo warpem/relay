@@ -740,7 +740,7 @@ export function sharedParticles(countsByPoses) {
     });
 }
 
-/** "Gate 2", "Gates 2 and 4", "Gates 1, 2 and 4" of 0-based indices. */
+/** "Selection 2", "Selections 2 and 4", "Selections 1, 2 and 4" of 0-based indices. */
 export function gatesPhrase(indices) {
     const names = indices.map(g => String(g + 1));
     return names.length === 1 ? `Selection ${names[0]}` : `Selections ${nameList(names)}`;

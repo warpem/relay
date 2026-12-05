@@ -395,7 +395,7 @@ export function compileSelection(selection, layoutOrComponentCount) {
     if (layout !== null && layout.sites > 1) {
         compiled.forEach((g, i) => {
             if (!canonicalIn(layout, g.source))
-                fail(`Gate ${i + 1} reads site ${firstSite(layout, g.source) + 1} first; a gate must read site 1 first (or only sum axes).`);
+                fail(`Selection ${i + 1} reads site ${firstSite(layout, g.source) + 1} first; a selection must read site 1 first (or only sum axes).`);
         });
     }
     const invariant = compiled.map(g => layout !== null && invariantIn(layout, g.source));

@@ -562,7 +562,7 @@ test('an axis is resolved with a resolution and a control shell at or beyond the
     const noShell = pca3d.describeAxes({ componentCount: 1, halfSetResolutions: [8, 9], halfSetControlShells: [30, 6] });
     assert.equal(noShell[0].resolved, true);
     const mean = pca3d.describeMean(fixtureData([12.19, 12.19], [21, 21]));
-    assert.deepEqual(mean, { label: 'Mean', resolution: 12.19, controlShell: 21, resolved: true, bandLimited: null });
+    assert.deepEqual(mean, { label: 'Mean', resolution: 12.19, controlShell: 21, resolved: true, bandLimited: null, fscMask: null, fscMaskFraction: null });
     assert.deepEqual(pca3d.describeAxes({ componentCount: 0 }), []);
 });
 
@@ -581,6 +581,18 @@ test('Beam\'s resolved flag is preferred over the shell rule, and band-limited b
     assert.deepEqual([mean.resolved, mean.bandLimited], [true, true]);
     assert.equal(pca3d.badgeText(mean), '≤12.2 Å');
     assert.equal(pca3d.formatResolution(8, true), '≤8.0 Å');
+});
+
+test('the badge\'s title names the mask that measured the FSC', () => {
+    const data = fixtureData([8.1, 9.3, 20], [30, 25, 4], {
+        halfSetMasks: ['channel', 'solvent', 'other'], halfSetMaskFractions: [0.0912, 1, 0]
+    });
+    const axes = pca3d.describeAxes(data);
+    assert.deepEqual(axes.map(a => [a.fscMask, a.fscMaskFraction]), [['solvent', 1], [null, null]]);
+    assert.equal(pca3d.fscMaskText(pca3d.describeMean(data)), 'Half-set FSC in its own mask (9 % of the box)');
+    assert.equal(pca3d.fscMaskText(axes[0]), 'Half-set FSC in the solvent mask (100 % of the box)');
+    assert.equal(pca3d.fscMaskText(axes[1]), null);
+    assert.equal(pca3d.fscMaskText({ fscMask: 'channel', fscMaskFraction: null }), 'Half-set FSC in its own mask');
 });
 
 test('a channel Beam flags resolved without a resolution (its mean at control shell 0) reads "no resolution", never throws', () => {

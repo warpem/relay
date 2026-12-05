@@ -38,7 +38,7 @@ export function compileSelection(selection, layoutOrCount) {
     (selection?.gates ?? []).forEach((gate, n) => {
         if (layout.sites > 1 && gate && !isCanonicalGate(layout, gate)) {
             const first = [gate.axisX, gate.axisY].filter(a => a != null).map(a => axisKind(layout, a)).find(k => k.kind === 'site');
-            throw new Error('Gate ' + (n + 1) + ' reads site ' + (first.site + 1) + ' first; a gate must read site 1 first (or only sum axes).');
+            throw new Error('Selection ' + (n + 1) + ' reads site ' + (first.site + 1) + ' first; a selection must read site 1 first (or only sum axes).');
         }
     });
     return real.compileSelection(selection, layout.axisCount);

@@ -27,7 +27,7 @@ import { createViewer } from '../Components/IsosurfaceViewer/IsosurfaceViewer.ra
 import { renderSlice, signedWindow, unsignedWindow } from './map-slices.js';
 import { compileSelection } from './pca3d-gates.js';
 import {
-    CONFIRM_DOWNLOAD_BYTES, axisTitle, badgeText, defaultAxes, describeAxes, describeMean,
+    CONFIRM_DOWNLOAD_BYTES, axisTitle, badgeText, fscMaskText, defaultAxes, describeAxes, describeMean,
     loadSummary, openBasis, openPca3DEmbedding, starLatentsText
 } from './pca3d-data.js';
 import { createLatentEngine } from './pca3d-latent.js';
@@ -991,7 +991,9 @@ class Explorer {
             const resolved = info.resolved;
             // Tint for both: Fluent's ghost (and outline) subtle badge is white on white in light themes. Unresolved
             // is a warning: the card's slices fade, its badge does not.
-            const badge = el('fluent-badge', { appearance: 'tint', color: resolved ? 'brand' : 'warning', size: 'small' }, badgeText(info));
+            const badge = el('fluent-badge', {
+                appearance: 'tint', color: resolved ? 'brand' : 'warning', size: 'small', title: fscMaskText(info)
+            }, badgeText(info));
             const label = source === 'mean' ? 'Mean' : this.symmetric ? `PC${source + 1}` : info.label;
             const canvases = Object.fromEntries(AXES.map(axis => [axis, el('canvas', { class: 'pca3d-slice', 'aria-label': `${label} ${axis.toUpperCase()} slice` })]));
             const slices = el('div', { class: 'pca3d-card-slices', 'data-state': 'pending' }, ...AXES.map(a => canvases[a]));
@@ -2430,7 +2432,7 @@ class Explorer {
             const unresolved = frozen.gates.map((gate, g) => [g, this.unresolvedAxesOf(gate)]).filter(([, axes]) => axes.length);
             if (unresolved.length)
                 notes.push(el('p', { class: 'pca3d-dialog-warning' },
-                    `${unresolved.map(([g, axes]) => `Gate ${g + 1} uses ${axes.join(' and ')}`).join('; ')}, not resolved beyond the null-artefact shell: those classes likely follow noise.`));
+                    `${unresolved.map(([g, axes]) => `Selection ${g + 1} uses ${axes.join(' and ')}`).join('; ')}, not resolved beyond the null-artefact shell: those classes likely follow noise.`));
         };
         const classNote = frozen.gates.length > 1 ? ', class = selection number' : '';
         // Gates selecting one site's state (their symmetrized references blur it) and gates on per-site noise axes.

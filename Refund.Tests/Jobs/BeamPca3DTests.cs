@@ -521,7 +521,8 @@ public partial class BeamPca3DTests : IDisposable
             "jobId", "projectId", "spaceId", "resultStamp", "canExport", "componentCount", "symmetry", "symmetryOperators",
             "pixelSize", "box", "particles", "meanUrl", "componentUrls", "maskUrl", "summaryUrl", "embeddingUrl",
             "densityUrl", "halfSetResolutions", "halfSetControlShells", "format", "sites", "latentDimension", "operators",
-            "halfSetResolved", "halfSetBandLimited", "closure", "starLatents", "validEmbeddings", "tiltSeries", "nullArtefactShell",
+            "halfSetResolved", "halfSetBandLimited", "closure", "starLatents", "validEmbeddings", "tiltSeries", "halfSetMasks",
+            "halfSetMaskFractions", "nullArtefactShell",
             "limits"
         }, json.EnumerateObject().Select(p => p.Name).ToArray());
         Assert.Equal(System.Text.Json.JsonValueKind.String, json.GetProperty("resultStamp").ValueKind);

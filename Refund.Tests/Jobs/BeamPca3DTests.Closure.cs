@@ -296,9 +296,9 @@ public partial class BeamPca3DTests
 
     [Theory]
     [InlineData("C2", 3, "2 sites × 3 components = 6 per particle; the cost per view grows as (1 + 6)² = 49; the explorer opens up to 67,108,864 particles")]
-    [InlineData("D4", 2, "8 sites × 2 components = 16 per particle; the cost per view grows as (1 + 16)² = 289; Beam warns above 4 sites or 32 coordinates; the explorer opens up to 25,165,824 particles")]
-    [InlineData("O", 4, "24 sites × 4 components = 96 per particle; the cost per view grows as (1 + 96)² = 9,409; Beam warns above 4 sites or 32 coordinates; the explorer opens up to 4,194,304 particles")]
-    [InlineData("I3", 8, "60 sites × 8 components = 480 per particle; the cost per view grows as (1 + 480)² = 231,361; Beam warns above 4 sites or 32 coordinates; the explorer opens up to 838,860 particles")]
+    [InlineData("D4", 2, "8 sites × 2 components = 16 per particle; the cost per view grows as (1 + 16)² = 289; the explorer opens up to 25,165,824 particles")]
+    [InlineData("O", 4, "24 sites × 4 components = 96 per particle; the cost per view grows as (1 + 96)² = 9,409; the embedding's latent covariances take about 22 GB for 40,000 particles; the explorer opens up to 4,194,304 particles")]
+    [InlineData("I3", 8, "60 sites × 8 components = 480 per particle; the cost per view grows as (1 + 480)² = 231,361; the embedding's latent covariances take about 549 GB for 40,000 particles; the explorer opens up to 838,860 particles")]
     [InlineData("C1", 4, "4 components = 4 per particle; the cost per view grows as (1 + 4)² = 25; the explorer opens up to 100,663,296 particles")]
     public void TheCostLineNamesTheLatentCoordinates(string symmetry, int components, string expected)
     {
@@ -308,5 +308,41 @@ public partial class BeamPca3DTests
         Assert.Equal(expected, job.LatentCoordinates);
         var field = typeof(BeamPca3D).GetProperty(nameof(BeamPca3D.LatentCoordinates))!;
         Assert.NotNull(field.GetCustomAttributes(typeof(Refund.UIFields.UiStatic), false).SingleOrDefault());
+    }
+
+    [Fact]
+    public void HostMemoryMustHoldTheEmbedding()
+    {
+        // O with 4 components: 96 latents, 8 · 40,000 · 96² float64 values ≈ 22 GB.
+        var job = NewJob();
+        job.Symmetry = "O";
+        job.Components = 4;
+        Assert.Equal(21.97, BeamPca3D.EmbeddingMemoryGb(24, 4, 40000), 2);
+        Assert.DoesNotContain(nameof(BeamPca3D.Memory), job.ValidateInputs().Keys);
+        job.Memory = 16;
+        Assert.Equal("The embedding's latent covariances alone take about 22 GB for 40,000 particles. Raise the host memory, " +
+                     "or lower the components or the maximum particles.", job.ValidateInputs()[nameof(BeamPca3D.Memory)]);
+        // A random subset embeds fewer particles.
+        job.MaximumParticles = 20000;
+        Assert.DoesNotContain(nameof(BeamPca3D.Memory), job.ValidateInputs().Keys);
+        Assert.Contains("about 11 GB for 20,000 particles;", job.LatentCoordinates);
+    }
+
+    [Fact]
+    public void FscMasksAreRead()
+    {
+        string path = Path.Combine(_root, "masks.json");
+        Write(path, """
+            {"plan": {"working_box": 64, "pixel_size": 4.0, "particles": 4000, "components": 2},
+             "half_set_fsc": [{"channel": "mean", "control_shell": 21, "resolution": 12.2, "fsc_mask": "channel", "fsc_mask_fraction": 0.31},
+                              {"channel": "component001", "control_shell": 21, "resolution": 12.2, "fsc_mask": "solvent", "fsc_mask_fraction": 1.0},
+                              {"channel": "component002", "control_shell": 5, "resolution": 51.2, "fsc_mask": "other", "fsc_mask_fraction": 0}]}
+            """);
+        var summary = Pca3DSummary.Read(path);
+        Assert.Equal(new[] { "channel", "solvent", null }, summary.HalfSetMasks);
+        Assert.Equal(new double?[] { 0.31, 1.0, null }, summary.HalfSetMaskFractions);
+        // Beam before per-channel masks says nothing.
+        var d4 = Pca3DSummary.Read(Path.Combine(Folder("d4"), Pca3DModel.SummaryName));
+        Assert.Equal(new string[] { null, null, null }, d4.HalfSetMasks);
     }
 }

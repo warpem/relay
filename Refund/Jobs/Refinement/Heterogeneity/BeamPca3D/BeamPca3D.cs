@@ -65,7 +65,33 @@ public partial class BeamPca3D : BeamParticleJob
 
     /// <summary>What the components and symmetry cost per particle (read-only; Beam's own warning comes with the run).</summary>
     [UiStatic("", "Latent coordinates")]
-    public string LatentCoordinates => DescribeLatentCoordinates(Pca3DSymmetry.GroupOrder(Symmetry), Components);
+    public string LatentCoordinates => DescribeLatentCoordinates(Pca3DSymmetry.GroupOrder(Symmetry), Components, InputParticles());
+
+    /// <summary>
+    /// Particles the run will embed: the connected sets' count, capped by <see cref="MaximumParticles"/>; null while
+    /// any set's count is unknown.
+    /// </summary>
+    private long? InputParticles()
+    {
+        long total = 0;
+        foreach (var source in ParticleInputs.Sources(PortsIn["Particles"]))
+        {
+            if (source.Resource is not { ParticleCount: > 0 } particles) return null;
+            total += particles.ParticleCount;
+        }
+        if (total == 0) return null;
+        return MaximumParticles is { } maximum ? Math.Min(total, maximum) : total;
+    }
+
+    /// <summary>
+    /// Host memory of Beam's per-particle latent covariances at the embedding's peak, in GB (2³⁰ bytes, as
+    /// <see cref="BeamParticleJob.Memory"/>): 8 arrays of N·D² float64 values (beam.pca3d.closure.embedding_bytes).
+    /// </summary>
+    internal static double EmbeddingMemoryGb(int sites, int components, long particles)
+    {
+        double D = (double)sites * components;
+        return 8 * particles * D * D * 8 / (1L << 30);
+    }
 
     [UiDecimal("resolution", "Resolution", min: 1, max: 1000, stepSize: 0.1, unit: "Å",
         helpText: "Target band edge. The working grid is a Fourier crop of the particles that puts it at 2/3 of Nyquist.")]
@@ -134,6 +160,15 @@ public partial class BeamPca3D : BeamParticleJob
 
     /// <summary>Whether a channel's resolution is limited by the final band ("≤ X Å"), mean first; null where unknown.</summary>
     [RelayProperty, Clearable] public bool?[] HalfSetBandLimited { get; set; } = [];
+
+    /// <summary>
+    /// The mask that measured each channel's FSC, mean first: "channel" (its own automatic mask) or "solvent"; null where
+    /// the summary does not say (Beam before per-channel masks measured every channel in the solvent mask).
+    /// </summary>
+    [RelayProperty, Clearable] public string[] HalfSetMasks { get; set; } = [];
+
+    /// <summary>That mask's effective share of the box per channel, mean first; null where unknown.</summary>
+    [RelayProperty, Clearable] public double?[] HalfSetMaskFractions { get; set; } = [];
 
     /// <summary>When the finished run wrote summary.json (UTC ticks), telling one run's files from the next's.</summary>
     [RelayProperty, Clearable] public long ResultStamp { get; set; }
@@ -300,6 +335,10 @@ public partial class BeamPca3D : BeamParticleJob
         if (Stages < 1 || StageEpochs < 1 || CombinedEpochs < 1)
             errors[nameof(Stages)] = "Stages and epochs must be positive.";
         if (IsTiltSeries && ParticleDiameter < 1) errors[nameof(ParticleDiameter)] = "Particle diameter must be positive.";
+        if (!errors.ContainsKey(nameof(Memory)) && Components >= 1 && Pca3DSymmetry.GroupOrder(Symmetry) is { } sites &&
+            InputParticles() is { } particles && EmbeddingMemoryGb(sites, Components, particles) is var embedding && embedding >= Memory)
+            errors[nameof(Memory)] = $"The embedding's latent covariances alone take about {Math.Ceiling(embedding).ToString("N0", CultureInfo.InvariantCulture)} GB " +
+                                     $"for {particles.ToString("N0", CultureInfo.InvariantCulture)} particles. Raise the host memory, or lower the components or the maximum particles.";
         if (!errors.ContainsKey(nameof(AdditionalArguments)))
         {
             var custom = BeamWrapper.ParseArguments(AdditionalArguments);
@@ -417,6 +456,8 @@ public partial class BeamPca3D : BeamParticleJob
         HalfSetControlShells = summary.HalfSetControlShells;
         HalfSetResolved = summary.HalfSetResolved;
         HalfSetBandLimited = summary.HalfSetBandLimited;
+        HalfSetMasks = summary.HalfSetMasks;
+        HalfSetMaskFractions = summary.HalfSetMaskFractions;
         HasDensityResult = density;
         ResultFormat = summary.Format;
         LatentSites = summary.LatentSites;
@@ -467,10 +508,11 @@ public partial class BeamPca3D : BeamParticleJob
 
     /// <summary>
     /// The read-only cost line: "2 sites × 3 components = 6 per particle; the cost per view grows as (1 + 6)² = 49;
-    /// the explorer opens up to 67,108,864 particles", with Beam's warning threshold (more than 4 sites or 32
-    /// coordinates). <paramref name="sites"/> null: a group Relay cannot name the order of.
+    /// the explorer opens up to 67,108,864 particles", with the embedding's host memory when
+    /// <paramref name="particles"/> is known and it takes at least 1 GB. <paramref name="sites"/> null: a group Relay
+    /// cannot name the order of.
     /// </summary>
-    internal static string DescribeLatentCoordinates(int? sites, int components)
+    internal static string DescribeLatentCoordinates(int? sites, int components, long? particles = null)
     {
         if (components < 1)
             return "";
@@ -484,8 +526,9 @@ public partial class BeamPca3D : BeamParticleJob
             ? $"{Plural(components, "component")} = {D.ToString("N0", CultureInfo.InvariantCulture)} per particle"
             : $"{Plural(G, "site")} × {Plural(components, "component")} = {D.ToString("N0", CultureInfo.InvariantCulture)} per particle";
         text += $"; the cost per view grows as (1 + {D.ToString("N0", CultureInfo.InvariantCulture)})² = {cost.ToString("N0", CultureInfo.InvariantCulture)}";
-        if (G > 4 || D > 32)
-            text += "; Beam warns above 4 sites or 32 coordinates";
+        if (particles is { } N && EmbeddingMemoryGb(G, components, N) is var memory && memory >= 1)
+            text += $"; the embedding's latent covariances take about {memory.ToString("N0", CultureInfo.InvariantCulture)} GB " +
+                    $"for {N.ToString("N0", CultureInfo.InvariantCulture)} particles";
         return text + $"; the explorer opens up to {openable.ToString("N0", CultureInfo.InvariantCulture)} particles";
     }
 
@@ -566,6 +609,8 @@ internal sealed record Pca3DSummary
     public int[] HalfSetControlShells { get; init; } = [];
     public bool?[] HalfSetResolved { get; init; } = [];
     public bool?[] HalfSetBandLimited { get; init; } = [];
+    public string[] HalfSetMasks { get; init; } = [];
+    public double?[] HalfSetMaskFractions { get; init; } = [];
     public string Format { get; init; } = "copies";
     public string Group { get; init; }
     public int LatentSites { get; init; } = 1;
@@ -614,24 +659,30 @@ internal sealed record Pca3DSummary
             ? pixel : 0;
 
         // half_set_fsc lists {channel: "mean" | "componentNNN", control_shell, resolution: Å or null, resolved,
-        // band_limited} per channel.
-        var found = new SortedDictionary<int, (double? Resolution, int Shell, bool? Resolved, bool? BandLimited)>();
+        // band_limited, fsc_mask: "channel" | "solvent", fsc_mask_fraction} per channel.
+        var found = new SortedDictionary<int, (double? Resolution, int Shell, bool? Resolved, bool? BandLimited, string Mask, double? MaskFraction)>();
         if (Member(root, "half_set_fsc") is { ValueKind: JsonValueKind.Array } channels)
             foreach (var channel in channels.EnumerateArray())
             {
                 if (ChannelIndex(Text(Member(channel, "channel"))) is not { } index)
                     continue;
                 double? resolution = Number(Member(channel, "resolution")) is { } r && r > 0 ? r : null;
+                string mask = Text(Member(channel, "fsc_mask")) is { } kind && kind is "channel" or "solvent" ? kind : null;
+                double? fraction = Number(Member(channel, "fsc_mask_fraction")) is { } f && f > 0 && f <= 1 ? f : null;
                 found[index] = (resolution, Integer(Member(channel, "control_shell")) ?? -1,
-                    Boolean(Member(channel, "resolved")), Boolean(Member(channel, "band_limited")));
+                    Boolean(Member(channel, "resolved")), Boolean(Member(channel, "band_limited")), mask, fraction);
             }
         int count = found.Count == 0 ? 0 : found.Keys.Max() + 1;
         var resolutions = new double?[count];
         var shells = Enumerable.Repeat(-1, count).ToArray();
         var resolved = new bool?[count];
         var bandLimited = new bool?[count];
+        var masks = new string[count];
+        var maskFractions = new double?[count];
         foreach (var (index, values) in found)
         {
+            masks[index] = values.Mask;
+            maskFractions[index] = values.MaskFraction;
             resolutions[index] = values.Resolution;
             shells[index] = values.Shell;
             resolved[index] = values.Resolved;
@@ -703,6 +754,8 @@ internal sealed record Pca3DSummary
             HalfSetControlShells = shells,
             HalfSetResolved = resolved,
             HalfSetBandLimited = bandLimited,
+            HalfSetMasks = masks,
+            HalfSetMaskFractions = maskFractions,
             Format = closure ? "closure" : "copies",
             Group = Text(Member(symmetry, "group")) ?? Text(Member(plan, "symmetry")),
             LatentSites = sites,
