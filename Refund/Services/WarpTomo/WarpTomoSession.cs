@@ -155,6 +155,7 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
                 if (_models.CurrentFile.Length > 0 && !File.Exists(_models.CurrentFile)) _models.CurrentFile = "";
                 if (_models.Version > 0 && _models.Key != ModelKey(Settings)) _models.Forget();
                 _template = saved.Template is { } template ? MapPaths(template, Restore) : null;
+                RestoreTemplateStatus();
                 RestorePicking(saved.Picking);
                 _history.AddRange(saved.History); RestoreDraft(saved.DraftEdits);
                 RecomputeStageKeys();

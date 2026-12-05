@@ -154,23 +154,28 @@ public sealed partial class WarpTomoMockWorkerTests
         Assert.Equal((null, null), (Named(f, "C").Picks, Named(f, "C").PicksWithinBounds));
         AssertHistogramsAreARecount(f); AssertWithinBoundsAreARecount(f);
 
-        // Loaded again, the histograms, bounds and counts are those saved; nothing is matched anew.
+        // Loaded again, the histograms, bounds and counts are those saved, and the template is ready before processing
+        // starts; nothing is matched anew.
         var saved = f.Session.Picking; var series = f.Session.Series.ToDictionary(s => s.Name);
+        ulong fingerprint = f.Session.Template.Template!.Fingerprint;
         await f.StopAsync();
         f.Manager.Remove(f.Identity);
         f.Reload();
+        var prepared = f.Session.Template;
+        Assert.Equal((fingerprint, true, false, ""), (prepared.Template?.Fingerprint, prepared.Ready, prepared.Preparing, prepared.Problem));
         var loaded = f.Session.Picking;
         Assert.Equal(saved.Score.Counts, loaded.Score.Counts); Assert.Equal(saved.Depth.Counts, loaded.Depth.Counts); Assert.Equal(saved.Amplitude.Counts, loaded.Amplitude.Counts);
         Assert.Equal((saved.Tomograms, saved.Picks, saved.PicksWithinBounds, saved.Applied!.For("A")), (loaded.Tomograms, loaded.Picks, loaded.PicksWithinBounds, loaded.Applied!.For("A")));
         Assert.All(f.Session.Series, s => Assert.Equal((series[s.Name].Picks, series[s.Name].PicksWithinBounds), (s.Picks, s.PicksWithinBounds)));
+        // Their picks are read again when the Picking tab asks for them, with processing stopped.
+        f.Session.RequestPicks();
+        await f.UntilAsync(() => f.Session.Series.Where(Matched).All(s => f.Session.PicksWithinBounds(s.Name) != null)
+            && f.Session.Picking.TomogramRows.All(r => r.WithinDraft != null));
+        AssertWithinBoundsAreARecount(f);
         var written = f.Session.Series.Where(Matched).ToDictionary(s => s.Name, s => File.GetLastWriteTimeUtc(s.MatchTablePath));
         await f.StartAsync(heavy: true);
         await f.PassesAsync();
         Assert.All(f.Session.Series.Where(Matched), s => Assert.Equal(written[s.Name], File.GetLastWriteTimeUtc(s.MatchTablePath)));
-        // Their picks are read again when the Picking tab asks for them.
-        f.Session.RequestPicks();
-        await f.UntilAsync(() => f.Session.Series.Where(Matched).All(s => f.Session.PicksWithinBounds(s.Name) != null));
-        AssertWithinBoundsAreARecount(f);
 
         // C comes back and is counted, in the histograms and under the bounds still applied.
         f.Session.Trim("C", null);

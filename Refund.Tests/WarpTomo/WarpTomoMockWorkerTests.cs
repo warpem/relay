@@ -207,7 +207,7 @@ public sealed partial class WarpTomoMockWorkerTests
             var elapsed = Stopwatch.StartNew();
             while (!condition() && elapsed.Elapsed < TimeSpan.FromSeconds(seconds))
             {
-                if (_run!.IsFaulted) await _run;
+                if (_run is { IsFaulted: true } run) await run;
                 foreach (var (worker, stdout, stderr) in _workers)
                     if (worker.HasExited) throw new InvalidOperationException($"Mock worker exited {worker.ExitCode}: {await stdout} {await stderr}");
                 await Task.Delay(100);

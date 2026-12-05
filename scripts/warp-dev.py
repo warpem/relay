@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Run actual Relay + disk queue + WarpWorker2 in an isolated workspace: --mock workers on synthetic movies by
-default, or real GPU workers on a real movie folder with --settings (a JSON file of Warp settings overrides, kept
-outside the repository because it names data locations). With --tomo, a Warp Tomo session on --mock workers takes
-synthetic tilt series: their tilt movies and a growing mdoc each, written over time, matched against a synthetic
-template file and exported as particles."""
+default, or real GPU workers on real data with --settings (a JSON file of Warp settings overrides, kept outside the
+repository because it names data locations). With --tomo, a Warp Tomo session: on --mock workers it takes synthetic
+tilt series, their tilt movies and a growing mdoc each, written over time, matched against a synthetic template file
+and exported as particles; with --settings (Warp Tomo settings, by section) it takes the tilt movies and mdocs the
+settings name, and writes none. `restart` stops Relay through its normal shutdown and starts it again on the
+same state, as an upgrade does; acquisition and the scheduler's workers carry on."""
 from __future__ import annotations
 import argparse
 import array
@@ -13,6 +15,7 @@ import json
 import math
 import os
 from pathlib import Path
+import secrets
 import shlex
 import shutil
 import signal
@@ -28,7 +31,7 @@ import uuid
 
 MARKER = '.warp-development'
 CONDITIONS = ('normal', 'highmotion', 'badctf', 'nosignal', 'thickice', 'fewparticles', 'fail')
-# Local mock sessions only: every new state directory gets the same easy login.
+# Mock states get the same easy login; real-worker states, which may run on shared hosts, a random password.
 DEV_USERNAME = 'warp-dev'
 DEV_PASSWORD = 'warp-dev'
 
@@ -50,9 +53,14 @@ def socket_path(state):
     return directory / (hashlib.sha256(str(state).encode()).hexdigest()[:20] + '.sock')
 
 
+# Relay's normal shutdown stops its sessions and writes what they measured; it can take several seconds.
+RELAY_SHUTDOWN_SECONDS = 60
+
+
 def rpc(state, operation, **values):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-        client.settimeout(20)
+        # A restart waits for Relay's shutdown and its next start.
+        client.settimeout(RELAY_SHUTDOWN_SECONDS + 120 if operation == 'restart' else 20)
         client.connect(str(socket_path(state)))
         client.sendall((json.dumps(dict(operation=operation, **values)) + '\n').encode())
         reply = json.loads(client.makefile('r').readline())
@@ -137,31 +145,36 @@ def minimum_tilts(tilts):
     return max(3, tilts - 2)
 
 
-def terminate(process):
+def terminate(process, grace=10):
+    """Stops the process group; true when it had to be killed after the grace period, in seconds."""
     # Handles belong to this live supervisor. No PID is loaded from persistent state.
     # A pool script exits at once, but its workers finish their current task before honoring SIGTERM, and a
     # training task can run for many minutes: wait for the whole group, then kill what is left.
+    # macOS answers EPERM for a group whose members have all exited but are not yet reaped: that group is gone too.
     try:
         os.killpg(process.pid, signal.SIGTERM)
-    except ProcessLookupError:
-        return
-    deadline = time.monotonic() + 10
+    except (ProcessLookupError, PermissionError):
+        return False
+    killed = False
+    deadline = time.monotonic() + grace
     while time.monotonic() < deadline:
         process.poll()
         try:
             os.killpg(process.pid, 0)
-        except ProcessLookupError:
+        except (ProcessLookupError, PermissionError):
             break
         time.sleep(.2)
     else:
+        killed = True
         try:
             os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
+        except (ProcessLookupError, PermissionError):
             pass
     try:
         process.wait(timeout=5)
     except subprocess.TimeoutExpired:
         pass
+    return killed
 
 
 class Supervisor:
@@ -172,6 +185,10 @@ class Supervisor:
         self.source_lock = threading.Lock()
         self.stop = threading.Event()
         self.paused = False
+        # The running Relay server and how to start it again on this state; see restart.
+        self.relay_lock = threading.Lock()
+        self.relay = None
+        self.start_relay = None
         self.env = dict(os.environ, PATH=str(state / 'bin') + os.pathsep + os.environ.get('PATH', ''))
 
     def status(self, receipt):
@@ -183,8 +200,19 @@ class Supervisor:
         code = record['process'].poll()
         return 'RUNNING' if code is None else ('SUCCEEDED' if code == 0 else 'FAILED')
 
+    def restart(self):
+        """Stops Relay through its normal shutdown and starts it again on the same state, once it answers."""
+        with self.relay_lock:
+            if self.relay is None or self.stop.is_set():
+                raise ValueError('Relay is not running')
+            killed = terminate(self.relay, RELAY_SHUTDOWN_SECONDS)
+            self.relay = self.start_relay()
+        return 'Relay was killed after its shutdown grace period and restarted' if killed else 'Relay restarted'
+
     def dispatch(self, request):
         operation = request['operation']
+        if operation == 'restart':
+            return self.restart()
         with self.lock:
             if operation == 'submit':
                 script = Path(request['script']).resolve()
@@ -331,17 +359,18 @@ def run(args, state):
     script = str(Path(__file__).resolve())
     command = shlex.join([sys.executable, script, '--state', str(state)])
     metadata_path = state / 'dev-session.json'
-    metadata = json.loads(metadata_path.read_text()) if metadata_path.exists() else dict(username=DEV_USERNAME, password=DEV_PASSWORD)
+    real = args.settings is not None
+    metadata = json.loads(metadata_path.read_text()) if metadata_path.exists() else dict(username=DEV_USERNAME, password=secrets.token_urlsafe(18) if real else DEV_PASSWORD)
     # A state keeps the mode it was made in.
     if 'tomo' in metadata:
         args.tomo = metadata['tomo']
     metadata['tomo'] = args.tomo
-    real = args.settings is not None
-    if real and args.tomo:
-        raise ValueError('--tomo runs mock workers only')
     settings = json.loads(args.settings.expanduser().read_text()) if real else None
     if real and not isinstance(settings, dict):
-        raise ValueError('--settings must hold a JSON object of Warp settings')
+        raise ValueError('--settings must hold a JSON object of settings')
+    queue = json.loads(args.queue.expanduser().read_text()) if args.queue else None
+    if queue is not None and (not real or not isinstance(queue, dict)):
+        raise ValueError('--queue takes a JSON object of a cluster queue, with --settings')
     worker_args = [] if real else ['--mock', '--mock-delay-ms', str(args.mock_delay_ms)]
     if args.mock_fail_command:
         worker_args += ['--mock-fail-command', args.mock_fail_command]
@@ -358,15 +387,14 @@ def run(args, state):
     server.supervisor = supervisor
     endpoint.chmod(0o600)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    relay = None
     try:
         if not (state / 'bootstrap-result.json').exists():
             template = state / 'template' / 'blob.mrc'
-            if args.tomo:
+            if args.tomo and not real:
                 write_template(template)
             save_json(state / 'bootstrap.json', dict(state=str(state), schedulerCommand=command, username=metadata['username'], password=metadata['password'],
-                                                     settings=settings, pool=dict(size=args.pool, perDevice=args.per_device),
-                                                     tomo=dict(tilts=args.tilts, minimumTilts=minimum_tilts(args.tilts), template=str(template)) if args.tomo else None))
+                                                     settings=settings, queue=queue, pool=dict(size=args.pool, perDevice=args.per_device),
+                                                     tomo=(dict() if real else dict(tilts=args.tilts, minimumTilts=minimum_tilts(args.tilts), template=str(template))) if args.tomo else None))
             seeder = repo / 'scripts' / 'warp-dev' / 'Seeder' / 'Seeder.csproj'
             subprocess.run([dotnet, 'build', str(seeder), '-o', str(state / 'build'), '-p:RelayBuildDir=' + str(build), '-p:BaseIntermediateOutputPath=' + str(state / 'build' / 'obj') + '/', '--nologo', '-v', 'minimal'], check=True)
             subprocess.run([dotnet, 'exec', '--runtimeconfig', str(build / 'Relay.runtimeconfig.json'), '--depsfile', str(build / 'Relay.deps.json'), str(state / 'build' / 'Seeder.dll'), str(build), str(state / 'bootstrap.json')], cwd=state, env=supervisor.env, check=True)
@@ -374,30 +402,39 @@ def run(args, state):
         metadata.update(url=f'http://127.0.0.1:{args.port}', state=str(state), socketPath=str(endpoint))
         save_json(metadata_path, metadata)
         env = dict(supervisor.env, ASPNETCORE_ENVIRONMENT='Development', ASPNETCORE_URLS=metadata['url'], ASPNETCORE_CONTENTROOT=str(repo / 'Relay'))
-        with (state / 'logs' / 'relay.log').open('ab') as log:
-            relay = subprocess.Popen([dotnet, str(build / 'Relay.dll')], cwd=state, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+
+        def start_relay():
+            with (state / 'logs' / 'relay.log').open('ab') as log:
+                relay = subprocess.Popen([dotnet, str(build / 'Relay.dll')], cwd=state, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+            for _ in range(180):
+                if relay.poll() is not None:
+                    raise RuntimeError('Relay exited; see ' + str(state / 'logs' / 'relay.log'))
+                try:
+                    urllib.request.urlopen(metadata['url'], timeout=1).close()
+                    return relay
+                except Exception:
+                    time.sleep(.5)
+            terminate(relay, RELAY_SHUTDOWN_SECONDS)
+            raise RuntimeError('Relay did not become ready; see logs/relay.log')
+        supervisor.start_relay = start_relay
+        with supervisor.relay_lock:
+            supervisor.relay = start_relay()
         if not real:
             threading.Thread(target=supervisor.stream_series if args.tomo else supervisor.stream, daemon=True).start()
-        for _ in range(180):
-            if relay.poll() is not None:
-                raise RuntimeError('Relay exited; see ' + str(state / 'logs' / 'relay.log'))
-            try:
-                urllib.request.urlopen(metadata['url'], timeout=1).close()
-                break
-            except Exception:
-                time.sleep(.5)
-        else:
-            raise RuntimeError('Relay did not become ready; see logs/relay.log')
-        print(('\nWarp session with real GPU workers: ' if real else '\nMOCK Warp Tomo session: ' if args.tomo else '\nMOCK Warp session: ') + metadata['url'] + metadata['route'], flush=True)
-        print('Login: ' + metadata['username'] + ' / ' + metadata['password'], flush=True)
+        print(('\n' if real else '\nMOCK ') + ('Warp Tomo session' if args.tomo else 'Warp session') + (' with real GPU workers: ' if real else ': ') + metadata['url'] + metadata['route'], flush=True)
+        print('Login: ' + metadata['username'] + (', password in ' + str(metadata_path) if real else ' / ' + metadata['password']), flush=True)
         print('Click Start processing in the session view. Ctrl+C stops this host and its owned workers.', flush=True)
         print('Runtime metadata: ' + str(metadata_path), flush=True)
-        while relay.poll() is None and not supervisor.stop.is_set():
+        while not supervisor.stop.is_set():
+            with supervisor.relay_lock:
+                if supervisor.relay.poll() is not None:
+                    break
             time.sleep(.5)
     finally:
         supervisor.stop.set()
-        if relay:
-            terminate(relay)
+        with supervisor.relay_lock:
+            if supervisor.relay:
+                terminate(supervisor.relay, RELAY_SHUTDOWN_SECONDS)
         supervisor.close()
         server.shutdown()
         server.server_close()
@@ -406,7 +443,7 @@ def run(args, state):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__, epilog='Example: python3 scripts/warp-dev.py --no-build; use pause/resume/status/stop in a second terminal. No real GPU work is submitted.')
+    parser = argparse.ArgumentParser(description=__doc__, epilog='Example: python3 scripts/warp-dev.py --no-build; use pause/resume/status/restart/stop in a second terminal. Without --settings, no real GPU work is submitted.')
     parser.add_argument('--state', type=Path, default=Path('/tmp') / ('relay-warp-dev-' + str(os.getuid())))
     parser.add_argument('--port', type=int, default=5241)
     parser.add_argument('--no-build', action='store_true')
@@ -418,15 +455,16 @@ def main():
     parser.add_argument('--mock-delay-ms', type=int, default=250)
     parser.add_argument('--mock-fail-command')
     parser.add_argument('--mock-fail-path')
-    parser.add_argument('--settings', type=Path, help='Real GPU workers: JSON object of Warp settings for a new state (input folder, gain, microscope)')
+    parser.add_argument('--settings', type=Path, help='Real GPU workers: JSON object of settings for a new state (input folders, gain, microscope); with --tomo, Warp Tomo settings by section')
+    parser.add_argument('--queue', type=Path, help='Real GPU workers: a cluster queue for them, as Relay stores one in queues.relay, in place of this launcher\'s scheduler (new state only)')
     parser.add_argument('--pool', type=int, default=1, help='Worker processes in the pool (new state only)')
     parser.add_argument('--per-device', type=int, default=1, help='Worker processes per GPU (new state only)')
-    parser.add_argument('--tomo', action='store_true', help='A Warp Tomo session on synthetic tilt series (new state only)')
+    parser.add_argument('--tomo', action='store_true', help='A Warp Tomo session, on synthetic tilt series unless --settings (new state only)')
     parser.add_argument('--series', type=int, default=8, help='Tilt series to write (--tomo)')
     parser.add_argument('--tilts', type=int, default=9, help='Tilts per series (--tomo)')
     parser.add_argument('--short-series', type=int, default=3, help='The series that stops two tilts early, 0 for none (--tomo)')
     parser.add_argument('--missing-movie-series', type=int, default=5, help='The series whose last tilt movie never comes, 0 for none (--tomo)')
-    parser.add_argument('action', nargs='?', default='run', choices=('run', 'status', 'pause', 'resume', 'stop', 'inject', 'submit', 'job-status', 'cancel', 'list', 'worker'))
+    parser.add_argument('action', nargs='?', default='run', choices=('run', 'status', 'pause', 'resume', 'restart', 'stop', 'inject', 'submit', 'job-status', 'cancel', 'list', 'worker'))
     parser.add_argument('value', nargs='?')
     parser.add_argument('--condition', choices=CONDITIONS, default='normal')
     raw = sys.argv[1:]

@@ -111,7 +111,7 @@ public sealed partial class WarpTomoSession
         }
         lock (_sync)
         {
-            DateTime now = Clock();
+            DateTime now = Clock(); bool stored = false;
             foreach (var (s, key, picks, error) in read)
             {
                 if (!MatchCurrent(s) || s.Completed["match"] != key) continue;
@@ -121,9 +121,11 @@ public sealed partial class WarpTomoSession
                     _logger.Warning(error, "Warp Tomo series {Series}: the picks of its matching cannot be read", s.Name);
                     continue;
                 }
-                _picksUnreadable.Remove(s.Name); _pickValues[s.Name] = (key, picks);
+                _picksUnreadable.Remove(s.Name); _pickValues[s.Name] = (key, picks); stored = true;
             }
             ReconcilePicks();
+            // The draft's counts take the picks read, also those of tomograms already counted.
+            if (stored) PublishPicking();
         }
     }
     /// <summary>Under the lock: the series' current matching has picks not read yet, and not found unreadable within the last minute.</summary>

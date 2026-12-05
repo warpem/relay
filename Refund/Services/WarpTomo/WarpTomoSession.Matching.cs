@@ -134,7 +134,7 @@ public sealed partial class WarpTomoSession
         if (problem != null) { lock (_sync) SetTemplate(false, problem); return; }
         var stats = FileStats.Of(new FileInfo(source.Path));
         if (stats == null && source.Emdb == null) { lock (_sync) SetTemplate(false, $"The template {source.Description} cannot be read."); return; }
-        if (current is { } c && c.Spec == s && c.SourcePath == source.Path && stats is { } now && now.Length == c.SourceLength && now.WriteTicks == c.SourceWriteTicks && File.Exists(c.Path))
+        if (TemplatePrepared(current, s, source, stats))
         {
             lock (_sync) SetTemplate(true, "");
             return;
@@ -142,6 +142,21 @@ public sealed partial class WarpTomoSession
         if (_templateFailed is { } failed && failed.Spec == s && failed.Stats == stats && (failed.Lasting || Clock() - failed.At < TemplateRetryInterval)) return;
         _templatePreparing = Task.Run(() => PrepareTemplateAsync(s, tm, source, current, token), token);
         lock (_sync) SetTemplate(false, "");
+    }
+    /// <summary>Whether <paramref name="current"/> is the template <paramref name="spec"/> names, prepared from its source as it is now.</summary>
+    private static bool TemplatePrepared(WarpTomoTemplate current, ulong spec, TemplateSource source, FileStats? stats) =>
+        current is { } c && c.Spec == spec && c.SourcePath == source.Path && stats is { } now && now.Length == c.SourceLength
+        && now.WriteTicks == c.SourceWriteTicks && File.Exists(c.Path);
+    /// <summary>
+    /// On restore: the saved template, ready while the settings name it and its source is unchanged, so that a session
+    /// not processing shows it. Processing checks it again and prepares another when it must.
+    /// </summary>
+    private void RestoreTemplateStatus()
+    {
+        var tm = Settings.TemplateMatching;
+        bool ready = tm.Enabled && TemplateSpec(tm) is { } spec && TemplateSourceOf(tm) is ({ } source, null)
+            && TemplatePrepared(_template, spec, source, FileStats.Of(new FileInfo(source.Path)));
+        SetTemplate(ready, "");
     }
     /// <summary>Under the lock.</summary>
     private void SetTemplate(bool ready, string problem)

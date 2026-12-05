@@ -4,9 +4,14 @@
 // the check finds that series' failed alignment through the header. With WARP_TOMO_RETRY=<series>, the launcher was
 // restarted without the failure: the check retries the alignment and sees the series recover. WARP_TOMO_SERIES is the
 // launcher's --series (8 by default); start the check right after the launcher, so that series still arrive.
+// Stopped, the check restarts Relay through the launcher and finds the session unchanged. With
+// WARP_TOMO_RESTART_SNAPSHOT=<file>, it only saves what that comparison reads to the file, or, once the file exists,
+// compares the session with it: Relay can then be restarted in between by hand, on another build.
 import assert from 'node:assert/strict';
-import { readFile, mkdir, readdir } from 'node:fs/promises';
-import { resolve, join, dirname } from 'node:path';
+import { readFile, mkdir, readdir, stat, open, writeFile, access } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { connect } from 'node:net';
+import { resolve, join, dirname, basename } from 'node:path';
 import { tmpdir } from 'node:os';
 const state = process.argv[2] ?? process.env.WARP_DEV_STATE;
 if (!state) throw new Error('Usage: node warp-tomo-mock.mjs <local dev state directory>');
@@ -631,6 +636,8 @@ const applyBounds = async () => {
     await button(page.locator('.bounds-bar'), 'Apply').click();
     await waitText('.bounds-bar .bar-impact', /^All score bounds applied$/, 30000);
 };
+// The tomogram pickingRunning gives its own minimum score of 0.8.
+let ownSeries;
 async function pickingRunning() {
     await page.setViewportSize({ width: 1440, height: 900 });
     await tab('Series');
@@ -715,6 +722,7 @@ async function pickingRunning() {
     // A tomogram's own minimum: stricter, it draws fewer picks, takes them off the total, and redoes its export alone.
     const applied = await stripCounts();
     const own = Object.keys(applied).find(name => name !== 'TS_04' && digits(applied[name]) > 0);
+    ownSeries = own;
     await thumbnail(own).click();
     await shown(own);
     const [, ownBefore] = await countsOf('#picking-tomogram');
@@ -827,6 +835,166 @@ async function pickingStopped() {
     assert.deepEqual(errors, []);
 }
 
+// What the export jobs wrote, read back from disk. A STAR file reads as { block: { values, columns, rows } }, a row as
+// { column: value }; data_ alone is the block ''.
+const readStar = async path => {
+    const blocks = {};
+    let block = null, inLoop = false;
+    for (const raw of (await readFile(path, 'utf8')).split('\n')) {
+        const line = raw.trim();
+        if (!line || line.startsWith('#')) continue;
+        if (line.startsWith('data_')) { block = blocks[line.slice(5)] = { values: {}, columns: [], rows: [] }; inLoop = false; continue; }
+        if (line === 'loop_') { inLoop = true; continue; }
+        if (line.startsWith('_')) {
+            const [name, ...rest] = line.slice(1).split(/\s+/);
+            if (inLoop && block.rows.length === 0 && (rest.length === 0 || rest[0].startsWith('#'))) block.columns.push(name);
+            else { inLoop = false; block.values[name] = rest.join(' '); }
+            continue;
+        }
+        assert.ok(inLoop, `${path}: a row outside a loop: ${line}`);
+        const row = line.split(/\s+/);
+        assert.equal(row.length, block.columns.length, `${path}: a row of ${row.length} values under ${block.columns.length} columns`);
+        block.rows.push(Object.fromEntries(block.columns.map((c, i) => [c, row[i]])));
+    }
+    return blocks;
+};
+const modeBytes = { 0: 1, 1: 2, 2: 4, 6: 2, 12: 2 };
+// An MRC file's dimensions, once its header and size agree.
+const readMrc = async path => {
+    const file = await open(path, 'r');
+    try {
+        const { buffer } = await file.read(Buffer.alloc(1024), 0, 1024, 0);
+        const [nx, ny, nz, mode] = [0, 4, 8, 12].map(o => buffer.readInt32LE(o));
+        assert.equal(buffer.toString('latin1', 208, 212), 'MAP ', `${path} is not an MRC file`);
+        assert.ok(nx > 0 && ny > 0 && nz > 0 && modeBytes[mode], `${path}: ${nx}×${ny}×${nz}, mode ${mode}`);
+        assert.equal((await stat(path)).size, 1024 + buffer.readInt32LE(92) + nx * ny * nz * modeBytes[mode], `${path}'s size disagrees with its header`);
+        return { nx, ny, nz };
+    } finally { await file.close(); }
+};
+const isPng = async path => (await readFile(path)).subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+const sha256 = async path => createHash('sha256').update(await readFile(path)).digest('hex');
+const exists = path => access(path).then(() => true, () => false);
+const spaceRoot = join(resolve(state), 'space'), sessionRoot = join(spaceRoot, String(config.jobId ?? 1));
+// Relay replaces these files whole; a read that meets a half-written one tries again.
+const readJson = async path => {
+    for (let attempt = 0; ; attempt++) {
+        try { return JSON.parse(await readFile(path, 'utf8')); }
+        catch (error) { if (attempt === 20) throw error; await page.waitForTimeout(250); }
+    }
+};
+// Stage keys and fingerprints are 64-bit: they read as strings, so that no two compare equal by rounding.
+const sessionState = async () => {
+    for (let attempt = 0; ; attempt++) {
+        try { return JSON.parse((await readFile(join(sessionRoot, 'warp-tomo.json'), 'utf8')).replace(/([:\[,]\s*)(-?\d{16,})(?=\s*[,\]}])/g, '$1"$2"')); }
+        catch (error) { if (attempt === 20) throw error; await page.waitForTimeout(250); }
+    }
+};
+const spaceJobs = async () => (await readJson(join(spaceRoot, 'space.relay'))).Jobs.map(j => ({ type: j.Type, ...j.Job }));
+// The export job of a kind newer than job `after`, once Relay saved it finished with its manifest.
+const exportJob = async (kind, after) => {
+    for (let attempt = 0; attempt < 120; attempt++) {
+        const job = (await spaceJobs()).filter(j => j.type.endsWith(`Warp Tomo ${kind}`) && j.Id > after).sort((a, b) => b.Id - a.Id)[0];
+        if (job?.Status === 'Finished' && job.Manifest) return { id: job.Id, dir: join(spaceRoot, job.DirectoryName || String(job.Id)), manifest: job.Manifest };
+        await page.waitForTimeout(500);
+    }
+    throw new Error(`No ${kind} export job after job ${after} finished`);
+};
+
+// A tilt-series export holds, for the manifest's series and no others, each .tomostar with the series' imported tilts,
+// whose movies have their metadata and averages, the series' Warp metadata, and processed_items.json.
+async function checkSeriesFiles(e, session) {
+    const names = [...e.manifest.Series].sort(), files = await readdir(e.dir);
+    assert.deepEqual(files.filter(f => f.endsWith('.tomostar')).sort(), names.map(n => n + '.tomostar'), `job ${e.id}'s tables`);
+    assert.deepEqual(files.filter(f => f.endsWith('.xml')).sort(), names.map(n => n + '.xml'), `job ${e.id}'s metadata`);
+    const items = JSON.parse(await readFile(join(e.dir, 'processed_items.json'), 'utf8'));
+    assert.deepEqual(items.map(i => i.Path).sort(), names.map(n => n + '.tomostar'), `job ${e.id}'s processed_items.json`);
+    let tilts = 0;
+    for (const name of names) {
+        const used = session.Series.find(s => s.Name === name).ImportedTilts.filter(t => !t.Excluded).length;
+        const rows = (await readStar(join(e.dir, name + '.tomostar')))[''].rows;
+        assert.equal(rows.length, used, `${name}.tomostar lists ${rows.length} of its ${used} tilts`);
+        assert.equal(items.find(i => i.Path === name + '.tomostar').Tilts.length, used);
+        for (const row of rows) {
+            const movie = resolve(e.dir, row.wrpMovieName);
+            assert.ok(await exists(movie.replace(/\.mrc$/, '.xml')), `${name}: no metadata for ${row.wrpMovieName}`);
+            await readMrc(join(dirname(movie), 'average', basename(movie)));
+        }
+        const xml = await readFile(join(e.dir, name + '.xml'), 'utf8');
+        assert.match(xml, /<TiltSeries [^>]*DataDirectory="/, `${name}.xml`);
+        assert.match(xml.trimEnd(), /<\/TiltSeries>$/, `${name}.xml is cut off`);
+        tilts += used;
+    }
+    return { names, tilts };
+}
+// A tomogram export also links each series' tomogram, sized as its metadata says, and its slab; denoised, the denoised
+// tomogram beside it.
+async function checkTomogramFiles(e, session, denoised) {
+    const { names } = await checkSeriesFiles(e, session);
+    const pixel = e.manifest.Settings.Reconstruction.PixelSizeAngstrom, stem = name => `${name}_${pixel.toFixed(2)}Apx`;
+    assert.equal(e.manifest.Selection.Denoised, denoised);
+    for (const name of names) {
+        const volume = (await readFile(join(e.dir, name + '.xml'), 'utf8')).match(/VolumeDimensionsAngstrom="([\d.]+), ([\d.]+), ([\d.]+)"/).slice(1).map(Number);
+        const raw = await readMrc(join(e.dir, 'reconstruction', stem(name) + '.mrc'));
+        assert.deepEqual([raw.nx, raw.ny, raw.nz], volume.map(v => Math.round(v / pixel)), `${name}'s tomogram against its ${volume.join(' × ')} Å volume`);
+        assert.ok(await isPng(join(e.dir, 'reconstruction', stem(name) + '_slab.png')), `${name}'s slab`);
+        const denoisedPath = join(e.dir, 'denoised', stem(name) + '.mrc');
+        if (denoised) assert.deepEqual(await readMrc(denoisedPath), raw, `${name}'s denoised tomogram`);
+        else assert.ok(!await exists(denoisedPath), `a raw export holds ${name}'s denoised tomogram`);
+    }
+    return names;
+}
+// A particle export holds every pick within the bounds the tour applied (score ≥ 0.5, ownSeries ≥ 0.8), counted from
+// the match tables, of the series not excluded: one particles.star row each, at the pick's position and pose, with its
+// stack of visible tilts; and the tomogram set, optimisation set and Beam metadata that go with them.
+async function checkParticleFiles(e, session) {
+    const m = e.manifest;
+    assert.equal(resolve(spaceRoot, m.ParticlesStarPath), join(e.dir, 'particles.star'));
+    const star = await readStar(join(e.dir, 'particles.star')), particles = star.particles.rows;
+    assert.equal(particles.length, m.ParticleCount, 'particles.star against the manifest');
+    const expected = {};
+    for (const s of session.Series.filter(s => !s.Excluded && s.MatchTablePath)) {
+        const bound = s.Name === ownSeries ? 0.8 : 0.5;
+        const within = (await readStar(join(sessionRoot, s.MatchTablePath)))[''].rows.filter(r => Number(r.rlnAutopickFigureOfMerit) >= bound);
+        if (within.length) expected[s.Name] = within;
+    }
+    const names = Object.keys(expected).sort(), bySeries = Object.groupBy(particles, p => p.rlnTomoName.replace(/\.tomostar$/, ''));
+    assert.deepEqual(Object.keys(bySeries).sort(), names, 'the series with particles against the match tables');
+    assert.deepEqual([...m.Series].sort(), names);
+    const box = m.Settings.ParticleExport.BoxPx;
+    assert.ok(star.optics.rows.every(r => Number(r.rlnImageSize) === box), `optics groups against box ${box}`);
+    const tomogramSet = await readStar(join(e.dir, 'particles_tomograms.star'));
+    const global = Object.fromEntries(tomogramSet.global.rows.map(r => [r.rlnTomoName.replace(/\.tomostar$/, ''), r]));
+    assert.deepEqual(Object.keys(global).sort(), names, 'particles_tomograms.star');
+    for (const name of names) {
+        const rows = bySeries[name], picks = expected[name], g = global[name], frames = Number(g.rlnTomoFrameCount);
+        assert.equal(rows.length, picks.length, `${name}: ${rows.length} particles of ${picks.length} picks within the bounds`);
+        const entry = m.Particles.find(p => p.Series === name);
+        assert.deepEqual([entry.Particles, entry.DroppedByMissingTilts], [picks.length, 0], `${name}'s manifest entry`);
+        assert.equal(tomogramSet[name + '.tomostar'].rows.length, frames, `${name}'s projections`);
+        const size = ['X', 'Y', 'Z'].map(a => Number(g['rlnTomoSize' + a]));
+        for (const p of rows) {
+            const pick = picks.find(t => ['Rot', 'Tilt', 'Psi'].every(a => Math.abs(Number(t['rlnAngle' + a]) - Number(p['rlnAngle' + a])) < 1e-3));
+            assert.ok(pick, `${name}: particle ${p.rlnTomoParticleId}'s pose is no pick's`);
+            const at = ['X', 'Y', 'Z'].map((a, i) => [Number(pick['rlnCoordinate' + a]) * size[i], Number(p['rlnCoordinate' + a])]);
+            assert.ok(at.every(([want, got]) => Math.abs(want - got) <= 1), `${name}: particle ${p.rlnTomoParticleId} at ${at.map(c => c[1])}, its pick at ${at.map(c => c[0])}`);
+            const visible = JSON.parse(p.rlnTomoVisibleFrames);
+            assert.equal(visible.length, frames);
+            const stack = await readMrc(join(spaceRoot, p.rlnImageName));
+            assert.deepEqual([stack.nx, stack.ny, stack.nz], [box, box, visible.filter(v => v === 1).length], `${p.rlnImageName}'s stack`);
+        }
+    }
+    const set = (await readStar(join(e.dir, 'particles_optimisation_set.star')))[''].values;
+    assert.equal(resolve(spaceRoot, set.rlnTomoParticlesFile), join(e.dir, 'particles.star'));
+    assert.equal(resolve(spaceRoot, set.rlnTomoTomogramsFile), join(e.dir, 'particles_tomograms.star'));
+    const beam = JSON.parse(await readFile(join(e.dir, 'particles.beam.json'), 'utf8'));
+    assert.equal(beam.star_sha256, await sha256(join(e.dir, 'particles.star')), 'particles.beam.json against particles.star');
+    assert.equal(beam.box_size, box);
+    assert.deepEqual(Object.keys(beam.series).sort(), names.map(n => n + '.tomostar'));
+    for (const s of Object.values(beam.series)) assert.equal(await sha256(join(e.dir, s.xml)), s.xml_sha256, s.xml);
+    await readMrc(join(e.dir, 'dummy_tiltseries.mrc'));
+    return Object.fromEntries(names.map(n => [n, bySeries[n].length]));
+}
+
 // Exports with processing stopped, so the counts hold: each card's job writes what the card counted; the rating filter
 // narrows them; TS_04, excluded, is in none. At 400 px, light and dark, Inspect picking and Exports keep everything on screen.
 async function exportsStopped() {
@@ -835,41 +1003,56 @@ async function exportsStopped() {
     await page.locator('.export-history, .export-empty').first().waitFor();
     await waitText('.exports-filter', /1 excluded series not exported/);
     const entries = page.locator('.export-entry');
-    const exportCard = async (action, expected) => {
-        const before = await entries.count();
+    const exportCard = async (action, kind, expected) => {
+        const before = await entries.count(), after = Math.max(...(await spaceJobs()).map(j => j.Id));
         await button(page.locator('.export-option'), action).click();
         await page.waitForFunction(n => document.querySelectorAll('.export-entry').length === n, before + 1);
         // The newest entry, once its job wrote the export.
         await page.waitForFunction(() => document.querySelector('.export-entry')?.querySelector('.export-rows'), null, { timeout: 120000 });
         const rows = (await entries.first().locator('.export-rows').innerText()).trim();
         assert.equal(rows, expected, `${action} wrote ${rows}`);
-        return (await entries.first().locator('.export-provenance').innerText().catch(() => '')).trim();
+        return { provenance: (await entries.first().locator('.export-provenance').innerText().catch(() => '')).trim(), job: await exportJob(kind, after) };
     };
     const tilt = digits(await textOf('#export-tilt-series')), tomograms = digits(await textOf('#export-tomograms'));
     const particles = digits(await textOf('#export-particles')), particleSeries = digits(await textOf('#export-particle-series'));
     assert.ok(tilt > 0 && tomograms > 0 && particles > 0, `cards read ${tilt}, ${tomograms}, ${particles}`);
-    await exportCard('Export tilt series', `${tilt.toLocaleString('en-US')} series`);
-    // The tilt-series job holds every counted series' metadata, and none of excluded TS_04's.
-    const spaceRoot = join(resolve(state), 'space');
-    const written = (await readdir(spaceRoot, { recursive: true })).filter(p => p.endsWith('.tomostar') && !p.startsWith('1/'));
-    assert.ok(written.some(p => p.endsWith('TS_01.tomostar')), `no export holds TS_01: ${written.join(', ')}`);
-    assert.ok(!written.some(p => p.endsWith('TS_04.tomostar')), `an export holds excluded TS_04: ${written.join(', ')}`);
-    if (await button(page.locator('.export-option'), 'Raw only').count()) await button(page.locator('.export-option'), 'Raw only').click();
-    await waitText('#export-tomograms', /^\d/);
-    const raw = digits(await textOf('#export-tomograms'));
-    assert.match(await exportCard('Export tomograms', `${raw.toLocaleString('en-US')} series`), /, raw$/);
-    const provenance = await exportCard('Export particles', `${particles.toLocaleString('en-US')} particles`);
+    // The tilt-series job holds every counted series, and not excluded TS_04.
+    const session = await sessionState();
+    const series = await checkSeriesFiles((await exportCard('Export tilt series', 'tilt series', `${tilt.toLocaleString('en-US')} series`)).job, session);
+    assert.equal(series.names.length, tilt);
+    assert.ok(!series.names.includes('TS_04'), 'The tilt-series export holds excluded TS_04');
+    console.log(`PASS: the Tilt series job wrote ${series.names.join(', ')}: ${series.tilts} tilts in their .tomostar tables, with metadata, averages and processed_items.json`);
+    const tomogramExport = async (option, label) => {
+        await button(page.locator('.export-option'), option).click();
+        await page.locator('.export-option fluent-button.selected', { hasText: option }).waitFor();
+        const count = digits(await textOf('#export-tomograms'));
+        assert.ok(count > 0, `no tomograms to export ${label}`);
+        const { provenance, job } = await exportCard('Export tomograms', 'tomograms', `${count.toLocaleString('en-US')} series`);
+        assert.match(provenance, new RegExp(`, ${label}$`));
+        const names = await checkTomogramFiles(job, session, label !== 'raw');
+        assert.equal(names.length, count);
+        console.log(`PASS: the Tomograms job (${label}) linked ${count} tomograms, sized as their metadata says, with their slabs`);
+    };
+    await tomogramExport('Raw only', 'raw');
+    await tomogramExport('Denoised and raw', 'denoised and raw');
+    const { provenance, job } = await exportCard('Export particles', 'particles', `${particles.toLocaleString('en-US')} particles`);
     assert.match(provenance, new RegExp(`^${particleSeries} series · template [^·]+ · within score ≥ 0\\.5 (· [\\d,]+ tomograms? with (its|their) own minimum score )?· `));
-    console.log(`PASS: the Tilt series, Tomograms (raw) and Particles jobs wrote ${tilt} series, ${raw} series and ${particles} particles; "${provenance}"`);
+    const perSeries = await checkParticleFiles(job, session);
+    assert.equal(Object.values(perSeries).reduce((a, b) => a + b, 0), particles);
+    assert.equal(digits(await headerParticles()), particles, 'The header\'s particles against the export');
+    assert.equal(Object.keys(perSeries).length, particleSeries);
+    console.log(`PASS: the Particles job wrote ${particles} particles, ${JSON.stringify(perSeries)}, the picks within score ≥ 0.5 (${ownSeries} ≥ 0.8) ` +
+        `the match tables hold, at their positions and poses, with their stacks, tomogram set, optimisation set and Beam metadata; "${provenance}"`);
     // Rated 3 or more: TS_02 alone.
     await button(page.locator('.exports-filter'), '≥ 3 ★').click();
     await waitText('#export-tilt-series', /^1$/);
-    const rated = await exportCard('Export tilt series', '1 series');
-    assert.match(rated, /rated ≥ 3$/);
+    const rated = await exportCard('Export tilt series', 'tilt series', '1 series');
+    assert.match(rated.provenance, /rated ≥ 3$/);
+    assert.deepEqual((await checkSeriesFiles(rated.job, session)).names, ['TS_02']);
     assert.equal(digits(await textOf('#export-particle-series')), 1);
     await button(page.locator('.exports-filter'), 'Any').click();
     await waitText('#export-tilt-series', new RegExp(`^${tilt}$`));
-    console.log(`PASS: ≥ 3 stars narrows every card to TS_02; its job wrote 1 series (${rated})`);
+    console.log(`PASS: ≥ 3 stars narrows every card to TS_02; its job wrote TS_02 alone (${rated.provenance})`);
     await shot('exports');
     console.log(`PASS: the previous exports list ${await entries.count()} jobs, newest first: ${(await entries.locator('.export-kind').allInnerTexts()).join(', ')}`);
 
@@ -901,6 +1084,95 @@ async function exportsStopped() {
         if (mode) { await page.locator('#Theme').click(); await page.waitForTimeout(400); }
         console.log(`PASS: Inspect picking and Exports fit 400 px ${mode ? 'dark' : 'light'}, nothing cut off`);
     }
+}
+
+// Relay restarted on the same state, as an upgrade does, finds the session as it left it. Compared before and after:
+// the header but the last tilt's age, every series' row with its steps, rating and exclusion, the filter chips,
+// Inspect picking's bounds and counts, the exports listed and the run state; on disk, each series' completed stage keys,
+// runs, rating, exclusion and exported particles, the denoiser model, the score bounds, and the lanes' queued tasks.
+const ageFree = text => text.replace(/\d+ (min|s) ago/g, '… ago').replace(/[\d,]+ \/ h/g, '… / h').replace(/\s+/g, ' ').trim();
+const queuedTasks = async () => {
+    const counts = {};
+    for (const lane of await readdir(join(sessionRoot, 'tasks'))) {
+        const root = join(sessionRoot, 'tasks', lane);
+        let running = 0;
+        // A worker's folder under running/ holds its tasks' .json files beside its heartbeats.
+        for (const worker of await readdir(join(root, 'running'))) running += (await readdir(join(root, 'running', worker))).filter(f => f.endsWith('.json')).length;
+        counts[lane] = { pending: (await readdir(join(root, 'pending'))).length, running, failed: (await readdir(join(root, 'failed'))).length };
+    }
+    return counts;
+};
+async function sessionSnapshot() {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await tab('Series');
+    const detail = page.locator('.series-detail');
+    if (await detail.isVisible()) await detail.locator('fluent-button[title="Close the series"]').click();
+    await page.locator('.status-chips [data-filter="all"]').click();
+    await page.waitForFunction(() => document.querySelectorAll('.series-table tbody tr .dot').length > 0);
+    const header = await page.locator('.session-header .stat').evaluateAll(stats =>
+        stats.filter(s => s.querySelector('dt')?.textContent.trim() !== 'Last tilt').map(s => s.innerText));
+    const series = await page.locator('.series-table tbody tr').evaluateAll(rows => rows.map(r => ({
+        cells: [...r.querySelectorAll('td')].map(td => td.innerText),
+        steps: [...r.querySelectorAll('.dot')].map(d => d.title),
+        rating: r.querySelector('.star-rating')?.getAttribute('aria-valuenow') ?? null,
+        excluded: r.classList.contains('excluded-row') })));
+    const chips = await page.locator('.status-chips [data-filter]').allInnerTexts();
+    // Inspect picking is disabled while no tomogram has current scores.
+    let picking = null;
+    if (await page.locator('.workspace-nav .tab.disabled').count() === 0) {
+        await tab('Inspect picking');
+        await page.locator('div.picking').waitFor();
+        await stripCounts();
+        // Under bounds, a tomogram's label counts its picks until their values are read, then those within.
+        if (!/^No score bounds/.test(await textOf('#bounds-reference')))
+            await page.waitForFunction(() => [...document.querySelectorAll('.thumbnail .label1')].every(l => !/picks?$/.test(l.textContent.trim())), null, { timeout: 30000 }).catch(() => {});
+        picking = { reference: await textOf('#bounds-reference'), total: await textOf('#picking-total'),
+            strip: await page.locator('.thumbnail').evaluateAll(ts => ts.map(t => [t.querySelector('img')?.alt ?? null, t.querySelector('.label1')?.textContent.trim() ?? null, t.querySelector('.label2')?.textContent.trim() ?? null])) };
+    }
+    await tab('Exports');
+    await page.locator('.export-history, .export-empty').first().waitFor();
+    const exports = await page.locator('.export-entry').allInnerTexts();
+    const saved = await sessionState();
+    return {
+        run: await textOf('.run-label'), header: header.map(ageFree), chips: chips.map(ageFree), picking, exports: exports.map(ageFree),
+        series: series.map(s => ({ ...s, cells: s.cells.map(ageFree) })),
+        saved: {
+            denoiser: [saved.Model, saved.ModelKey, saved.ModelPath], picking: [saved.Picking.Applied, saved.Picking.Kept, saved.Picking.Draft],
+            series: saved.Series.map(s => ({ name: s.Name, completed: s.Completed, runs: s.Runs.length, rating: s.Rating, excluded: s.Excluded, particles: s.ExportedParticles }))
+        },
+        tasks: await queuedTasks()
+    };
+}
+const launcher = operation => new Promise((answer, reject) => {
+    const socket = connect(config.socketPath);
+    let reply = '';
+    socket.setEncoding('utf8');
+    socket.on('connect', () => socket.write(JSON.stringify({ operation }) + '\n'));
+    socket.on('data', data => { reply += data; });
+    socket.on('end', () => { try { const r = JSON.parse(reply); if ('error' in r) reject(new Error(r.error)); else answer(r.result); } catch (error) { reject(error); } });
+    socket.on('error', reject);
+});
+const unchanged = (after, before) => {
+    try { assert.deepEqual(after, before); }
+    catch (error) { throw new Error(`Relay restarted on the same state changed the session:\n${error.message}`); }
+};
+// Stopped and current, the session goes through the launcher's restart; it settles for a while, so that anything queued
+// anew would show.
+async function restartCheck() {
+    const before = await sessionSnapshot();
+    assert.equal(before.run, 'Paused');
+    const unsettled = before.series.flatMap(s => s.steps.filter(t => /· (outdated|queued|running)$/.test(t)));
+    assert.deepEqual(unsettled, [], 'The session is not settled before the restart');
+    assert.ok(Object.values(before.tasks).every(t => t.pending === 0 && t.running === 0), `Tasks queued before the restart: ${JSON.stringify(before.tasks)}`);
+    await page.goto('about:blank');
+    console.log(`PASS: the launcher answers: ${await launcher('restart')}`);
+    await openSession();
+    await page.waitForTimeout(10000);
+    const after = await sessionSnapshot();
+    unchanged(after, before);
+    assert.deepEqual(errors, []);
+    console.log(`PASS: after Relay's restart, the session reads as before: ${before.header.join(' | ')}; ${before.exports.length} exports listed; ` +
+        `${before.saved.series.filter(s => s.excluded).length} excluded, ${before.saved.series.filter(s => s.rating).length} rated; "${before.picking?.reference}"; no task queued`);
 }
 
 // The Gallery. A card is located by its series; its image's title says what it shows and reads its TS CTF and particles.
@@ -1267,12 +1539,34 @@ async function galleryFailed(name) {
     await page.locator('.session-banner.failed-banner').waitFor();
 }
 
-try {
+async function openSession() {
     const login = await context.request.post(new URL('/process-login', url).href,
         { form: { Username: config.username, Password: config.password } });
     assert.ok(login.ok(), 'Login failed');
     await page.goto(new URL(config.route ?? '/P1/S1/V1/J1', url).href);
     await page.locator('.study-page .session-header').waitFor();
+}
+
+const restartSnapshot = process.env.WARP_TOMO_RESTART_SNAPSHOT;
+if (restartSnapshot) {
+    try {
+        await openSession();
+        if (await exists(restartSnapshot)) {
+            unchanged(await sessionSnapshot(), JSON.parse(await readFile(restartSnapshot, 'utf8')));
+            console.log(`PASS: the session reads as saved in ${restartSnapshot}`);
+        } else {
+            await writeFile(restartSnapshot, JSON.stringify(await sessionSnapshot(), null, 2));
+            console.log(`PASS: saved the restart snapshot to ${restartSnapshot}`);
+        }
+        assert.deepEqual(errors, []);
+    } finally {
+        await browser.close();
+    }
+    process.exit(0);
+}
+
+try {
+    await openSession();
     await recordBanners();
     assert.deepEqual(await page.locator('.workspace-nav .tab').allInnerTexts().then(t => t.map(x => x.replace(/\s*\d[\d,]*$/, '').trim())),
         ['Setup', 'Overview', 'Series', 'Gallery', 'Inspect picking', 'Exports']);
@@ -1500,8 +1794,10 @@ try {
         await galleryExclude();
         await exportsStopped();
         await pickingStopped();
-        await exactRedo();
+        // The banners were recorded on this page; the restart reloads it.
         await bannersInOrder();
+        await restartCheck();
+        await exactRedo();
         assert.deepEqual(errors, []);
     }
 } catch (error) {

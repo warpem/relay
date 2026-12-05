@@ -34,7 +34,7 @@ static async Task Seed(string bootstrapFile)
     bool real = config.TryGetProperty("settings", out var overrides) && overrides.ValueKind == JsonValueKind.Object;
     int poolSize = config.TryGetProperty("pool", out var pool) ? pool.GetProperty("size").GetInt32() : 1;
     int perDevice = config.TryGetProperty("pool", out pool) ? pool.GetProperty("perDevice").GetInt32() : 1;
-    // Tilt-series mode: a Warp Tomo session on mock workers, its tilt movies and mdocs written by the launcher.
+    // Tilt-series mode: a Warp Tomo session; on mock workers, its tilt movies and mdocs are written by the launcher.
     bool tomo = config.TryGetProperty("tomo", out var tilts) && tilts.ValueKind == JsonValueKind.Object;
     string label = real ? "GPU test" : "MOCK";
     var paths = new RelayConfiguration
@@ -54,7 +54,11 @@ static async Task Seed(string bootstrapFile)
         var project = await manager.CreateProject(user, new Project { Alias = $"{label} · Warp {(tomo ? "Tomo " : "")}development" });
         var space = await manager.CreateSpace(user, project, new Space { Alias = $"{label} · local workers", RootDirectory = Path.Combine(state, "space") });
         var view = space.Views.FirstOrDefault() ?? await manager.CreateView(user, space, new View { Alias = "Sessions" });
-        var queueTemplate = new ClusterQueue
+        // Real workers may run on a cluster queue given as Relay stores one; otherwise on the launcher's own scheduler.
+        bool clusterQueue = config.TryGetProperty("queue", out var given) && given.ValueKind == JsonValueKind.Object;
+        var queueTemplate = clusterQueue
+            ? Given(given)
+            : new ClusterQueue
         {
             Alias = $"{label} · local scheduler", QueueType = JobQueueType.GPU, SchedulerType = ClusterScheduler.Custom,
             SubmitJobTemplate = scheduler + " submit '{{script_path_abs}}'",
@@ -71,21 +75,23 @@ static async Task Seed(string bootstrapFile)
         };
         // Exercise the actual Relay parser through the live development scheduler before
         // persisting queue configuration. Unknown/previous-epoch receipts must be terminal.
-        var probe = await queueTemplate.ObserveReceipt("bootstrap-probe");
-        if (probe.Kind != BackendObservationKind.Canceled)
-            throw new InvalidOperationException($"Development scheduler preflight expected Canceled, got {probe.Kind}.");
+        if (!clusterQueue)
+        {
+            var probe = await queueTemplate.ObserveReceipt("bootstrap-probe");
+            if (probe.Kind != BackendObservationKind.Canceled)
+                throw new InvalidOperationException($"Development scheduler preflight expected Canceled, got {probe.Kind}.");
+        }
         var queue = await manager.CreateClusterQueue(queueTemplate);
         int jobId;
         if (tomo)
         {
             var job = (ReadOnlyWarpTomoJob)await manager.CreateJob(user, view, WarpTomoJob.GuidString);
-            int minimum = tilts.GetProperty("minimumTilts").GetInt32();
-            await manager.ApplyWarpTomoSettings(user, job, new WarpTomoSettings
+            var settings = real ? Overlay(new WarpTomoSettings(), overrides) : new WarpTomoSettings
             {
                 Input = new() { MovieFolder = Path.Combine(state, "input"), MoviePattern = "*.mrc", MovieSubfolders = true, MdocSubfolders = true },
                 Microscope = new() { PixelSizeAngstrom = 1, BinnedPixelSizeAngstrom = 2, DosePerTiltElectronsPerA2 = 2.5m },
                 MotionAndCtf = new() { CtfHighResolutionAngstrom = 5, CtfWindowPx = 64 },
-                Completion = new() { MinimumTilts = minimum, QuietFloorMinutes = .05m },
+                Completion = new() { MinimumTilts = tilts.GetProperty("minimumTilts").GetInt32(), QuietFloorMinutes = .05m },
                 Import = new() { TomogramXAngstrom = 256, TomogramYAngstrom = 256, TomogramZAngstrom = 256, MinUsableTilts = 3 },
                 Alignment = new() { AlignmentPixelSizeAngstrom = 4 },
                 Checkpoint = new() { SeriesForEstimate = 2 },
@@ -96,10 +102,12 @@ static async Task Seed(string bootstrapFile)
                     Enabled = true, TemplateSource = WarpTomoTemplateSource.File, TemplatePath = tilts.GetProperty("template").GetString()!, DiameterAngstrom = 40
                 },
                 ParticleExport = new() { DiameterAngstrom = 40, MaxMissingTilts = 0 }
-            });
-            await manager.ConfigureLiveSessionWorkers(user, job, queue.Id, poolSize, perDevice, 2, WarpTomoSession.Live);
+            };
+            await manager.ApplyWarpTomoSettings(user, job, settings);
+            // Real tilt movies and tomograms need far more memory per process than the mock ones.
+            await manager.ConfigureLiveSessionWorkers(user, job, queue.Id, poolSize, perDevice, real ? 24 : 2, WarpTomoSession.Live);
             foreach (string lane in new[] { WarpTomoSession.Heavy, WarpTomoSession.Denoiser })
-                await manager.ConfigureLiveSessionWorkers(user, job, null, 1, 1, 4, lane);
+                await manager.ConfigureLiveSessionWorkers(user, job, null, 1, 1, real ? 48 : 4, lane);
             jobId = job.Id;
         }
         else
@@ -131,14 +139,30 @@ static async Task Seed(string bootstrapFile)
     finally { await manager.ShutdownAsync(); }
 }
 
-static WarpSettings Overlay(WarpSettings defaults, JsonElement overrides)
+static ClusterQueue Given(JsonElement stored)
+{
+    var queue = new ClusterQueue();
+    queue.ReadFromJson(System.Text.Json.Nodes.JsonNode.Parse(stored.GetRawText())!);
+    return queue;
+}
+
+// The defaults with each overridden setting replaced; an object overriding a section replaces only the settings it names.
+static T Overlay<T>(T defaults, JsonElement overrides)
 {
     var merged = JsonSerializer.SerializeToNode(defaults)!.AsObject();
+    Merge(merged, overrides, "");
+    return merged.Deserialize<T>()!;
+}
+
+static void Merge(System.Text.Json.Nodes.JsonObject target, JsonElement overrides, string prefix)
+{
     foreach (var property in overrides.EnumerateObject())
     {
-        if (typeof(WarpSettings).GetProperty(property.Name) == null)
-            throw new InvalidOperationException($"Unknown Warp setting: {property.Name}");
-        merged[property.Name] = System.Text.Json.Nodes.JsonNode.Parse(property.Value.GetRawText());
+        if (!target.TryGetPropertyValue(property.Name, out var current))
+            throw new InvalidOperationException($"Unknown setting: {prefix}{property.Name}");
+        if (current is System.Text.Json.Nodes.JsonObject section && property.Value.ValueKind == JsonValueKind.Object)
+            Merge(section, property.Value, prefix + property.Name + ".");
+        else
+            target[property.Name] = System.Text.Json.Nodes.JsonNode.Parse(property.Value.GetRawText());
     }
-    return merged.Deserialize<WarpSettings>()!;
 }
