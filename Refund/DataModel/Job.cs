@@ -868,6 +868,12 @@ public abstract class Job : RelayBase, IFolderContent
     }
 
     /// <summary>
+    /// Waits, after the scheduler reports success and before the run's last collection, until results the run wrote at
+    /// its very end are visible to Relay. Most jobs collect what they see and return at once.
+    /// </summary>
+    public virtual Task AwaitFinalOutputsAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+    /// <summary>
     /// Collects output counts once execution has finished. File I/O happens here, outside
     /// the persistence lock, rather than when constructing or displaying resources.
     /// </summary>

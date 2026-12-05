@@ -150,6 +150,8 @@ public sealed class RelayExecutionOperations : IExecutionOperations
 
         if (job.TrackProgressLogs() is { } logs)
             await _updateJob(job, _ => logs());
+        if (outcome == ExecutionOutcome.Succeeded)
+            await job.AwaitFinalOutputsAsync(cancellationToken);
         while (job.TrackProgressResults() is { } results)
         {
             cancellationToken.ThrowIfCancellationRequested();

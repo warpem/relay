@@ -180,10 +180,12 @@ Beam have a row per symmetry copy instead (an embedding `copy` array); there a
 particle is its first copy, and nothing else changes from before. The output is
 a `Pca3DModel`: the output folder, K, the point group, the format and layout,
 the particles as pca3d wrote them (described like the input), the input
-particles and their tilt-series metadata, for selecting particles by latent. If
-the scheduler reports success before Relay can see the results (a shared
-filesystem can show new files late), the job fails instead of finishing without
-them, and finalizing it later collects them.
+particles and their tilt-series metadata, for selecting particles by latent. pca3d
+writes its results in its last seconds, and a shared filesystem can show them to
+Relay later, so after the scheduler reports success Relay lists the output
+folder for up to 90 s until every result is there. If they still are not, the
+job fails instead of finishing without them, and finalizing it later collects
+them.
 
 The expanded view hands the finished run's file-API URLs, the layout and the
 closure statistics to the browser in one call. The browser fetches the maps,

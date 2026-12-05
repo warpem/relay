@@ -365,14 +365,31 @@ public partial class BeamPca3D : BeamParticleJob
     protected override IEnumerable<string> RequiredIterationFiles(int iteration) =>
         Enumerable.Range(0, ResultGenerators + 1).Select(MapPath).Concat([MaskPath, FscPath, ParticlesPath, EmbeddingPath, SummaryPath]);
 
-    /// <summary>Whether pca3d has published every result. It writes summary.json last.</summary>
+    /// <summary>Whether pca3d has published every result (it writes summary.json last).</summary>
+    /// <remarks>
+    /// Read from a listing of the output folder: listing makes an NFS client revalidate the folder, which drops the
+    /// "not found" it cached for summary.json while the run was writing. Looking a file up by name, even opening it,
+    /// can keep returning that cached answer for up to a minute after the file appears.
+    /// </remarks>
     internal bool HasFinalOutputs()
     {
-        // Open rather than File.Exists: close-to-open consistency refreshes shared-filesystem attributes.
-        try { using var summary = File.OpenRead(SummaryPath); }
-        catch (FileNotFoundException) { return false; }
+        HashSet<string> present;
+        try { present = Directory.EnumerateFiles(BeamDirectory).Select(Path.GetFileName).ToHashSet(); }
         catch (DirectoryNotFoundException) { return false; }
-        return RequiredIterationFiles(0).All(File.Exists);
+        return RequiredIterationFiles(0).All(path => present.Contains(Path.GetFileName(path)));
+    }
+
+    /// <summary>How long a successful run's last collection waits for its results to become visible.</summary>
+    internal TimeSpan FinalOutputsWait { get; set; } = TimeSpan.FromSeconds(90);
+
+    internal TimeSpan FinalOutputsPollInterval { get; set; } = TimeSpan.FromSeconds(2);
+
+    // pca3d writes every result in its last seconds, and a shared filesystem can show them to Relay later than that.
+    public override async Task AwaitFinalOutputsAsync(CancellationToken cancellationToken)
+    {
+        var deadline = DateTime.UtcNow + FinalOutputsWait;
+        while (!HasRunToCompletion && !HasFinalOutputs() && DateTime.UtcNow < deadline)
+            await Task.Delay(FinalOutputsPollInterval, cancellationToken);
     }
 
     // The one "iteration" is the final result.
@@ -558,15 +575,15 @@ public partial class BeamPca3D : BeamParticleJob
 
     /// <summary>
     /// Runs once the scheduler reports success, after the run's last collection. A successful run whose results Relay
-    /// did not collect must not end Finished without them, with nothing to explore and no way to collect them later:
-    /// a shared filesystem can show new files some time after the run ends (a cached "not found" for summary.json can
-    /// outlive it). Failing instead lets the user finalize the job once the files are visible.
+    /// did not collect must not end Finished without them, with nothing to explore and no way to collect them later.
+    /// Failing instead lets the user finalize the job once the files are visible.
     /// </summary>
     public override Dictionary<string, long> CountOutputItems(CancellationToken cancellationToken = default)
     {
         if (!HasRunToCompletion)
-            throw new InvalidOperationException("Beam pca3d finished, but Relay cannot see its results yet; a shared " +
-                                                "filesystem can show new files late. Finalize the job once they are visible.");
+            throw new InvalidOperationException($"Beam pca3d finished, but Relay could not see all its results within " +
+                                                $"{FinalOutputsWait.TotalSeconds:0} s. If they are in {BeamDirectory}, " +
+                                                "finalize the job.");
         return base.CountOutputItems(cancellationToken);
     }
 

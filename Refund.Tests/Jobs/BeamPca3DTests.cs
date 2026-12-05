@@ -286,10 +286,37 @@ public partial class BeamPca3DTests : IDisposable
     }
 
     [Fact]
+    public async Task ASuccessfulRunWaitsForResultsThatAppearLate()
+    {
+        var job = NewJob();
+        job.Components = 2;
+        job.FinalOutputsWait = TimeSpan.FromSeconds(30);
+        job.FinalOutputsPollInterval = TimeSpan.FromMilliseconds(20);
+        Directory.CreateDirectory(job.BeamDirectory);
+        Write(job.VisCard(0), "card");
+        var operations = new RelayExecutionOperations(_ => job, (updated, action) => { action(updated); return Task.CompletedTask; });
+        try
+        {
+            // The scheduler reports success before Relay can see the results, which appear a moment later.
+            var appear = Task.Run(async () => { await Task.Delay(300); WriteOutputs(job); });
+            await operations.FinalizeAsync(Attempt(), ExecutionOutcome.Succeeded, CancellationToken.None);
+            await appear;
+            Assert.True(job.HasRunToCompletion);
+            Assert.Equal(0, job.VisAvailableIteration);
+        }
+        finally
+        {
+            await operations.ShutdownAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
     public async Task ASuccessfulRunWhoseResultsRelayCannotSeeFailsSoItCanBeFinalizedLater()
     {
         var job = NewJob();
         job.Components = 2;
+        job.FinalOutputsWait = TimeSpan.FromMilliseconds(200);
+        job.FinalOutputsPollInterval = TimeSpan.FromMilliseconds(20);
         Directory.CreateDirectory(job.BeamDirectory);
         var operations = new RelayExecutionOperations(_ => job, (updated, action) => { action(updated); return Task.CompletedTask; });
         try
@@ -297,7 +324,8 @@ public partial class BeamPca3DTests : IDisposable
             // The scheduler reports success, but summary.json is not visible (yet) to Relay.
             var failure = await Assert.ThrowsAsync<InvalidOperationException>(() =>
                 operations.FinalizeAsync(Attempt(), ExecutionOutcome.Succeeded, CancellationToken.None));
-            Assert.Contains("Finalize the job", failure.Message);
+            Assert.Contains("within 0 s", failure.Message);
+            Assert.Contains("finalize the job", failure.Message);
             Assert.False(job.HasRunToCompletion);
 
             // Once the files are visible, finalizing the job collects them.
