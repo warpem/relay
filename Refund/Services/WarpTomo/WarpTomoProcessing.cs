@@ -216,7 +216,7 @@ public sealed partial class WarpTomoSession
                     RefreshTemplate(token);
                     UpdateTrainingProgress();
                     var claimed = _dispatchers.ToDictionary(d => d.Key, d => d.Value.Claimed());
-                    lock (_sync) { token.ThrowIfCancellationRequested(); _claimed = claimed; TrackRuns(); IssueTasks(token); IssueTraining(); DecideSeries(Clock()); }
+                    lock (_sync) { token.ThrowIfCancellationRequested(); _claimed = claimed; TrackRuns(); IssueTasks(token); IssueTraining(); DecideSeries(Clock()); if (WithdrawOutdated()) DecideSeries(Clock()); }
                     ImportSeries(token);
                     IssueSeriesTasks(token);
                     IssueMatching(token);

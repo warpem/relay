@@ -197,6 +197,41 @@ public sealed partial class WarpTomoMockWorkerTests
         Assert.Equal(since, SinceEstimate(f));
     }
 
+    // A task a worker held when the settings changed runs as issued; when it comes back to the queue for another attempt
+    // (here: moved back as the scheduler re-pends a failed task), it is taken back, and the series gets a task with the
+    // settings now.
+    [Fact]
+    public async Task AnOutdatedTaskBackForAnotherAttemptIsTakenBack()
+    {
+        await using var f = new Fixture(s => SeriesSettings(s) with { MissAlignment = new() { Enabled = false }, Denoising = new() { Enabled = false } });
+        f.WriteSeries("A"); f.WriteSeries("B");
+        await f.StartAsync();
+        await f.UntilAsync(() => f.Session.Series.Count == 2 && f.Session.Series.All(Finished) && f.Session.Checkpoint.Phase == WarpTomoCheckpointPhase.Settled, 120);
+        await f.StopAsync();
+        await f.StartAsync(worker: false);
+        await f.PassesAsync();
+
+        var settings = f.Session.Settings;
+        f.Session.Apply(settings with { Alignment = settings.Alignment with { PatchSizeAngstrom = 400 } }, appliedBy: "tester");
+        var layout = new QueueLayout(f.Identity.LaneQueue("live"));
+        await f.UntilAsync(() => Directory.EnumerateFiles(layout.Pending).Count() == 2 && f.Session.Series.All(s => s.ActiveStage.Length > 0));
+        string held = Directory.EnumerateFiles(layout.Pending).Order().First(), claim = Path.Combine(layout.Running, "worker-0", Path.GetFileName(held));
+        Directory.CreateDirectory(Path.GetDirectoryName(claim)!);
+        File.Move(held, claim);
+        await f.PassesAsync();
+
+        var impact = f.Session.Apply(f.Session.Settings with { Alignment = f.Session.Settings.Alignment with { PatchSizeAngstrom = 300 } }, appliedBy: "tester");
+        Assert.Equal(2, impact.DiscardedTasks);
+        // The waiting task is taken back and issued anew; the held one is not, so its series has no new task yet.
+        await f.UntilAsync(() => Directory.EnumerateFiles(layout.Pending).Count() == 1 && !File.Exists(held));
+        await f.PassesAsync();
+        Assert.Single(Directory.EnumerateFiles(layout.Pending));
+
+        File.Move(claim, held);
+        await f.UntilAsync(() => Directory.EnumerateFiles(layout.Pending).Count() == 2 && !File.Exists(held));
+        await f.StopAsync();
+    }
+
     // Stopped, two patch sizes in a row: the second redoes nothing more, yet the estimates predate both, so the patch size
     // is listed once, from its value then to the last, at the last Apply. A TS CTF limit, made after the alignment, is not
     // listed; the patch size set back drops out.

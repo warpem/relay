@@ -364,11 +364,13 @@ public sealed partial class WarpTomoSession
     };
 
     /// <summary>
-    /// Under the lock, while running, once the settings changed: takes back the waiting tasks whose results would be left
-    /// out; what the tasks workers hold make is left out as they come in (see <see cref="TakenStages"/>). Tasks of stages
-    /// held at the checkpoint stay: their results are decided when the defocus handedness estimate is in.
+    /// Under the lock, while running, every tick and as settings are applied: takes back the waiting tasks whose results
+    /// would be left out, and says whether it took any. What the tasks workers hold make is left out as they come in (see
+    /// <see cref="TakenStages"/>); one that comes back to the queue for another attempt, or from a lost worker, is taken
+    /// back then. Tasks of stages held at the checkpoint stay: their results are decided when the defocus handedness
+    /// estimate is in.
     /// </summary>
-    private void WithdrawOutdated()
+    private bool WithdrawOutdated()
     {
         bool Outdated(LaneTask task) => task switch
         {
@@ -380,14 +382,18 @@ public sealed partial class WarpTomoSession
             TrainTask t => !TrainingContinues(t),
             _ => false
         };
+        bool any = false;
         foreach (var dispatcher in _dispatchers.Values)
             foreach (var task in dispatcher.Withdraw(Outdated))
+            {
+                any = true;
                 switch (task)
                 {
                     case TiltTask t: _tilts[t.Tilt].ActiveStage = ""; _changedRows.Add(t.Tilt); break;
                     case SeriesTask s: s.Series.ActiveStage = ""; _seriesViewDirty = true; break;
                 }
-        if (_models.Pending is { } pending && !_models.Continues(pending, ModelKey(Settings), StartingModel(Settings))) _models.Pending = null;
+            }
+        return any;
     }
 
     /// <summary>Under the lock: a series action that redoes a member's alignment after the estimates were settled counts the member as changed.</summary>

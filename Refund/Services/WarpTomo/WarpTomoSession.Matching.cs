@@ -344,9 +344,9 @@ public sealed partial class WarpTomoSession
 
     /// <summary>
     /// Issues the matching of each series that is due, oldest import first, while the Heavy lane has room after the
-    /// series stages (<see cref="LowPriorityRoom"/>), and while the template is ready. Waiting matchings whose inputs changed are
-    /// taken back first, and the folders of series whose matching was forgotten go. Each starts in the series' folder,
-    /// emptied, from a copy of its CTF snapshot, so the series' later stages never change what it reads.
+    /// series stages (<see cref="LowPriorityRoom"/>), and while the template is ready. The folders of series whose matching was
+    /// forgotten go. Each starts in the series' folder, emptied, from a copy of its CTF snapshot, so the series' later stages
+    /// never change what it reads.
     /// </summary>
     private void IssueMatching(CancellationToken token)
     {
@@ -354,8 +354,6 @@ public sealed partial class WarpTomoSession
         lock (_sync)
         {
             settings = Settings; template = _template;
-            var withdrawn = _dispatchers[RunsOn("match")].Withdraw(t => t is MatchTask m && !MatchStillDue(m.Series, m.ImportKey, m.CtfKey, m.Key));
-            if (withdrawn.Count > 0) DecideSeries(Clock());
             var matching = _dispatchers[RunsOn("match")].InFlight.Values.OfType<MatchTask>().Select(m => m.Series.Name).ToHashSet(StringComparer.Ordinal);
             forgotten = _forgottenMatching.Where(name => !matching.Contains(name)).ToArray();
             _forgottenMatching.ExceptWith(forgotten);

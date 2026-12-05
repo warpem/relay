@@ -115,9 +115,9 @@ public sealed partial class WarpTomoSession
     /// <summary>
     /// Issues the particle export of each series that is due, oldest import first, while the Live lane has room after the
     /// series stages (<see cref="LowPriorityRoom"/>); a series without picks within the bounds is exported at once, with
-    /// none, room or not. Waiting exports whose inputs changed are taken back first, and the export folders no export
-    /// records go, unless an export job is reading the session; a folder left of the version due waits with it. The picks
-    /// are read again from the matching's table, and taken only while they are the ones counted.
+    /// none, room or not. The export folders no export records go, unless an export job is reading the session; a folder
+    /// left of the version due waits with it. The picks are read again from the matching's table, and taken only while they
+    /// are the ones counted.
     /// </summary>
     private void IssueExports(CancellationToken token)
     {
@@ -127,7 +127,6 @@ public sealed partial class WarpTomoSession
             // Picks counted since the stages were last decided change the export keys.
             if (_seriesChanged) DecideSeries(Clock());
             settings = Settings;
-            _dispatchers[RunsOn("export")].Withdraw(t => t is ExportTask e && !ExportStillDue(e.Series, e.ImportKey, e.CtfKey, e.Key));
             var exporting = _dispatchers[RunsOn("export")].InFlight.Values.OfType<ExportTask>().ToArray();
             var writing = exporting.Select(e => e.Folder).ToHashSet(StringComparer.Ordinal);
             bool read = _exports.Active;

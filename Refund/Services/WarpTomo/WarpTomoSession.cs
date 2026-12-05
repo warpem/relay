@@ -232,7 +232,8 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
             // The skip list decides which mdocs are read.
             _mdocsChanged = _relookMdocs = true;
             RefreshStates(); DecideSeries(Clock());
-            if (Running) { WithdrawOutdated(); DecideSeries(Clock()); }
+            if (Running && WithdrawOutdated()) DecideSeries(Clock());
+            if (_models.Pending is { } pending && !_models.Continues(pending, ModelKey(Settings), StartingModel(Settings))) _models.Pending = null;
             ReconcilePicks();
             RebaseDraft(appliedBy, at);
             PublishSetup(); Save();
