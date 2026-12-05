@@ -153,7 +153,7 @@ public sealed record WarpTomoAlignment
 {
     public WarpTomoAligner Aligner { get; init; } = WarpTomoAligner.EtomoPatchTracking;
     public decimal AlignmentPixelSizeAngstrom { get; init; } = 10;
-    public decimal PatchSizeAngstrom { get; init; } = 500;
+    public decimal PatchSizeAngstrom { get; init; } = 1000;
     public decimal FiducialDiameterNanometer { get; init; } = 10;
     public int Fiducials { get; init; } = 20;
     /// <summary>Null lets the aligner estimate it.</summary>

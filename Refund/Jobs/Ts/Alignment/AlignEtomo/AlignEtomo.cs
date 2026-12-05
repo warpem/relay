@@ -95,7 +95,7 @@ public class AlignEtomo : WarpToolsJobGpu, IClusterJob
     [UiInt("patch_size", "Patch size", 20, 1000000, 10,
            "Patch size for patch tracking in Angstroms", Unit = "Å",
            ConditionalOnField = nameof(Mode), ConditionalOnValue = EtomoMode.Patches)]
-    public int PatchSizeAngstroms { get; set; } = 500;
+    public int PatchSizeAngstroms { get; set; } = 1000;
 
     [RelayProperty]
     [UiInt("fiducial_size", "Fiducial diameter", 1, 1000000, 1,
