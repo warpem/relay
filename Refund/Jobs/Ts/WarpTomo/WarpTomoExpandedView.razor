@@ -127,6 +127,11 @@ var pickingGate = PickingGate(Session, picking);
             <WarpTomoSetupTab Session="Session" Job="Job" State="_setupState" ExecutionActive="ExecutionActive" Busy="_busy" Run="Run" StartBlocked="@StartBlockedReason"
                               Start="StartProcessing" Lanes="@Lanes(Session.LaneTasks, withDraft: true).ToArray()" Resize="Resize" QueueName="QueueName" OpenView="ChangeView" />
         }
+        else if (CurrentView == "Overview")
+        {
+            <WarpTomoOverviewTab Session="Session" Job="Job" Busy="_busy" Run="Run" Lanes="@Lanes(Session.LaneTasks).ToArray()" Resize="Resize"
+                                 OpenStep="OpenStep" OpenSeries="OpenSeries" OpenSetup="OpenSetup" OpenPicking="@(() => ChangeView("Picking"))" />
+        }
         else
         {
             <div class="empty-session"><h2>@ViewLabel(CurrentView)</h2><p>Not available yet.</p></div>

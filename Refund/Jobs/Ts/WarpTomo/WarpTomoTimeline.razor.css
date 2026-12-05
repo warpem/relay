@@ -1,0 +1,170 @@
+/* The acquisition & processing timeline. Wall clock: a label gutter beside one SVG of rows (stretched to the width, so
+   only rectangles are drawn in it), marks above with their lines over the rows, the time axis below. Since last tilt:
+   one SVG of columns, a y axis in minutes, the series numbers below. Colours: lane colours for done work, the lane's
+   stripes while running, a pale fill with the lane's outline for outdated or kept results (no opacity, so they stay
+   visible in dark mode), the map's "session itself" grey for import. */
+
+.session-timeline {
+    --lane-live: #1a9b8f; --lane-heavy: #8661c5; --lane-denoiser: #d4579b;
+    --lane-session: var(--colorNeutralStrokeAccessible, #8a8a8a);
+    --tl-bad: #d94a4a;
+    /* Mixed from the text colour, so the three greys keep their order in both themes: acquiring mid, completing light. */
+    --tl-acq: color-mix(in srgb, var(--colorNeutralForeground1) 42%, var(--w-surface));
+    --tl-wait: color-mix(in srgb, var(--colorNeutralForeground1) 16%, var(--w-surface));
+    --tl-held: #9aa0a6;
+    min-width: 0;
+}
+.timeline-empty { color: var(--w-muted); }
+.defs { position: absolute; width: 0; height: 0; overflow: hidden; }
+
+.legend { display: flex; flex-wrap: wrap; gap: var(--w-space-xs) var(--w-space-m); margin: 0 0 var(--w-space-s); padding: 0; list-style: none; font-size: var(--w-text-s); color: var(--colorNeutralForeground2); }
+.legend li { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.sw { display: inline-block; width: 14px; height: 8px; border-radius: 1px; box-sizing: border-box; }
+.key-mark { font-size: calc(var(--w-text-s) - 2px); color: var(--colorBrandForeground1); }
+
+/* ---------- Segment colours (both views) ---------- */
+
+.seg { fill: var(--seg-c); }
+.seg.acq { --seg-c: var(--tl-acq); }
+.seg.wait { --seg-c: var(--tl-wait); }
+.seg.session { --seg-c: var(--lane-session); }
+.seg.live { --seg-c: var(--lane-live); }
+.seg.heavy { --seg-c: var(--lane-heavy); }
+.seg.denoiser { --seg-c: var(--lane-denoiser); }
+.seg.failed { --seg-c: var(--tl-bad); }
+.seg.old { fill: color-mix(in srgb, var(--seg-c) 30%, var(--w-surface)); stroke: var(--seg-c); stroke-width: 1px; vector-effect: non-scaling-stroke; }
+.hatch-ground { fill: var(--w-surface); }
+.hatch-stripe { fill: var(--tl-held); }
+.run-ground { fill: color-mix(in srgb, var(--run-c) 25%, var(--w-surface)); }
+.run-stripe { fill: var(--run-c); }
+.run-ground.live, .run-stripe.live { --run-c: var(--lane-live); }
+.run-ground.heavy, .run-stripe.heavy { --run-c: var(--lane-heavy); }
+.run-ground.denoiser, .run-stripe.denoiser { --run-c: var(--lane-denoiser); }
+.run-ground.session, .run-stripe.session { --run-c: var(--lane-session); }
+
+.sw.acq { background: var(--tl-acq); }
+.sw.wait { background: var(--tl-wait); }
+.sw.session { background: var(--lane-session); }
+.sw.live { background: var(--lane-live); }
+.sw.heavy { background: var(--lane-heavy); }
+.sw.denoiser { background: var(--lane-denoiser); }
+.sw.running { background: repeating-linear-gradient(-50deg, var(--colorNeutralForeground2) 0 2px, color-mix(in srgb, var(--colorNeutralForeground2) 25%, var(--w-surface)) 2px 4px); }
+.sw.old { background: color-mix(in srgb, var(--colorNeutralForeground2) 25%, var(--w-surface)); border: 1px solid var(--colorNeutralForeground2); }
+.sw.held { background: repeating-linear-gradient(-50deg, var(--tl-held) 0 2px, transparent 2px 4px); border: 1px solid var(--tl-held); }
+.sw.failed { background: var(--tl-bad); }
+.sw.excluded { background: color-mix(in srgb, var(--colorNeutralForeground3) 35%, var(--w-surface)); border: 1px dashed var(--colorNeutralForeground3); }
+.sw.clipped { height: 3px; background: var(--colorNeutralForeground1); }
+.sw.line-tomo, .sw.line-export { height: 0; border-radius: 0; border-top: 2px dashed var(--lane-live); }
+.sw.line-export { border-top-color: var(--lane-heavy); }
+
+/* ---------- Wall clock ---------- */
+
+.timeline.wall {
+    display: grid; grid-template-columns: var(--gutter) minmax(0, 1fr); grid-template-rows: 30px var(--plot-h) 18px;
+    grid-template-areas: ". marks" "gutter plot" ". axis"; column-gap: var(--w-space-s);
+}
+.marks { grid-area: marks; position: relative; }
+.gutter { grid-area: gutter; position: relative; display: flex; flex-direction: column; }
+.plot { grid-area: plot; position: relative; min-width: 0; border-left: 1px solid var(--w-rule); border-right: 1px solid var(--w-rule); }
+.axis { grid-area: axis; position: relative; border-top: 1px solid var(--w-rule); font-size: var(--w-text-s); color: var(--w-muted); }
+
+.rows { display: block; width: 100%; height: var(--plot-h); }
+.row, .column { cursor: pointer; }
+.row-bg { fill: transparent; }
+/* A faint zebra in both themes (a tint of the text colour, not a darker background). */
+.row-bg.odd { fill: var(--colorNeutralForeground1); fill-opacity: .03; }
+/* Problems stay visible at 2 px rows: a full-length tint. */
+.row-bg.failed { fill: var(--tl-bad); fill-opacity: .28; }
+.row-bg.excluded { fill: var(--colorNeutralForeground3); fill-opacity: .22; }
+.row:hover .row-bg { fill: var(--colorNeutralForeground1); fill-opacity: .08; }
+
+.row-label { display: block; height: var(--row-h); line-height: var(--row-h); font-size: var(--w-text-s); color: var(--colorNeutralForeground2); white-space: nowrap; text-align: right; }
+.row-label b { font-weight: 600; color: var(--colorNeutralForeground1); }
+.row-label .name { margin-left: .4em; }
+.row-label.sparse { position: absolute; right: 0; height: auto; line-height: 14px; transform: translateY(-50%); }
+/* Text in lane and status colours is mixed toward the foreground for contrast in both themes; bars and swatches keep
+   the pure colours. */
+.row-label.failed, .row-label.failed b { color: color-mix(in srgb, var(--w-bad) 72%, var(--colorNeutralForeground1)); font-weight: 600; }
+.row-label.excluded, .row-label.excluded b { color: var(--w-muted); text-decoration: line-through; }
+.tight .row-label:not(.sparse) { font-size: calc(var(--w-text-s) - 1px); }
+
+.mark { position: absolute; top: 0; transform: translateX(-50%); padding: 0 2px; border: 0; background: none; font: inherit; font-size: var(--w-text-s); line-height: 16px; white-space: nowrap; color: var(--colorNeutralForeground2); }
+.mark.cp { color: var(--w-ok); font-weight: 600; }
+.mark.stale { color: var(--w-warn); font-weight: 600; }
+.mark.dn { color: color-mix(in srgb, var(--lane-denoiser) 65%, var(--colorNeutralForeground1)); }
+.mark.stop { color: var(--colorNeutralForeground1); font-weight: 600; }
+button.mark.stop { cursor: pointer; }
+button.mark.stop:hover { text-decoration: underline; }
+/* Applied changes: neutral brand marks (amber means "a draft would make the checkpoint stale" elsewhere). */
+.mark.change { top: auto; bottom: 0; color: var(--colorBrandForeground1); cursor: pointer; font-size: calc(var(--w-text-s) - 2px); line-height: 12px; }
+.mark.edge-right { transform: translateX(-100%); }
+.mark.edge-left { transform: none; }
+.mark.change:hover { color: var(--colorNeutralForeground1); }
+.mark-line { position: absolute; top: 0; bottom: 0; width: 0; border-left: 1px solid var(--colorNeutralForeground3); pointer-events: none; }
+.mark-line.cp { border-left: 2px solid var(--w-ok); }
+.mark-line.stale { border-left: 2px solid var(--w-warn); }
+.mark-line.dn { border-left: 1px dashed var(--lane-denoiser); opacity: .7; }
+.mark-line.stop { border-left: 2px solid var(--colorNeutralForeground1); }
+
+.tick { position: absolute; top: 2px; transform: translateX(-50%); white-space: nowrap; }
+.tick::before { content: ""; position: absolute; left: 50%; top: -3px; height: 3px; border-left: 1px solid var(--w-rule); }
+.tick.end { right: 0; left: auto; transform: none; color: var(--colorNeutralForeground2); }
+.tick.end::before { content: none; }
+
+/* ---------- Since last tilt ---------- */
+
+.timeline.latency {
+    display: grid; grid-template-columns: 44px minmax(0, 1fr); grid-template-rows: var(--plot-h) 18px;
+    grid-template-areas: "yaxis plot" ". axis"; column-gap: var(--w-space-s);
+}
+.timeline.latency .plot { border-left: 1px solid var(--w-rule); border-right: 0; }
+.y-axis { grid-area: yaxis; position: relative; }
+.y-axis span { position: absolute; right: 0; transform: translateY(-50%); font-size: calc(var(--w-text-s) - 2px); line-height: 10px; color: var(--w-muted); white-space: nowrap; }
+.columns { display: block; width: 100%; height: var(--plot-h); overflow: visible; }
+.grid { stroke: var(--colorNeutralForeground3); stroke-opacity: .3; stroke-width: 1px; vector-effect: non-scaling-stroke; }
+.col-bg { fill: transparent; }
+.col-bg.failed { fill: var(--tl-bad); fill-opacity: .2; }
+.col-bg.excluded { fill: var(--colorNeutralForeground3); fill-opacity: .18; }
+.col-bg.growing { fill: var(--tl-acq); fill-opacity: .08; }
+.column:hover .col-bg { fill: var(--colorNeutralForeground1); fill-opacity: .08; }
+.cap.failed { fill: var(--tl-bad); }
+.cap.excluded { fill: var(--colorNeutralForeground3); }
+.cap.clipped { fill: var(--colorNeutralForeground1); }
+.median { stroke-width: 1.5px; stroke-dasharray: 5 3; vector-effect: non-scaling-stroke; pointer-events: none; }
+.median.tomo { stroke: var(--lane-live); }
+.median.export { stroke: var(--lane-heavy); }
+.median-label { position: absolute; right: 4px; transform: translateY(-100%); padding: 0 4px; border-radius: 2px; background: var(--w-surface); font-size: var(--w-text-s); line-height: 16px; white-space: nowrap; pointer-events: none; }
+.median-label.tomo { color: color-mix(in srgb, var(--lane-live) 65%, var(--colorNeutralForeground1)); }
+.median-label.export { color: color-mix(in srgb, var(--lane-heavy) 60%, var(--colorNeutralForeground1)); }
+.timeline.latency .tick { font-size: var(--w-text-s); }
+.timeline.latency .tick.failed { color: color-mix(in srgb, var(--w-bad) 72%, var(--colorNeutralForeground1)); font-weight: 600; }
+.timeline.latency .tick.excluded { color: var(--w-muted); text-decoration: line-through; }
+
+@container (min-width: 2000px) {
+    .session-timeline { --latency-h: 360px; }
+}
+
+/* Issued, not yet held by a worker: the lane's outline only. */
+.seg.queued { fill: var(--w-surface); stroke: var(--seg-c); stroke-width: 1px; stroke-dasharray: 3 2; vector-effect: non-scaling-stroke; }
+.sw.queued { background: var(--w-surface); border: 1px dashed var(--colorNeutralForeground2); }
+.seg.held { fill: var(--tl-held); }
+/* Collected before a worker was seen holding it: the wait and the run in one paler bar. */
+.seg.unseen { fill-opacity: .45; stroke: var(--seg-c); stroke-width: 1px; stroke-dasharray: 1 1.5; vector-effect: non-scaling-stroke; }
+.sw.unseen { background: color-mix(in srgb, var(--lane-live) 45%, var(--w-surface)); border: 1px dotted var(--lane-live); }
+
+/* Series numbers under the columns: each needs the width its class names to keep 28 px from its neighbours. */
+@container session-timeline (max-width: 1600px) { .timeline.latency .tick.w1600 { display: none; } }
+@container session-timeline (max-width: 1280px) { .timeline.latency .tick.w1280 { display: none; } }
+@container session-timeline (max-width: 960px) { .timeline.latency .tick.w960 { display: none; } }
+@container session-timeline (max-width: 720px) { .timeline.latency .tick.w720 { display: none; } }
+@container session-timeline (max-width: 480px) { .timeline.latency .tick.w480 { display: none; } }
+
+/* Narrow: the gutter keeps the series numbers; marks keep their line and a dot carrying the tooltip. */
+.session-timeline { container: session-timeline / inline-size; }
+@container session-timeline (max-width: 560px) {
+    .timeline.wall { --gutter: 44px !important; }
+    .row-label .name { display: none; }
+    .mark:not(.change) { font-size: 0; }
+    .mark:not(.change)::before { content: "●"; font-size: 8px; }
+    .timeline.wall .tick.late { display: none; }
+}

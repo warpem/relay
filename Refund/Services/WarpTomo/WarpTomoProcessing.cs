@@ -191,6 +191,7 @@ public sealed partial class WarpTomoSession
             _movieListing.NextPass = _mdocListing.NextPass = DateTime.MinValue;
             _mdocLooks.Clear(); _observedThisRun.Clear();
             _runProblem = _discoveryProblem = _mdocProblem = "";
+            _events.Add(new(Clock(), WarpTomoEventKind.Started));
             // Running last: whatever fails after it goes through the cleanup below.
             Running = true; PublishSetup(); Save();
         }
@@ -215,7 +216,7 @@ public sealed partial class WarpTomoSession
                     RefreshTemplate(token);
                     UpdateTrainingProgress();
                     var claimed = _dispatchers.ToDictionary(d => d.Key, d => d.Value.Claimed());
-                    lock (_sync) { token.ThrowIfCancellationRequested(); _claimed = claimed; IssueTasks(token); IssueTraining(); DecideSeries(Clock()); }
+                    lock (_sync) { token.ThrowIfCancellationRequested(); _claimed = claimed; TrackRuns(); IssueTasks(token); IssueTraining(); DecideSeries(Clock()); }
                     ImportSeries(token);
                     IssueSeriesTasks(token);
                     IssueMatching(token);
@@ -224,6 +225,7 @@ public sealed partial class WarpTomoSession
                     lock (_sync)
                     {
                         token.ThrowIfCancellationRequested();
+                        TrackRuns();
                         if (_changedRows.Count > 0 || _mdocsChanged || _processingChanged || _seriesChanged) { RefreshStates(); Save(); _processingChanged = _seriesChanged = false; }
                     }
                     queueFailures.Reached(true);
@@ -251,7 +253,7 @@ public sealed partial class WarpTomoSession
             var unclaimed = new List<(TaskDispatcher<LaneTask> Dispatcher, string[] Ids)>();
             lock (_sync)
             {
-                Running = false; _claimed = []; _movieListing.EndPass(); _mdocListing.EndPass(); _toAdd.Clear();
+                Running = false; _claimed = []; EndRuns(); _movieListing.EndPass(); _mdocListing.EndPass(); _toAdd.Clear();
                 foreach (var dispatcher in _dispatchers.Values)
                 {
                     foreach (var task in dispatcher.InFlight.Values)

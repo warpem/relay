@@ -52,7 +52,7 @@ public sealed partial class WarpTomoSession
     {
         var c = _checkpoint;
         c.Generation++; c.Members = []; c.Previous = [.. previous]; c.AxisDegrees = null; c.AxisMembers = []; c.AxisProblem = "";
-        c.Handedness = null; c.HandednessError = ""; c.HandednessErrorInputs = null; c.ChangesSinceEstimate = 0; c.ChangedMembers = [];
+        c.Handedness = null; c.HandednessError = ""; c.HandednessErrorInputs = null; c.EstimatedUnder = null; c.ChangedMembers = [];
     }
 
     /// <summary>
@@ -83,6 +83,8 @@ public sealed partial class WarpTomoSession
         StageKey.Fingerprint(new { cp.TiltAxis, Known = KnownAxis(cp) ? cp.KnownAxisDegrees : null, Starting = KnownAxis(cp) ? null : cp.StartingAxisDegrees });
     private static bool HasEstimates(WarpTomoCheckpointState c) =>
         c.Members.Count > 0 || c.AxisDegrees != null || c.AxisProblem.Length > 0 || c.Handedness != null || c.HandednessErrorInputs != null;
+    /// <summary>An estimate is in: the members' tilt axis, or their defocus handedness.</summary>
+    private static bool EstimatesIn(WarpTomoCheckpointState c) => c.AxisDegrees != null || c.AxisProblem.Length > 0 || c.Handedness != null;
     private static double? CheckpointAxis(WarpTomoCheckpoint cp, WarpTomoCheckpointState c) => KnownAxis(cp) ? (double)cp.KnownAxisDegrees!.Value : c.AxisDegrees;
     /// <summary>Under the lock: the fingerprint of the members, by their hand fingerprints (<paramref name="handKey"/>), a handedness estimate is made from.</summary>
     private ulong HandInputs(WarpTomoCheckpointState c, Func<WarpTomoSeries, ulong?> handKey) => StageKey.Fingerprint(new
@@ -251,10 +253,17 @@ public sealed partial class WarpTomoSession
                 : WarpTomoStageStatus.Waiting);
         }
 
-        foreach (var s in _series) s.Steps = StepStatuses(s);
+        foreach (var s in _series)
+        {
+            s.Steps = StepStatuses(s);
+            if (s.HeldAtCheckpoint == (s.HeldSince != null)) continue;
+            s.HeldSince = s.HeldAtCheckpoint ? now : null; _seriesChanged = true;
+        }
         if (boundsKept) ReconcilePicks();
         PublishParticleExport(settings);
-        _checkpointStatus = new(phase, Math.Min(collected, needed), needed, Axis(), flipped ?? (handStale ? c.Handedness.Flipped : null), handStale, holds, problem, c with { });
+        _checkpointStatus = new(phase, Math.Min(collected, needed), needed, Axis(), flipped ?? (handStale ? c.Handedness.Flipped : null), handStale, holds, problem, c with { })
+            { SinceEstimate = phase == WarpTomoCheckpointPhase.Settled ? SinceEstimate() : [] };
+        NoteCheckpoint();
         DecideDenoiser(settings, now);
         _seriesViewDirty = true;
     }

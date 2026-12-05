@@ -351,8 +351,8 @@ public sealed partial class WarpTomoSession
         SeriesTask s => string.Join(" → ", s.Stages.Select(x => StageName(x.Stage)).Distinct()),
         MatchTask => StageName("match"),
         ExportTask => StageName("export"),
-        HandTask => "Defocus handedness",
-        TrainTask => "Denoiser training",
+        HandTask => TaskName("handedness"),
+        TrainTask => TaskName("training"),
         _ => task.GetType().Name
     };
 
@@ -383,19 +383,61 @@ public sealed partial class WarpTomoSession
         if (_models.Pending is { } pending && !_models.Continues(pending, ModelKey(Settings), StartingModel(Settings))) _models.Pending = null;
     }
 
-    /// <summary>Under the lock: settings that redo a member's alignment after the estimates were settled count towards re-estimating them.</summary>
-    private void CountTowardsReestimate(WarpTomoImpact impact)
-    {
-        if (impact.Checkpoint == WarpTomoCheckpointEffect.OffersReestimate) _checkpoint.ChangesSinceEstimate++;
-    }
     /// <summary>Under the lock: a series action that redoes a member's alignment after the estimates were settled counts the member as changed.</summary>
     private void CountChangedMember(WarpTomoSeries s, WarpTomoImpact impact)
     {
         var c = _checkpoint;
         if (impact.Checkpoint == WarpTomoCheckpointEffect.OffersReestimate && c.Members.Contains(s.Name) && !c.ChangedMembers.Contains(s.Name)) c.ChangedMembers = [.. c.ChangedMembers, s.Name];
     }
-    /// <summary>Under the lock: the estimates are in again; changes since the earlier ones no longer count.</summary>
-    private void EstimateCompleted() { _checkpoint.ChangesSinceEstimate = 0; _checkpoint.ChangedMembers = []; }
+    /// <summary>Under the lock: the estimates are in again, under the settings now; changes since the earlier ones no longer count.</summary>
+    private void EstimateCompleted() { _checkpoint.EstimatedUnder = Settings; _checkpoint.ChangedMembers = []; }
+
+    private (WarpTomoSettings Under, WarpTomoSettings Now, IReadOnlyList<string> Members, int History, IReadOnlyList<WarpTomoEstimateChange> Changes) _sinceEstimate;
+    /// <summary>
+    /// Under the lock: the settings that differ from those the estimates were settled under and that, set back alone, give
+    /// a member another alignment input; one per setting, with its value then and now. A setting changed and changed back
+    /// is not listed.
+    /// </summary>
+    private IReadOnlyList<WarpTomoEstimateChange> SinceEstimate()
+    {
+        var c = _checkpoint; var then = c.EstimatedUnder; var now = Settings;
+        if (then == null) return [];
+        if (ReferenceEquals(_sinceEstimate.Under, then) && ReferenceEquals(_sinceEstimate.Now, now) && ReferenceEquals(_sinceEstimate.Members, c.Members)
+            && _sinceEstimate.History == _history.Count) return _sinceEstimate.Changes;
+        var members = c.Members.Select(name => _series.FirstOrDefault(s => s.Name == name)).Where(s => s != null).ToArray();
+        var differ = SettingChanges(then, now);
+        IReadOnlyList<WarpTomoEstimateChange> changes = [];
+        if (members.Length > 0 && differ.Count > 0)
+        {
+            double? axis = CheckpointAxis(now.Checkpoint, c);
+            var inputs = AlignmentInputs(now, members, axis);
+            // A setting is a section's property; a change inside a list or nested value is set back with the whole property.
+            static string Property(string path) => string.Join('.', path.Split('.').Take(2));
+            var alters = differ.Select(d => Property(d.Setting)).Distinct().Where(p =>
+                !AlignmentInputs(WarpTomoSettingPaths.Set(now, p, WarpTomoSettingPaths.Get(then, p)), members, axis).SequenceEqual(inputs)).ToHashSet(StringComparer.Ordinal);
+            DateTime? LastApplied(string setting) => _history.LastOrDefault(h => h.SeriesAction.Length == 0 && h.Impact.Changes.Any(x => x.Setting == setting))?.At;
+            changes = differ.Where(d => alters.Contains(Property(d.Setting))).Select(d => new WarpTomoEstimateChange(d.Setting, d.Before, d.After, LastApplied(d.Setting))).ToArray();
+        }
+        _sinceEstimate = (then, now, c.Members, _history.Count, changes);
+        return changes;
+    }
+    /// <summary>Under the lock: each member's alignment key under <paramref name="settings"/>, from its tilts as made under them; null without a pixel size.</summary>
+    private ulong?[] AlignmentInputs(WarpTomoSettings settings, WarpTomoSeries[] members, double? axis)
+    {
+        if (settings.Microscope.PixelSizeAngstrom is null) return members.Select(_ => (ulong?)null).ToArray();
+        var (gain, defects) = References(settings);
+        var keys = new Dictionary<(int, int), Dictionary<string, ulong>>();
+        ulong TiltKey(WarpTomoTilt t, string stage)
+        {
+            if (!keys.TryGetValue((t.WidthPx, t.HeightPx), out var k)) keys[(t.WidthPx, t.HeightPx)] = k = StageKeys(settings, gain?.Token, defects?.Token, t.WidthPx, t.HeightPx);
+            return k?[stage] ?? 0;
+        }
+        return members.Select(s =>
+        {
+            ulong import = ImportKey(settings, s, s.Tilts.Select(t => TiltOf(s, t)).ToArray(), s.Completion.Dropped, TiltKey).Key;
+            return SeriesStageKeys(settings, KeyInputs(settings, s, import, axis, null, null, null)).TryGetValue("align", out ulong align) ? align : (ulong?)null;
+        }).ToArray();
+    }
     /// <summary>Under the lock: keeps a series action in the history, by whom and what it redid.</summary>
     private void RecordSeriesAction(string by, string action, WarpTomoImpact impact) => _history.Add(new(DateTime.UtcNow, by, impact, false, action));
 

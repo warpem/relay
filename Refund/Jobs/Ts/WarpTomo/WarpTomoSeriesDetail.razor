@@ -103,7 +103,7 @@
         }
         @if (failure != null && failure.Stage != "miss")
         {
-            <FluentButton Disabled="Busy" OnClick="@(() => Run(() => Commands.RetryStage(Series)))">Retry @WarpTomoText.Name(WarpTomoText.StepOf(failure.Stage))@(failure.RetryAt != null ? " now" : "")</FluentButton>
+            <FluentButton Disabled="Busy" OnClick="@(() => Run(() => Commands.RetryStage(Series)))">Retry @WarpTomoText.Name(WarpTomoSession.StepOf(failure.Stage))@(failure.RetryAt != null ? " now" : "")</FluentButton>
         }
         @if (Series.ExportFailure != null && WarpTomoText.Status(Series, "export") == WarpTomoStageStatus.Failed)
         {
@@ -191,7 +191,7 @@
     }
 
     /// <summary>The stage failure while its step still shows it failed; a retry or a key change since makes it history.</summary>
-    private WarpTomoStageFailure CurrentStageFailure => Series.StageFailure is { } f && WarpTomoText.Status(Series, WarpTomoText.StepOf(f.Stage)) == WarpTomoStageStatus.Failed ? f : null;
+    private WarpTomoStageFailure CurrentStageFailure => Series.StageFailure is { } f && WarpTomoText.Status(Series, WarpTomoSession.StepOf(f.Stage)) == WarpTomoStageStatus.Failed ? f : null;
 
     /// <summary>
     /// What needs a look, each while its step's status still shows it: the failures, the tilt axis or MissAlignment
@@ -205,7 +205,7 @@
             bool Is(string step, params WarpTomoStageStatus[] statuses) => statuses.Contains(WarpTomoText.Status(Series, step));
             // A failed write of the import's results retries on its own: it has an error but no failed key.
             if (Series.Error.Length > 0 && (Is("import", WarpTomoStageStatus.Failed) || Series.FailedKey == null)) list.Add($"{WarpTomoText.Name("import")}: {Series.Error}");
-            if (CurrentStageFailure is { } f) list.Add($"{WarpTomoText.Name(WarpTomoText.StepOf(f.Stage))}: {f.Error}" + (f.RetryAt is { } at ? $" · tried again at {at.ToLocalTime():HH:mm}" : ""));
+            if (CurrentStageFailure is { } f) list.Add($"{WarpTomoText.Name(WarpTomoSession.StepOf(f.Stage))}: {f.Error}" + (f.RetryAt is { } at ? $" · tried again at {WarpTomoText.Clock(at)}" : ""));
             if (Series.MatchFailure is { } m && Is("match", WarpTomoStageStatus.Failed)) list.Add($"{WarpTomoText.Name("match")}: {m.Error}");
             if (Series.ExportFailure is { } e && Is("export", WarpTomoStageStatus.Failed)) list.Add($"{WarpTomoText.Name("export")}: {e.Error}");
             if (Series.AlignedAxisProblem.Length > 0 && Is("align", WarpTomoStageStatus.Done, WarpTomoStageStatus.DoneWithWarning, WarpTomoStageStatus.Held)) list.Add($"{WarpTomoText.Name("align")}: {Series.AlignedAxisProblem}");

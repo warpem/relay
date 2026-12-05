@@ -39,9 +39,11 @@ public abstract class LiveSessionViewBase<TJob, TSession> : LoadingExpandedViewB
     protected bool Disposed { get; private set; }
     private string _view;
 
-    /// <summary>The view ids, in tab order; the first opens unless another was saved.</summary>
+    /// <summary>The view ids, in tab order.</summary>
     /// <remarks>View ids are also the saved view in localStorage, so a label can change without losing it.</remarks>
     protected abstract IReadOnlyList<string> Views { get; }
+    /// <summary>The view that opens unless another was saved, decided once the session is leased.</summary>
+    protected virtual string DefaultView => Views[0];
     protected string CurrentView => _view ?? Views[0];
     /// <summary>The session type's part of the saved view's localStorage key, <c>relay.{name}.{job key}.view</c>.</summary>
     protected abstract string ViewStorageName { get; }
@@ -101,6 +103,7 @@ public abstract class LiveSessionViewBase<TJob, TSession> : LoadingExpandedViewB
         if (Job.Status is JobStatus.Clearing or JobStatus.Deleted) return Task.CompletedTask;
         try { Session = Lease(Job); } catch (Exception ex) { LeaseError = LeaseMessage(ex); return Task.CompletedTask; }
         SessionLeased(opening: true);
+        _view ??= DefaultView;
         Session.Changed += Updated;
         return Task.CompletedTask;
     }
@@ -120,6 +123,7 @@ public abstract class LiveSessionViewBase<TJob, TSession> : LoadingExpandedViewB
             if (!ReferenceEquals(current, Session)) {
                 if (Session != null) Session.Changed -= Updated; Session = current; Session.Changed += Updated;
                 SessionLeased(opening: false);
+                _view ??= DefaultView;
             }
         }
         StateHasChanged();

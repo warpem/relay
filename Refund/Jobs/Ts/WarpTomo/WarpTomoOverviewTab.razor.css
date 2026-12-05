@@ -1,0 +1,36 @@
+/* The map across; tilt trends beside series trends, ending level; the lanes across as cards side by side; the timeline
+   across. Wall displays: tilts | series | lanes. Narrow: one column. Before the first start: the map, then the lanes. */
+
+.overview {
+    --track-h: 46px; --tilt-track-h: 72px;
+    display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+    grid-template-areas: "map map" "tilts series" "lanes lanes" "timeline timeline";
+    align-items: start;
+}
+.overview > ::deep section { min-width: 0; padding: var(--w-space); }
+.overview ::deep .pipeline-map { grid-area: map; border-bottom: 1px solid var(--w-rule); }
+.tilt-trends { grid-area: tilts; border-right: 1px solid var(--w-rule); align-self: stretch; display: flex; flex-direction: column; }
+.series-trends { grid-area: series; align-self: stretch; }
+.overview ::deep .lanes-panel { grid-area: lanes; border-top: 1px solid var(--w-rule); align-self: stretch; }
+.overview ::deep .lanes-panel .lane-list { flex-direction: row; flex-wrap: wrap; align-items: stretch; }
+.overview ::deep .lanes-panel .lane-card { flex: 1 1 260px; }
+.overview ::deep .session-timeline { grid-area: timeline; border-top: 1px solid var(--w-rule); }
+
+.trend-key { display: flex; flex-wrap: wrap; gap: var(--w-space-xs) var(--w-space-m); margin: var(--w-space-xs) 0 0; padding: 0; list-style: none; font-size: var(--w-text-s); color: var(--w-muted); }
+.trend-key li { display: inline-flex; align-items: center; gap: 5px; }
+.trend-key i { width: 8px; height: 8px; border-radius: 50%; }
+.trend-key i.failed-key { width: 2px; height: 12px; border-radius: 0; background: #d94a4a; }
+
+.overview.not-started { grid-template-areas: "map" "lanes"; grid-template-columns: minmax(0, 1fr); }
+.overview.not-started ::deep .lanes-panel { border-top: 0; }
+
+@container (min-width: 2000px) {
+    .overview:not(.not-started) { grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) minmax(0, 1fr); grid-template-areas: "map map map" "tilts series lanes" "timeline timeline timeline"; --track-h: 58px; --tilt-track-h: 120px; }
+    .overview:not(.not-started) ::deep .lanes-panel { border-top: 0; border-left: 1px solid var(--w-rule); }
+    .overview:not(.not-started) ::deep .lanes-panel .lane-list { flex-direction: column; }
+}
+@container (max-width: 1000px) {
+    .overview:not(.not-started) { grid-template-columns: minmax(0, 1fr); grid-template-areas: "map" "tilts" "series" "lanes" "timeline"; }
+    .tilt-trends { border-right: 0; }
+    .series-trends { border-top: 1px solid var(--w-rule); }
+}

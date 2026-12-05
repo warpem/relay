@@ -1,0 +1,210 @@
+@using Refund.Services.WarpTomo
+@using static Refund.Jobs.Ts.WarpTomo.WarpTomoSetupModel
+@{
+    bool started = Overview.EverStarted;
+    var summary = Session.Summary; var checkpoint = Session.Checkpoint; var picking = Session.Picking;
+    var setup = Session.Setup; var editing = setup.Draft ?? Session.Settings;
+    IReadOnlyDictionary<WarpTomoSetupPage, RailEntry> rail = started ? null
+        : Rail(editing, setup, p => Summary(p, editing, new(checkpoint, Session.Template, [], setup.History, DateTime.UtcNow))).ToDictionary(e => e.Page);
+    bool matchOff = WarpTomoSession.StageOff(Session.Settings, "match");
+}
+<section class="pipeline-map @(started ? null : "not-started")" aria-labelledby="@($"{_uid}-title")">
+    <div class="section-intro">
+        <h2 id="@($"{_uid}-title")">Pipeline</h2>
+        @if (started) { <span class="map-intro">@($"{summary.Series:N0} series")</span> }
+        <span class="spacer"></span>
+        <span class="lane-key" aria-label="Lanes">
+            <span><i class="swatch lane-live"></i>Live</span>
+            <span><i class="swatch lane-heavy"></i>Heavy</span>
+            <span><i class="swatch lane-denoiser"></i>Denoiser</span>
+            <span><i class="swatch lane-session"></i>Session itself</span>
+        </span>
+    </div>
+    <div class="map-grid" role="list" aria-label="Pipeline steps">
+        @foreach (var cell in Cells)
+        {
+            var node = Overview.Node(cell.Key);
+            bool off = cell.Kind == CellKind.Step ? node?.Off == true : cell.Kind == CellKind.Bounds && matchOff;
+            string place = $"c{cell.Column} r{cell.Row}";
+            switch (cell.Kind)
+            {
+                case CellKind.Pass:
+                    <div class="map-cell pass @place" aria-hidden="true"></div>
+                    break;
+                case CellKind.Branch:
+                    <div class="map-cell branch @place @(matchOff ? "off" : null)" aria-hidden="true"></div>
+                    break;
+                case CellKind.Checkpoint:
+                    string look = checkpoint.Phase == WarpTomoCheckpointPhase.Manual ? "known" : started ? CheckpointLook(checkpoint) : "collecting";
+                    var cpReady = started ? null : ReadinessOf(cell, rail);
+                    <div class="map-cell diamond-cell cell-checkpoint @place @(cpReady?.Look)" role="listitem" data-step="checkpoint">
+                        <button id="@AnchorId(cell)" class="diamond-button" @onclick="@(() => Open(cell))" aria-expanded="@(_popover && _open == cell ? "true" : "false")">
+                            <svg class="diamond @look" viewBox="0 0 16 16" aria-hidden="true">
+                                <path d="M8 1.2 L14.8 8 L8 14.8 L1.2 8 Z" />
+                                @* The tilt axis is settled while only the defocus handedness is re-estimated: half green, half amber. *@
+                                @if (look == "handstale") { <path class="axis-half" d="M8 1.2 L8 14.8 L1.2 8 Z" /><path class="outline" d="M8 1.2 L14.8 8 L8 14.8 L1.2 8 Z" /> }
+                            </svg>
+                            <span class="diamond-name">Axis &amp; defocus handedness</span>
+                            @if (started)
+                            {
+                                <span class="diamond-caption @look">@WarpTomoExpandedView.CheckpointText(checkpoint)</span>
+                                @if (checkpoint.Holds && summary.Held > 0) { <span class="diamond-caption sub attention">@($"holds {summary.Held:N0} series")</span> }
+                            }
+                            else { <span class="diamond-caption sub readiness @cpReady.Look">@cpReady.Text</span> }
+                        </button>
+                    </div>
+                    break;
+                case CellKind.Bounds:
+                    var (boundsLabel, boundsText, boundsAttention) = Bounds(picking);
+                    string boundsLook = matchOff ? "off" : picking.Applied != null ? "set" : "waiting";
+                    <div class="map-cell diamond-cell cell-bounds @place @(off ? "off" : null)" role="listitem" data-step="bounds">
+                        <button id="@AnchorId(cell)" class="diamond-button" @onclick="@(() => Open(cell))" aria-expanded="@(_popover && _open == cell ? "true" : "false")">
+                            <svg class="diamond @boundsLook" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.2 L14.8 8 L8 14.8 L1.2 8 Z" /></svg>
+                            <span class="diamond-name">Score bounds</span>
+                            @if (matchOff) { <span class="diamond-caption sub">off</span> }
+                            else if (!started) { <span class="diamond-caption sub">set in Inspect picking</span> }
+                            else
+                            {
+                                <span class="diamond-caption @(boundsAttention ? "attention" : null)">@boundsLabel.ToLowerInvariant()</span>
+                                @if (picking.Applied != null) { <span class="diamond-caption sub">@boundsText</span> }
+                            }
+                        </button>
+                    </div>
+                    break;
+                default:
+                    var ready = started ? null : ReadinessOf(cell, rail);
+                    bool failed = node?.Counts.Any(c => c.Status == WarpTomoStageStatus.Failed) == true;
+                    var (reading, readingTitle) = started && !off ? Reading(cell.Key, summary) : (null, null);
+                    <div class="map-cell node-cell @place @(started ? LaneClass(cell) : null) @(off ? "off" : null) @(failed ? "has-failed" : null) @(ready?.Look)" role="listitem" data-step="@cell.Key">
+                        <div class="node">
+                            <button id="@AnchorId(cell)" class="node-name" @onclick="@(() => Open(cell))" aria-expanded="@(_popover && _open == cell ? "true" : "false")">@StepName(cell.Key)</button>
+                            @if (ready != null)
+                            {
+                                <span class="readiness @ready.Look">
+                                    @if (ready.Look is "needs" or "error") { <i class="ready-mark" aria-hidden="true"></i> }
+                                    else if (ready.Look == "draft") { <i class="unsaved-dot" aria-hidden="true"></i> }
+                                    <span>@ready.Text</span>
+                                </span>
+                            }
+                            else if (off) { <span class="off-label">off</span> }
+                            else
+                            {
+                                <span class="counts">
+                                    @foreach (var c in node.Counts)
+                                    {
+                                        <button class="count" data-status="@c.Status" title="@($"{c.Count:N0} series {WarpTomoText.Label(c.Status)}")" @onclick="@(() => Count(cell.Key, c.Filter))"><WarpTomoStatusGlyph Status="c.Status" />@c.Count.ToString("N0")</button>
+                                    }
+                                    @if (node.Excluded > 0)
+                                    {
+                                        <button class="count excluded" title="Excluded series are not exported" @onclick="@(() => Count(cell.Key, "excluded"))">@($"{node.Excluded:N0} excluded")</button>
+                                    }
+                                    @if (node.Counts.Count == 0 && node.Excluded == 0) { <span class="none">none yet</span> }
+                                </span>
+                                @if (node.WaitingForBounds > 0)
+                                {
+                                    <button class="bounds-wait" @onclick="Picking" disabled="@(WarpTomoExpandedView.PickingGate(Session, picking) != null)">@($"{node.WaitingForBounds:N0} waiting for score bounds")</button>
+                                }
+                                @if (reading != null) { <span class="reading" title="@readingTitle">@reading</span> }
+                            }
+                        </div>
+                    </div>
+                    break;
+            }
+        }
+    </div>
+    <ul class="map-key" aria-label="Key">
+        @if (started)
+        {
+            @foreach (var status in WarpTomoOverview.CountOrder) { <li><WarpTomoStatusGlyph Status="status" />@WarpTomoText.Label(status)</li> }
+        }
+        else
+        {
+            <li><i class="ready-mark" aria-hidden="true"></i>needs a value before Start</li>
+            <li><i class="unsaved-dot" aria-hidden="true"></i>changed in the draft</li>
+        }
+        <li><span class="key-off">off</span>step turned off</li>
+    </ul>
+</section>
+
+<RelayPopover AnchorId="@AnchorId(_open ?? Cells[0])" @bind-Opened="_popover" Style="width: 360px">
+    @if (_popover && _open is { } open)
+    {
+        var node = Overview.Node(open.Key);
+        <div class="node-popover" role="dialog" aria-label="@PopoverTitle(open)">
+            <div class="popover-title">
+                <span class="swatch @LaneClass(open)" aria-hidden="true"></span>
+                <strong>@PopoverTitle(open)</strong>
+                <span class="spacer"></span>
+                <span class="popover-lane">@(node is { Lane.Length: > 0 } ? $"{node.Lane} lane" : open.Kind == CellKind.Bounds ? "set in Inspect picking" : "the session itself")</span>
+            </div>
+            @if (open.Kind == CellKind.Checkpoint)
+            {
+                <dl class="popover-facts">
+                    <dt>State</dt><dd>@PhaseText(checkpoint)</dd>
+                    <dt>Tilt axis</dt><dd>@(checkpoint.AxisDegrees is { } axis ? $"{axis:0.0}°" : "—")</dd>
+                    <dt>Defocus handedness</dt><dd>@HandednessText(checkpoint.Flipped)@(checkpoint.HandednessStale ? " · re-estimating" : "")</dd>
+                    @if (checkpoint.Phase != WarpTomoCheckpointPhase.Manual) { <dt>Members</dt><dd>@($"{checkpoint.Collected:N0} of {checkpoint.Needed:N0} aligned")</dd> }
+                    @if (summary.Held > 0) { <dt>Held</dt><dd><button class="link" @onclick="@(() => Count("align", "held"))">@($"{summary.Held:N0} series ›")</button></dd> }
+                </dl>
+                @if (checkpoint.Problem is { Length: > 0 } problem) { <p class="popover-text attention">@problem</p> }
+                @if (started && EstimatedBefore(checkpoint) is { } before) { <p class="popover-text attention estimated-before">@before</p> }
+                @if (started && CanReestimate(setup, checkpoint))
+                {
+                    @if (_reestimate.Impact is { } impact)
+                    {
+                        <WarpTomoReestimateConfirm Class="popover-confirm" Impact="impact" Busy="Busy" OnConfirm="Reestimate" OnCancel="_reestimate.Close" />
+                    }
+                    else
+                    {
+                        <div class="popover-actions"><FluentButton Appearance="ButtonAppearance.Outline" Disabled="Busy" OnClick="@(() => _reestimate.Toggle(Session))">Re-estimate</FluentButton></div>
+                    }
+                }
+            }
+            else if (open.Kind == CellKind.Bounds)
+            {
+                var (label, text, attention) = Bounds(picking);
+                <dl class="popover-facts">
+                    <dt>@label</dt><dd class="@(attention ? "attention" : null)">@text</dd>
+                    @if (Overview.Node("export") is { WaitingForBounds: > 0 } export) { <dt>Waiting</dt><dd>@($"{export.WaitingForBounds:N0} series")</dd> }
+                    <dt>Scored</dt><dd>@($"{picking.Tomograms:N0} tomograms")</dd>
+                </dl>
+                @if (WarpTomoExpandedView.PickingGate(Session, picking) is { } gate) { <p class="popover-text muted">@gate</p> }
+                else { <div class="popover-links"><button class="link" @onclick="Picking">Inspect picking ›</button></div> }
+            }
+            else if (node is { Off: true })
+            {
+                <p class="popover-text">Off in the applied settings</p>
+            }
+            else if (node != null)
+            {
+                @if (node.Counts.Count > 0 || node.Excluded > 0)
+                {
+                    <ul class="popover-rows">
+                        @foreach (var c in node.Counts)
+                        {
+                            <li><span class="row-label"><WarpTomoStatusGlyph Status="c.Status" />@WarpTomoText.Label(c.Status)</span><button class="link" @onclick="@(() => Count(open.Key, c.Filter))">@($"{c.Count:N0} series ›")</button></li>
+                        }
+                        @if (node.Excluded > 0) { <li><span class="row-label">excluded</span><button class="link" @onclick="@(() => Count(open.Key, "excluded"))">@($"{node.Excluded:N0} series ›")</button></li> }
+                    </ul>
+                }
+                else { <p class="popover-text muted">No series yet</p> }
+                @if (Reading(open.Key, summary) is ({ } reading, var title)) { <p class="popover-text"><b>@reading</b>@if (title != null) { <br /><span class="muted">@title</span> }</p> }
+            }
+            @if (open.Pages.Length > 0)
+            {
+                <div class="popover-links">
+                    @foreach (var page in open.Pages.Distinct()) { <button class="link" @onclick="@(() => Settings(page))">@($"Settings: Setup › {Title(page)} ›")</button> }
+                </div>
+            }
+        </div>
+    }
+</RelayPopover>
+
+@code {
+    private static string PopoverTitle(Cell cell) => cell.Kind switch
+    {
+        CellKind.Checkpoint => "Tilt axis & defocus handedness",
+        CellKind.Bounds => "Score bounds",
+        _ => StepName(cell.Key)
+    };
+}

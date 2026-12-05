@@ -69,9 +69,9 @@
                     @if (changed.Contains(stage.Setting)) { <button class="revert" title="Revert" aria-label='@($"Revert {stage.Label}")' @onclick="@(() => RevertSetting(stage.Setting))">↺</button> }
                 </span>
             }
-            @if (page == WarpTomoSetupPage.Checkpoint && setup.Draft == null && checkpoint.State.Members.Count > 0 && checkpoint.Phase != WarpTomoCheckpointPhase.Manual)
+            @if (page == WarpTomoSetupPage.Checkpoint && CanReestimate(setup, checkpoint))
             {
-                <FluentButton Appearance="ButtonAppearance.Outline" Disabled="Busy" OnClick="OpenReestimate" aria-expanded="@(_reestimate != null ? "true" : "false")">Re-estimate</FluentButton>
+                <FluentButton Appearance="ButtonAppearance.Outline" Disabled="Busy" OnClick="@(() => _reestimate.Toggle(Session))" aria-expanded="@(_reestimate.Impact != null ? "true" : "false")">Re-estimate</FluentButton>
             }
             @if (page == WarpTomoSetupPage.Checkpoint && checkpoint.Phase == WarpTomoCheckpointPhase.Failed)
             {
@@ -89,14 +89,9 @@
             }
         </header>
         @if (StepNow(page, Session.Summary) is { } now) { <p class="setup-now"><b>Now</b> @now</p> }
-        @if (_reestimate is { } reestimate && page == WarpTomoSetupPage.Checkpoint)
+        @if (_reestimate.Impact is { } reestimate && page == WarpTomoSetupPage.Checkpoint)
         {
-            <div class="message-bar warning confirm" role="alertdialog" aria-label="Re-estimate" id="reestimate-confirm">
-                <span>@ImpactSentence(reestimate).</span>
-                <span class="spacer"></span>
-                <FluentButton Appearance="ButtonAppearance.Subtle" OnClick="@(() => _reestimate = null)">Cancel</FluentButton>
-                <FluentButton Appearance="ButtonAppearance.Primary" Disabled="Busy" OnClick="Reestimate">@ReestimateLabel(reestimate)</FluentButton>
-            </div>
+            <WarpTomoReestimateConfirm Id="reestimate-confirm" Class="confirm" Impact="reestimate" Busy="Busy" OnConfirm="Reestimate" OnCancel="_reestimate.Close" />
         }
         @if (!string.IsNullOrEmpty(_editError)) { <div class="message-bar danger" role="alert"><span>@_editError</span></div> }
 
@@ -302,10 +297,7 @@
                     @if (hand is { Slope: { } k }) { <span class="muted"> · k = @k.ToString("0.###")@(hand.SlopeStandardError is { } se ? $" ± {se:0.###}" : "")@(hand.AgreeingMembers is { } agree ? $" · {agree} of {hand.UsableMembers} members agree" : "")</span> }
                 </p>
             }
-            @if (state.ChangesSinceEstimate > 0 || changedMembers.Count > 0)
-            {
-                <p class="attention">@($"Estimated before {Count(state.ChangesSinceEstimate, "applied change")}")@(changedMembers.Count > 0 ? $" · {Count(changedMembers.Count, "member")} changed since" : "")</p>
-            }
+            @if (EstimatedBefore(c) is { } before) { <p class="attention estimated-before">@before</p> }
             @if (!string.IsNullOrEmpty(state.HandednessError)) { <p class="issue-error">@state.HandednessError</p> }
             @if (members.Length > 0)
             {

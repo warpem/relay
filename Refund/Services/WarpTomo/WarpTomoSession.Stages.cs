@@ -262,8 +262,8 @@ public sealed partial class WarpTomoSession
         var on = SeriesChain(settings).Order;
         var steps = Steps.Where(step => step.Key == "tilts" ? RunsOn("", tilts: true) == lane : step.Stages.Any(stage => on.Contains(stage) && RunsOn(stage) == lane))
             .Select(step => step.Name).ToList();
-        if (lane == HandLane) steps.Add("Defocus handedness");
-        if (lane == TrainingLane && settings.Denoising.Enabled) steps.Add("Denoiser training");
+        if (lane == HandLane) steps.Add(TaskName("handedness"));
+        if (lane == TrainingLane && settings.Denoising.Enabled) steps.Add(TaskName("training"));
         return string.Join(", ", steps);
     }
     /// <summary>Under the lock: the tasks a lane holds at once, two per worker process and one more, at least 4.</summary>
@@ -533,8 +533,12 @@ public sealed partial class WarpTomoSession
     /// <see cref="Transient"/> failure is made again after <see cref="StageRetryInterval"/>. A denoising whose denoiser
     /// version's file is gone (<see cref="ModelGone"/>) waits for the next version instead.
     /// </summary>
-    private sealed record StageOutcome(TaskStage Stage, string Error, bool Transient = false, double? AxisDegrees = null, string AxisProblem = "", WarpTomoMissOutcome Miss = null,
-        bool ModelGone = false, double? CtfResolutionAngstrom = null, double? DefocusMicrometer = null, double? ResidualNanometer = null);
+    internal sealed record StageOutcome(TaskStage Stage, string Error, bool Transient = false, double? AxisDegrees = null, string AxisProblem = "", WarpTomoMissOutcome Miss = null,
+        bool ModelGone = false, double? CtfResolutionAngstrom = null, double? DefocusMicrometer = null, double? ResidualNanometer = null)
+    {
+        /// <summary>The stage failed: a MissAlignment error is a result done with a warning, and a gone model waits for the next version.</summary>
+        public bool Failed => Error != null && !ModelGone;
+    }
 
     /// <summary>
     /// Collects the series and checkpoint tasks workers finished: what each stage left is read and checked outside the
@@ -594,6 +598,13 @@ public sealed partial class WarpTomoSession
                     }
                     finally
                     {
+                        CloseRun(id, CollectedOutcome(current && !_redone.ContainsKey(task), task switch
+                        {
+                            SeriesTask st => outcomes?.Take(TakenStages(st)).Select(o => o.Failed) ?? [],
+                            MatchTask => [match?.Error != null],
+                            ExportTask => [export?.Error != null],
+                            _ => []
+                        }), Clock());
                         dispatcher.Remove(id); _redone.Remove(task); _stateFile.DeleteAfterSave(recordFile);
                         if (success) _stateFile.DeleteAfterSave(dispatcher.LogFile(id));
                         _models.Release(); _seriesChanged = true; DecideSeries(Clock());
@@ -772,9 +783,9 @@ public sealed partial class WarpTomoSession
         foreach (var outcome in outcomes.Take(taken))
         {
             var stage = outcome.Stage;
-            if (outcome.Error != null)
+            if (outcome.ModelGone) { DropMissingModel(task); break; }
+            if (outcome.Failed)
             {
-                if (outcome.ModelGone) { DropMissingModel(task); break; }
                 s.StageFailure = new(stage.Stage, stage.Key, outcome.Error, outcome.Transient ? now + StageRetryInterval : null, stage.Stage == "denoise" ? task.Model : 0);
                 _logger.Warning("Warp Tomo series {Series}: {Stage} failed: {Error}", s.Name, stage.Stage, outcome.Error);
                 break;

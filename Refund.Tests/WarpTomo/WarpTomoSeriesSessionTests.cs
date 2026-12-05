@@ -184,17 +184,68 @@ public sealed class WarpTomoSeriesSessionTests
             (unwritten.State, unwritten.CompletedBy, unwritten.Override));
         Assert.Equal([(Identity(99, 6), WarpTomoTiltExclusion.MovieMissing)], unwritten.Completion.Dropped);
 
+        // Each try that fails again adds no run.
+        for (int i = 0; i < 3; i++) { f.Advance(TimeSpan.FromSeconds(61)); await Task.Delay(2500); }
+        Assert.Empty(f.Session.Series.Single().Runs);
+        Assert.StartsWith("The series' files could not be written", f.Session.Series.Single().Error);
+
         File.Delete(tomostars);
         await Task.Delay(2500);
         Assert.Null(f.Session.Series.Single().ImportedAt);
         f.Advance(TimeSpan.FromSeconds(61));
         var imported = await f.UntilAsync(() => f.Session.Series.Single() is { State: WarpTomoSeriesState.Imported } s ? s : null);
+        // The tries are one run from the first, done, counting those that failed.
+        var run = Assert.Single(imported.Runs, r => r.Lane.Length == 0);
+        Assert.Equal(["import"], run.Stages);
+        Assert.Equal((WarpTomoRunOutcome.Done, 4), (run.Outcome, run.Retries));
+        Assert.True(run.FinishedAt - run.IssuedAt > TimeSpan.FromMinutes(4));
         Assert.Equal(("", WarpTomoTiltExclusion.MovieMissing), (imported.Error, imported.ImportedTilts.Single(t => t.Identity == Identity(99, 6)).Excluded));
         Assert.Equal(3, new TiltSeries(Path.ChangeExtension(imported.MetadataPath, ".tomostar")).NTilts);
         f.Advance(TimeSpan.FromMinutes(1));
         await Task.Delay(2500);
         var later = f.Session.Series.Single();
         Assert.Equal((WarpTomoSeriesState.Imported, WarpTomoCompletionOverride.ImportNow, imported.ImportedAt), (later.State, later.Override, later.ImportedAt));
+    }
+
+    // A state written while a task was in flight, as a crash leaves it: loaded again, the run is interrupted and the
+    // processing stopped at the state's time, and the repaired state is saved.
+    [Fact]
+    public async Task ARunInFlightWhenRelayEndedIsInterruptedOnLoad()
+    {
+        await using var f = new Fixture();
+        f.WriteMdoc("L03_Pos12.mdoc", Tilt(1, 0, 0), Tilt(2, 3, 60), Tilt(3, -3, 90));
+        await f.StartAsync();
+        await f.UntilAsync(() => f.Session.Series.SingleOrDefault() is { Tilts.Count: 3 } s ? s : null);
+        f.Session.SetCompletionOverride("L03_Pos12", WarpTomoCompletionOverride.ImportNow);
+        await f.UntilAsync(() => f.Session.Series.Single() is { State: WarpTomoSeriesState.Imported } s ? s : null);
+        await f.StopAsync();
+
+        string path = Path.Combine(f.Identity.SessionDirectory, "warp-tomo.json");
+        var state = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(path))!;
+        DateTime issued = new(DateTime.UtcNow.Ticks / TimeSpan.TicksPerSecond * TimeSpan.TicksPerSecond, DateTimeKind.Utc), savedAt = issued.AddMinutes(3);
+        state["Series"]![0]!["Runs"]!.AsArray().Add(JsonSerializer.SerializeToNode(new WarpTomoTaskRun(["stack", "align"], WarpTomoSession.Live, issued, issued.AddSeconds(5), null, WarpTomoRunOutcome.Open)));
+        state["Events"]!.AsArray().Add(JsonSerializer.SerializeToNode(new WarpTomoSessionEvent(issued.AddSeconds(-1), WarpTomoEventKind.Started)));
+        File.WriteAllText(path, state.ToJsonString());
+        File.SetLastWriteTimeUtc(path, savedAt);
+
+        f.Reload();
+        var run = f.Session.Series.Single().Runs[^1];
+        Assert.Equal((WarpTomoRunOutcome.Interrupted, savedAt), (run.Outcome, run.FinishedAt));
+        Assert.Equal((WarpTomoMarkKind.Stopped, savedAt), (f.Session.Overview.Marks[^1].Kind, f.Session.Overview.Marks[^1].At));
+        await f.Session.FlushAsync();
+        var saved = JsonSerializer.Deserialize<WarpTomoTaskRun>(System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(path))!["Series"]![0]!["Runs"]!.AsArray()[^1]!.ToJsonString())!;
+        Assert.Equal(WarpTomoRunOutcome.Interrupted, saved.Outcome);
+    }
+
+    // A series keeps its newest runs.
+    [Fact]
+    public void ASeriesKeepsItsNewestRuns()
+    {
+        IReadOnlyList<WarpTomoTaskRun> runs = [];
+        for (int i = 0; i < WarpTomoSession.RunsKept + 5; i++)
+            runs = WarpTomoSession.WithRun(runs, new(["ctf"], WarpTomoSession.Live, T0.AddMinutes(i), null, T0.AddMinutes(i + 1), WarpTomoRunOutcome.Done));
+        Assert.Equal(WarpTomoSession.RunsKept, runs.Count);
+        Assert.Equal((T0.AddMinutes(5), T0.AddMinutes(WarpTomoSession.RunsKept + 4)), (runs[0].IssuedAt, runs[^1].IssuedAt));
     }
 
     // A -unsorted mdoc ends its series as it goes: once it has been gone for a minute.

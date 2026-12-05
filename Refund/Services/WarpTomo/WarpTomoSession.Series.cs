@@ -40,8 +40,8 @@ public sealed partial class WarpTomoSession
     }
     // On the processing loop only.
     private readonly Dictionary<string, MdocLook> _mdocLooks = new(StringComparer.Ordinal);
-    // Under the lock.
-    private readonly Dictionary<WarpTomoSeries, DateTime> _importRetryAt = new(ReferenceEqualityComparer.Instance);
+    /// <summary>Under the lock: imports whose files could not be written, by when they are tried again, when they were first tried and how often they failed.</summary>
+    private readonly Dictionary<WarpTomoSeries, (DateTime At, DateTime FirstTry, int Failed)> _importRetry = new(ReferenceEqualityComparer.Instance);
 
     private bool Skips(string mdocName) => (Settings.Input.SkipMdocsContaining ?? []).Any(part => part.Length > 0 && mdocName.Contains(part, StringComparison.OrdinalIgnoreCase));
 
@@ -300,7 +300,7 @@ public sealed partial class WarpTomoSession
     /// <summary>Imports the series that are ready and not imported with their current inputs, outside the lock.</summary>
     private void ImportSeries(CancellationToken token)
     {
-        List<(WarpTomoSeries Series, ulong Key, SeriesImport.Request Request, string Tomostar, string Metadata)> due = [];
+        List<(WarpTomoSeries Series, ulong Key, SeriesImport.Request Request, string Tomostar, string Metadata, DateTime At)> due = [];
         string dataDirectory = WarpPaths.Relative(Identity.SpaceDirectory, TomostarDirectory);
         lock (_sync)
         {
@@ -309,7 +309,7 @@ public sealed partial class WarpTomoSession
             {
                 if (due.Count >= ImportsPerTick) break;
                 if (s.ImportKey is not { } key || s.State is WarpTomoSeriesState.Imported or WarpTomoSeriesState.Failed || !_observedThisRun.ContainsKey(s.MdocPath)) continue;
-                if (_importRetryAt.TryGetValue(s, out var retry) && retry > now) continue;
+                if (_importRetry.TryGetValue(s, out var retry) && retry.At > now) continue;
                 // A series a worker is making stages of is imported anew once that task is collected; a waiting task is taken back.
                 if (s.ActiveStage.Length > 0 && !WithdrawSeriesTasks(s)) continue;
                 var dropped = s.Completion.Dropped.ToDictionary(d => d.Tilt, d => d.Reason);
@@ -318,10 +318,10 @@ public sealed partial class WarpTomoSession
                     if (TiltOf(s, t) is { } row)
                         sources[t.Identity] = new(row.Id, row.ProcessingPath, row.AveragePath, row.MotionAngstrom, row.CtfAngstrom);
                 var request = new SeriesImport.Request(s.Name, s.Tilts, sources, dropped, s.Deselected.ToHashSet(), s.TrimDegrees, Settings.Import, Settings.Microscope.DosePerTiltElectronsPerA2);
-                due.Add((s, key, request, Path.Combine(TomostarDirectory, s.Name + ".tomostar"), Path.Combine(SeriesDirectory, s.Name + ".tomostar")));
+                due.Add((s, key, request, Path.Combine(TomostarDirectory, s.Name + ".tomostar"), Path.Combine(SeriesDirectory, s.Name + ".tomostar"), now));
             }
         }
-        foreach (var (s, key, request, tomostar, metadata) in due)
+        foreach (var (s, key, request, tomostar, metadata, issuedAt) in due)
         {
             token.ThrowIfCancellationRequested();
             IReadOnlyList<WarpTomoImportedTilt> imported = null; Exception failure = null;
@@ -333,11 +333,15 @@ public sealed partial class WarpTomoSession
                 DateTime now = Clock();
                 if (failure is IOException or UnauthorizedAccessException)
                 {
-                    // Files that could not be written are tried again; the inputs did not fail.
-                    s.Error = "The series' files could not be written: " + failure.Message; _importRetryAt[s] = now + ImportRetryInterval;
+                    // Files that could not be written are tried again; the inputs did not fail. The tries are one run, recorded once the import is made or fails.
+                    s.Error = "The series' files could not be written: " + failure.Message;
+                    _importRetry[s] = _importRetry.TryGetValue(s, out var tried) ? (now + ImportRetryInterval, tried.FirstTry, tried.Failed + 1) : (now + ImportRetryInterval, issuedAt, 1);
                     _logger.Warning(failure, "Warp Tomo could not write series {Series}", s.Name);
+                    _seriesChanged = true; DecideSeries(now);
+                    continue;
                 }
-                else if (failure != null) { s.Error = failure.Message; s.FailedKey = key; _importRetryAt.Remove(s); }
+                var (firstTry, retries) = _importRetry.Remove(s, out var retried) ? (retried.FirstTry, retried.Failed) : (issuedAt, 0);
+                if (failure != null) { s.Error = failure.Message; s.FailedKey = key; }
                 else
                 {
                     // Recorded with the key it was made with: inputs that changed meanwhile leave it outdated. The later stages
@@ -345,8 +349,9 @@ public sealed partial class WarpTomoSession
                     if (s.Completed.TryGetValue("import", out ulong previous) && previous != key) ForgetMatching(s);
                     s.Completed = new Dictionary<string, ulong>(s.Completed) { ["import"] = key }; s.ImportedFingerprint = request.Tilts.Select(t => t.Identity).ToArray();
                     s.ImportedTilts = imported; s.ImportedAt = now; s.TomostarPath = tomostar; s.MetadataPath = Path.ChangeExtension(metadata, ".xml");
-                    s.Error = ""; s.FailedKey = null; _importRetryAt.Remove(s);
+                    s.Error = ""; s.FailedKey = null;
                 }
+                AddRun(s, new(["import"], "", firstTry, firstTry, now, failure == null ? WarpTomoRunOutcome.Done : WarpTomoRunOutcome.Failed, retries));
                 _seriesChanged = true; DecideSeries(now);
             }
         }
@@ -369,7 +374,11 @@ public sealed partial class WarpTomoSession
             if (value != WarpTomoCompletionOverride.None && s.State == WarpTomoSeriesState.Imported) throw new InvalidOperationException($"{series} is already imported.");
             // A series completed by Import now, or held, finds its completion anew.
             if (value == WarpTomoCompletionOverride.KeepWaiting || s.CompletedBy == WarpTomoCompletionSignal.ImportNow && s.Override == WarpTomoCompletionOverride.ImportNow) Uncomplete(s);
-            if (value == WarpTomoCompletionOverride.ImportNow) { s.FailedKey = null; s.Error = ""; _importRetryAt.Remove(s); }
+            if (value == WarpTomoCompletionOverride.ImportNow)
+            {
+                s.FailedKey = null; s.Error = "";
+                if (_importRetry.TryGetValue(s, out var retry)) _importRetry[s] = retry with { At = DateTime.MinValue };
+            }
             s.Override = value;
             RecordSeriesAction(by, value switch
             {
@@ -425,6 +434,15 @@ public sealed partial class WarpTomoSession
 
     /// <summary>The name of a series stage, as its step shows it ("stack" is Alignment); "import" is the import.</summary>
     internal static string StageName(string stage) => Steps.FirstOrDefault(step => step.Key == stage || step.Stages.Contains(stage))?.Name ?? stage;
+    /// <summary>What a lane's step is called: a step's or stage's name, or "handedness" and "training", the checkpoint's and the denoiser's own tasks.</summary>
+    public static string TaskName(string step) => step switch
+    {
+        "handedness" => "Defocus handedness",
+        "training" => "Denoiser training",
+        _ => StageName(step)
+    };
+    /// <summary>The step a series stage is shown under, by key ("align" for the stack); "import" is the import's.</summary>
+    internal static string StepOf(string stage) => Steps.FirstOrDefault(step => step.Key == stage || step.Stages.Contains(stage))?.Key ?? stage;
 
     /// <summary>
     /// Under the lock, once the stages are decided: each step's status. Motion &amp; CTF runs while a worker makes a tilt's,

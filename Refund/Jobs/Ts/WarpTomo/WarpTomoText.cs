@@ -1,3 +1,4 @@
+using System.Globalization;
 using Refund.Services.WarpTomo;
 
 namespace Refund.Jobs.Ts.WarpTomo;
@@ -24,10 +25,11 @@ public static class WarpTomoText
         _ => status.ToString()
     };
 
-    /// <summary>The status's colour; waiting, queued and running use Relay's tokens so they follow the theme.</summary>
+    /// <summary>The status's colour; waiting, queued and running use Relay's tokens so they follow the theme. Waiting on a failed stage is a ring in the failed colour.</summary>
     public static string Color(WarpTomoStageStatus status) => status switch
     {
-        WarpTomoStageStatus.Waiting or WarpTomoStageStatus.Blocked => "var(--colorNeutralStroke1)",
+        WarpTomoStageStatus.Waiting => "var(--colorNeutralStroke1)",
+        WarpTomoStageStatus.Blocked => "#d94a4a",
         WarpTomoStageStatus.Held => "#9aa0a6",
         WarpTomoStageStatus.Queued or WarpTomoStageStatus.Running => "var(--colorBrandBackground)",
         WarpTomoStageStatus.Done => "#a0d598",
@@ -54,9 +56,6 @@ public static class WarpTomoText
         if (step == "export" && status == WarpTomoStageStatus.Waiting && series.ExportReason.Length > 0) return series.ExportReason;
         return Label(status);
     }
-
-    /// <summary>The step a series stage belongs to, by key: "align" for the stack.</summary>
-    public static string StepOf(string stage) => WarpTomoSession.Steps.FirstOrDefault(s => s.Key == stage || s.Stages.Contains(stage))?.Key ?? stage;
 
     /// <summary>The series stage a redo of a step starts from: the step's first stage, or the import.</summary>
     public static string RedoStage(WarpTomoStep step) => step.Stages.Count > 0 ? step.Stages[0] : step.Key;
@@ -156,8 +155,15 @@ public static class WarpTomoText
         return NamedFilters.FirstOrDefault(f => f.Id == filter)?.Label ?? filter;
     }
 
-    /// <summary>"Sat 19:02": acquisition times span days.</summary>
-    public static string When(DateTime? time) => time is { } t ? t.ToString("ddd HH:mm") : "—";
+    /// <summary>"Sat 19:02" on the acquisition computer's clock, as its mdoc states it: acquisition times span days.</summary>
+    public static string Acquired(DateTime? time) => time is { } t ? t.ToString("ddd HH:mm", CultureInfo.InvariantCulture) : "—";
+
+    /// <summary>One of Relay's own times, kept in UTC, on this computer's clock (<paramref name="zone"/>, when given).</summary>
+    public static DateTime Local(DateTime utc, TimeZoneInfo zone = null) => TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(utc, DateTimeKind.Utc), zone ?? TimeZoneInfo.Local);
+    /// <summary>"19:02": one of Relay's times on this computer's clock.</summary>
+    public static string Clock(DateTime utc, TimeZoneInfo zone = null) => Local(utc, zone).ToString("HH:mm", CultureInfo.InvariantCulture);
+    /// <summary>"Sat 19:02": one of Relay's times on this computer's clock, with its day.</summary>
+    public static string Day(DateTime utc, TimeZoneInfo zone = null) => Local(utc, zone).ToString("ddd HH:mm", CultureInfo.InvariantCulture);
 
     public const string ExcludeEffect = "Leaves it out of particle export and every export job; its particles leave the session's totals. It is still processed.";
     public static string IncludeEffect(WarpTomoSeries s) => s.PicksWithinBounds is { } p

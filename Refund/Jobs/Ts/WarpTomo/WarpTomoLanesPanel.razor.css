@@ -1,0 +1,31 @@
+/* One card per lane, its colour on the left edge (as on the map and the timeline). */
+.lanes-panel { min-width: 0; }
+.intro-text { font-size: var(--w-text-s); color: var(--w-muted); }
+.link { padding: 0; border: 0; background: none; color: var(--colorBrandForegroundLink); font: inherit; font-size: var(--w-text-s); cursor: pointer; text-align: left; }
+.link:hover { text-decoration: underline; }
+
+.lane-list { display: flex; flex-wrap: wrap; gap: var(--w-space-s); }
+.lane-card {
+    flex: 1 1 260px; display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: var(--w-space-s) var(--w-space-m);
+    border: 1px solid var(--w-rule); border-left: 4px solid #1a9b8f; border-radius: var(--borderRadiusMedium); background: var(--w-surface);
+}
+.lane-card.lane-heavy { border-left-color: #8661c5; }
+.lane-card.lane-denoiser { border-left-color: #d4579b; }
+.lane-head { display: flex; align-items: center; flex-wrap: wrap; gap: var(--w-space-xs) var(--w-space-m); }
+.lane-pace { font-weight: 600; color: var(--colorNeutralForeground1); }
+.lane-pace.behind { color: var(--w-warn); }
+
+.lane-readings { display: flex; flex-wrap: wrap; gap: var(--w-space-xs) var(--w-space-l); margin: 0; }
+.lane-readings > div { display: flex; flex-direction: column; min-width: 0; }
+.lane-readings dt { font-size: var(--w-text-s); color: var(--w-muted); }
+.lane-readings dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+.lane-queue { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; margin: 0; }
+.label { font-size: var(--w-text-s); color: var(--w-muted); margin-right: 4px; }
+.queue-text { min-width: 0; overflow-wrap: anywhere; }
+.queue-bar { display: inline-flex; width: 64px; height: 8px; gap: 1px; border-radius: 2px; overflow: hidden; flex: none; }
+.queue-bar i { display: block; min-width: 3px; background: var(--colorNeutralForeground3); opacity: .55; }
+.queue-bar i:nth-child(2n) { opacity: .3; }
+.lane-runs, .lane-now { margin: 0; font-size: var(--w-text-s); color: var(--colorNeutralForeground2); overflow-wrap: anywhere; }
+.lane-now { display: flex; align-items: baseline; }
+.lane-now ul { margin: 0; padding: 0; list-style: none; min-width: 0; }
+.lane-now li.more { color: var(--w-muted); }

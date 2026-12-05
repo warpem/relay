@@ -1,0 +1,19 @@
+@using Refund.Services.WarpTomo
+@* What re-estimating the checkpoint redoes, with Cancel and the confirm, wherever Re-estimate is offered. *@
+
+<div class="reestimate-confirm @Class" role="alertdialog" aria-label="Re-estimate" id="@Id">
+    <span class="impact">@WarpTomoSetupModel.ImpactSentence(Impact).</span>
+    <span class="actions">
+        <FluentButton Appearance="ButtonAppearance.Subtle" OnClick="OnCancel">Cancel</FluentButton>
+        <FluentButton Appearance="ButtonAppearance.Primary" Disabled="Busy" OnClick="OnConfirm">@WarpTomoSetupModel.ReestimateLabel(Impact)</FluentButton>
+    </span>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public WarpTomoImpact Impact { get; set; }
+    [Parameter] public bool Busy { get; set; }
+    [Parameter] public EventCallback OnConfirm { get; set; }
+    [Parameter] public EventCallback OnCancel { get; set; }
+    [Parameter] public string Id { get; set; }
+    [Parameter] public string Class { get; set; }
+}

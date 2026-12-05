@@ -43,7 +43,7 @@ public static class WarpTomoSetupModel
     private static string StepName(string key) => WarpTomoSession.Steps.First(s => s.Key == key).Name;
     /// <summary>The step key a redone stage is shown under: a tilt stage is Motion &amp; CTF's, a series stage its step's.</summary>
     public static string StepOf(WarpTomoStageImpact redo) =>
-        redo.Tilts ? "tilts" : WarpTomoSession.Steps.First(s => s.Key == redo.Stage || s.Stages.Contains(redo.Stage)).Key;
+        redo.Tilts ? "tilts" : WarpTomoSession.StepOf(redo.Stage);
 
     /// <summary>Every page in the rail's order.</summary>
     public static readonly WarpTomoSetupPage[] Pages = Enum.GetValues<WarpTomoSetupPage>();
@@ -95,6 +95,31 @@ public static class WarpTomoSetupModel
         var rest = items.Skip(shown).ToArray();
         string more = rest.Length == 0 ? "" : $"+ {rest.Length} more: " + string.Join(" · ", rest.GroupBy(i => i.Page).OrderBy(g => g.Key).Select(g => $"{Title(g.Key)} {g.Count()}"));
         return (items.Take(shown).ToArray(), more);
+    }
+
+    /// <summary>
+    /// Why the checkpoint's estimates may be out of date, or null while they are not: "Estimated before 1 applied change:
+    /// Patch size 500 Å → 700 Å (03:38) · 2 members changed since". Each setting is listed once, from its value the estimates
+    /// were made under to its value now, at the time it was last applied on this computer's clock (<paramref name="zone"/>,
+    /// when given); at most three are listed.
+    /// </summary>
+    public static string EstimatedBefore(WarpTomoCheckpointStatus checkpoint, TimeZoneInfo zone = null)
+    {
+        var changes = checkpoint.SinceEstimate; int members = checkpoint.State.ChangedMembers.Count;
+        if (changes.Count == 0 && members == 0) return null;
+        var parts = new List<string>();
+        if (changes.Count > 0)
+        {
+            string Line(WarpTomoEstimateChange c)
+            {
+                var i = Item(new(c.Setting, c.Before, c.After));
+                return $"{i.Label} {i.Before} → {i.After}" + (c.LastAppliedAt is { } at ? $" ({WarpTomoText.Clock(at, zone)})" : "");
+            }
+            var listed = changes.Take(3).Select(Line);
+            parts.Add($"Estimated before {Count(changes.Count, "applied change")}: " + string.Join("; ", listed) + (changes.Count > 3 ? "; …" : ""));
+        }
+        if (members > 0) parts.Add($"{Count(members, "member")} changed since" + (changes.Count == 0 ? " the estimate" : ""));
+        return string.Join(" · ", parts);
     }
 
     public static string Count(int n, string one, string many = null) => $"{n:N0} {(n == 1 ? one : many ?? one + "s")}";
@@ -174,7 +199,7 @@ public static class WarpTomoSetupModel
     {
         var field = WarpTomoSetupCatalog.Field(c.Setting);
         return new(c.Setting, SettingName(c.Setting), WarpTomoSetupCatalog.Format(field, c.Mine), WarpTomoSetupCatalog.Format(field, c.Applied),
-            (c.By.Length > 0 ? $"by {c.By} " : "") + $"at {c.At.ToLocalTime():HH:mm}");
+            (c.By.Length > 0 ? $"by {c.By} " : "") + $"at {WarpTomoText.Clock(c.At)}");
     }
     public static string ConflictsText(int n) => n == 1 ? "1 conflict blocks Apply" : $"{n:N0} conflicts block Apply";
 
@@ -336,6 +361,9 @@ public static class WarpTomoSetupModel
         _ => c.Phase.ToString().ToLowerInvariant()
     };
     public static string HandednessText(bool? flipped) => flipped switch { true => "flipped", false => "not flipped", _ => "undecided" };
+    /// <summary>Re-estimate is offered without a draft, once the checkpoint has members and estimates something.</summary>
+    public static bool CanReestimate(WarpTomoSetupStatus setup, WarpTomoCheckpointStatus c) =>
+        setup.Draft == null && c.State.Members.Count > 0 && c.Phase != WarpTomoCheckpointPhase.Manual;
     public static bool ReestimatesCheckpoint(WarpTomoImpact impact) => impact.Checkpoint is WarpTomoCheckpointEffect.Restarts or WarpTomoCheckpointEffect.StartsEstimating
         or WarpTomoCheckpointEffect.HandednessReestimated;
 

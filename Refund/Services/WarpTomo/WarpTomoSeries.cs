@@ -219,6 +219,10 @@ public sealed record WarpTomoSeries
     public bool Excluded { get; set; }
     /// <summary>The user's rating, 1 to 5, which export jobs filter by; null when unrated.</summary>
     public int? Rating { get; set; }
+    /// <summary>Since when it is held at the checkpoint, on Relay's clock; null while it is not.</summary>
+    public DateTime? HeldSince { get; set; }
+    /// <summary>Its tasks as they ran, oldest first, the import's among them; the newest <see cref="WarpTomoSession.RunsKept"/> are kept.</summary>
+    public IReadOnlyList<WarpTomoTaskRun> Runs { get; set; } = [];
 
     /// <summary>The series' place among the session's series, from 1 in the order they were found.</summary>
     [JsonIgnore] public int Number { get; set; }

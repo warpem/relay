@@ -161,10 +161,16 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
                 RecomputeStageKeys();
                 RefreshStates();
                 if (_checkpoint.Version < CheckpointVersion) { DecideCompletion(Clock()); MigrateCheckpoint(); _stateFile.MarkChanged(); }
+                // Estimates kept without the settings they were made under count changes from the settings now.
+                if (_checkpoint.EstimatedUnder == null && EstimatesIn(_checkpoint)) { _checkpoint.EstimatedUnder = Settings; _stateFile.MarkChanged(); }
+                DateTime savedAt = File.GetLastWriteTimeUtc(_stateFile.Path);
+                RestoreRuns(saved.Events, savedAt);
+                _checkpointMark = null;
                 DecideSeries(Clock());
+                _checkpointMark = CheckpointMark();
                 ReconcilePicks(); PublishPicking();
                 PublishRows();
-                _stateFile.SavedAt = File.GetLastWriteTimeUtc(_stateFile.Path);
+                _stateFile.SavedAt = savedAt;
             }
             catch (Exception ex) when (ex is IOException or JsonException or InvalidDataException)
             {
@@ -224,14 +230,13 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
             if (before.Any(b => !KeysEqual(b.Value, KeysOf(b.Key.WidthPx, b.Key.HeightPx))) || _gainRevision != gainBefore || _defectsRevision != defectsBefore)
                 foreach (var t in _tilts.Where(t => t.Failed)) { t.Failed = false; t.Error = ""; _changedRows.Add(t.Index); }
             if (reestimate) RestartCheckpoint(_checkpoint.Members);
-            else CountTowardsReestimate(impact);
+            var at = DateTime.UtcNow;
+            if (_tilts.Count > 0 || _series.Count > 0) _history.Add(new(at, appliedBy, impact, reestimate));
             // The skip list decides which mdocs are read.
             _mdocsChanged = _relookMdocs = true;
             RefreshStates(); DecideSeries(Clock());
             if (Running) { WithdrawOutdated(); DecideSeries(Clock()); }
             ReconcilePicks();
-            var at = DateTime.UtcNow;
-            if (_tilts.Count > 0 || _series.Count > 0) _history.Add(new(at, appliedBy, impact, reestimate));
             RebaseDraft(appliedBy, at);
             PublishSetup(); Save();
         }
@@ -246,6 +251,7 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
     {
         lock (_sync)
         {
+            _publishVersion++;
             CountChangedRows(); PublishRows(); if (DateTime.UtcNow - _setupAt > SetupRefreshInterval) PublishSetup();
             var claimed = ClaimedTasks().GroupBy(x => x.Lane).ToDictionary(g => g.Key, g => g.Count());
             _laneTasks = _dispatchers.ToImmutableDictionary(d => d.Key, d => (d.Value.InFlight.Count - claimed.GetValueOrDefault(d.Key), claimed.GetValueOrDefault(d.Key)));
@@ -311,7 +317,7 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
             CountChangedRows(); PublishRows();
             return new WarpTomoState(1, Settings, _view, _mdocView, _gainRevision, _defectsRevision, LastInputAt, LastResultAt,
                 _models.CurrentFile, _models.Version, _models.RedoFloor, _models.Pending, _models.Key, _models.LastTrainingCount, _models.DroppedBelow, _seriesView, _checkpoint with { },
-                _template, _picking with { Members = _picking.Members.Select(m => m with { }).ToList() }, _history.ToArray(), DraftEdits: _edits.ToArray());
+                _template, _picking with { Members = _picking.Members.Select(m => m with { }).ToList() }, _history.ToArray(), DraftEdits: _edits.ToArray(), Events: _events.ToArray());
         }, saved =>
         {
             // The session's own files are saved relative to its folder, so the state holds when the space moves.

@@ -1,0 +1,153 @@
+@using Refund.Services.WarpTomo
+@using Refund.DataModel.ReadOnly
+@* The landing tab once processing started: the pipeline map, tilt trends beside series trends, the lanes and the
+   acquisition & processing timeline, all from one projection per publish. Before the first start: the map's readiness
+   and the lanes. *@
+
+@{
+    var overview = Session.Overview;
+    bool started = overview.EverStarted;
+}
+<div class="overview @(started ? null : "not-started")">
+    <WarpTomoPipelineMap Session="Session" Job="Job" Overview="overview" Busy="Busy" Run="Run" OpenSeries="OpenStep" OpenSetup="OpenSetup" OpenPicking="OpenPicking" />
+    @if (started)
+    {
+        var window = TiltWindow(overview);
+        var tilts = TiltTotal(overview);
+        <section class="tilt-trends" aria-labelledby="tilt-trends-title">
+            <div class="section-intro">
+                <h2 id="tilt-trends-title">Tilt trends</h2>
+                <span class="spacer"></span>
+                <div class="segmented" role="group" aria-label="Plotted tilts">
+                    @foreach (var size in WarpTomoOverview.TiltWindowSizes)
+                    {
+                        bool selected = window.Last == size;
+                        <FluentButton Class="@(selected ? "selected" : null)" Appearance="ButtonAppearance.Subtle" aria-pressed="@(selected ? "true" : "false")"
+                                      Disabled="@(size is { } n && n >= tilts)" OnClick="@(() => _tiltWindow = size ?? 0)">@(size is { } s ? $"Last {s:N0}" : "All")</FluentButton>
+                    }
+                </div>
+            </div>
+            @{
+                var points = window.Motion.Points;
+                var (tiltPlots, tiltColumns) = TiltPlots(overview, window);
+            }
+            <WarpTomoTrendTracks Plots="tiltPlots" Columns="tiltColumns" Dot="@(points.Count > 1500 ? 3.5 : 4.5)" Height="var(--tilt-track-h, 64px)" Fill="true" OpenSeries="OpenSeries"
+                                 AxisStart="@(points.Count > 0 ? $"tilt {window.First + 1:N0}" : "")" AxisEnd="@(points.Count > 0 ? $"{window.First + points.Count:N0}" : "")"
+                                 AxisLabel="@(tilts == 0 ? "No tilts yet" : points.Count == tilts ? $"All {tilts:N0} tilts by mdoc acquisition time" : $"Newest {points.Count:N0} of {tilts:N0} tilts by mdoc acquisition time")" />
+            <ul class="trend-key" aria-label="Colours">
+                <li><i style="background: @WarpTomoOverviewText.CurrentColor"></i>current</li>
+                <li><i style="background: @WarpTomoOverviewText.StaleColor"></i>outdated, not counted</li>
+                <li><i class="failed-key"></i>failed, no value</li>
+            </ul>
+        </section>
+        var (seriesPlots, seriesColumns) = SeriesPlots(overview);
+        var seriesPoints = seriesPlots.Count > 0 ? seriesPlots[0].Track.Points : [];
+        <section class="series-trends" aria-labelledby="series-trends-title">
+            <div class="section-intro"><h2 id="series-trends-title">Series trends</h2></div>
+            <WarpTomoTrendTracks Plots="seriesPlots" Columns="seriesColumns" Dot="@(seriesPoints.Count > 120 ? 5 : 7)" OpenSeries="OpenSeries"
+                                 AxisStart="@(seriesPoints.Count > 0 ? seriesPoints[0].Label.Split(' ')[0] : "")" AxisEnd="@(seriesPoints.Count > 0 ? seriesPoints[^1].Label.Split(' ')[0] : "")"
+                                 AxisLabel="@(seriesPoints.Count == 0 ? "No series yet" : $"{seriesPoints.Count:N0} series by first mdoc acquisition time")" />
+            <ul class="trend-key" aria-label="Colours">
+                <li><i style="background: @WarpTomoOverviewText.CurrentColor"></i>current</li>
+                <li><i style="background: @WarpTomoOverviewText.WarnedColor"></i>done with warning</li>
+                <li><i style="background: @WarpTomoOverviewText.StaleColor"></i>outdated or kept, not counted</li>
+                @if (overview.Track("particles") is { Excluded: > 0 }) { <li><i style="background: @WarpTomoOverviewText.ExcludedColor"></i>excluded, not counted</li> }
+                <li><i class="failed-key"></i>failed, no value</li>
+            </ul>
+        </section>
+    }
+    <WarpTomoLanesPanel Lanes="Lanes" Loads="overview.Lanes" Running="Session.Running" Busy="Busy" Resize="Resize" OpenLanes="@(() => OpenSetup.InvokeAsync(WarpTomoSetupPage.Lanes))" />
+    @if (started)
+    {
+        <WarpTomoTimeline Overview="overview" OpenSeries="OpenSeries" OpenHistory="@(() => OpenSetup.InvokeAsync(WarpTomoSetupPage.History))" />
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public WarpTomoSession Session { get; set; }
+    [Parameter, EditorRequired] public ReadOnlyWarpTomoJob Job { get; set; }
+    [Parameter] public bool Busy { get; set; }
+    [Parameter, EditorRequired] public Func<Func<Task>, Task> Run { get; set; }
+    [Parameter, EditorRequired] public IReadOnlyList<WarpTomoLaneControl.LaneView> Lanes { get; set; }
+    [Parameter, EditorRequired] public Func<string, int, Task> Resize { get; set; }
+    /// <summary>Opens the Series tab on a step with a filter.</summary>
+    [Parameter] public EventCallback<(string Step, string Filter)> OpenStep { get; set; }
+    /// <summary>Opens the Series tab on one series, by number.</summary>
+    [Parameter] public EventCallback<int> OpenSeries { get; set; }
+    [Parameter] public EventCallback<WarpTomoSetupPage> OpenSetup { get; set; }
+    [Parameter] public EventCallback OpenPicking { get; set; }
+
+    /// <summary>The tilt window chosen (0 for all); null until chosen, the newest 2,000 while there are more.</summary>
+    private int? _tiltWindow;
+
+    private static int TiltTotal(WarpTomoOverview overview) => overview.TiltWindows.FirstOrDefault(w => w.Last == null)?.Motion.Points.Count ?? 0;
+
+    private WarpTomoTiltWindow TiltWindow(WarpTomoOverview overview)
+    {
+        int total = TiltTotal(overview);
+        int? wanted = _tiltWindow is { } chosen ? (chosen == 0 || chosen >= total ? null : chosen) : total > 2000 ? 2000 : null;
+        return overview.TiltWindows.First(w => w.Last == wanted);
+    }
+
+    /// <summary>One column per run of consecutive tilts of one series, which opens it.</summary>
+    private static IReadOnlyList<WarpTomoTrendColumn> TiltColumns(WarpTomoTiltWindow window)
+    {
+        var points = window.Motion.Points;
+        var columns = new List<WarpTomoTrendColumn>();
+        for (int i = 0; i < points.Count;)
+        {
+            int series = points[i].Series, j = i;
+            while (j < points.Count && points[j].Series == series) j++;
+            string name = series > 0 ? points[i].Label.Split(" · ")[0] : "No series";
+            columns.Add(new(i, j, series, j - i == 1 ? points[i].Label : $"{(series > 0 ? $"#{series} " : "")}{name} · {j - i:N0} tilts"));
+            i = j;
+        }
+        return columns;
+    }
+
+    // The plots of the latest projection, made once per publish and window rather than on every render.
+    private (WarpTomoOverview Overview, WarpTomoTiltWindow Window, IReadOnlyList<WarpTomoTrendPlot> Plots, IReadOnlyList<WarpTomoTrendColumn> Columns) _tiltPlots;
+    private (WarpTomoOverview Overview, bool BoundsApplied, IReadOnlyList<WarpTomoTrendPlot> Plots, IReadOnlyList<WarpTomoTrendColumn> Columns) _seriesPlots;
+
+    private (IReadOnlyList<WarpTomoTrendPlot>, IReadOnlyList<WarpTomoTrendColumn>) TiltPlots(WarpTomoOverview overview, WarpTomoTiltWindow window)
+    {
+        if (!ReferenceEquals(_tiltPlots.Overview, overview) || !ReferenceEquals(_tiltPlots.Window, window))
+        {
+            string empty = window.Motion.Points.Count == 0 ? "No tilts yet" : "In Motion & CTF";
+            _tiltPlots = (overview, window,
+                [new WarpTomoTrendPlot(window.Motion, WarpTomoOverviewText.Motion, series: false, empty), new WarpTomoTrendPlot(window.Ctf, WarpTomoOverviewText.TiltCtf, series: false, empty)],
+                TiltColumns(window));
+        }
+        return (_tiltPlots.Plots, _tiltPlots.Columns);
+    }
+
+    private (IReadOnlyList<WarpTomoTrendPlot>, IReadOnlyList<WarpTomoTrendColumn>) SeriesPlots(WarpTomoOverview overview)
+    {
+        bool boundsApplied = Session.Picking.Applied != null;
+        if (!ReferenceEquals(_seriesPlots.Overview, overview) || _seriesPlots.BoundsApplied != boundsApplied)
+        {
+            var plots = MakeSeriesPlots(overview, boundsApplied);
+            var points = plots.Count > 0 ? plots[0].Track.Points : [];
+            _seriesPlots = (overview, boundsApplied, plots, points.Select((p, i) => new WarpTomoTrendColumn(i, i + 1, p.Series, p.Label)).ToArray());
+        }
+        return (_seriesPlots.Plots, _seriesPlots.Columns);
+    }
+
+    private static List<WarpTomoTrendPlot> MakeSeriesPlots(WarpTomoOverview overview, bool boundsApplied)
+    {
+        var plots = new List<WarpTomoTrendPlot>();
+        foreach (var metric in WarpTomoOverviewText.SeriesMetrics)
+        {
+            if (overview.Track(metric.Key) is not { } track) continue;
+            string empty = metric.Key switch
+            {
+                "particles" when !boundsApplied => "Waiting for score bounds",
+                "rating" => "No series rated yet",
+                _ when track.Points.Any(p => p.Status is WarpTomoStageStatus.Done or WarpTomoStageStatus.DoneWithWarning) => "Not reported for the series done",
+                _ => "No results yet"
+            };
+            plots.Add(new(track, metric, series: true, empty));
+        }
+        return plots;
+    }
+}

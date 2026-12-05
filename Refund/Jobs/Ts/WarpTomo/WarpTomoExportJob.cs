@@ -49,7 +49,7 @@ public abstract class WarpTomoExportJob : LiveSessionExportJob
     /// </summary>
     internal static IEnumerable<string> Describe(WarpTomoExportManifest m, int sourceJobId)
     {
-        string when = m.Created.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+        string when = WarpTomoText.Local(m.Created).ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
         string series = $"{m.Series.Count:N0} series";
         var s = m.Settings;
         yield return m.Selection.Kind switch

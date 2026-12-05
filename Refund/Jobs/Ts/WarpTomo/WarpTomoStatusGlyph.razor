@@ -1,0 +1,26 @@
+@using Refund.Services.WarpTomo
+@* One step status in the stage dots' look: a ring before the step starts, a grey dot with a lock while held, a filled dot otherwise. *@
+
+<svg class="status-glyph" viewBox="0 0 16 16" width="@Size" height="@Size" aria-hidden="true">
+    @if (WarpTomoText.IsRing(Status))
+    {
+        <circle cx="8" cy="8" r="6.2" fill="none" style="stroke: @Color" stroke-width="2.6" />
+    }
+    else if (Status == WarpTomoStageStatus.Held)
+    {
+        <circle cx="8" cy="8" r="7.5" style="fill: @Color" />
+        <path d="M5.9 7.4V6a2.1 2.1 0 0 1 4.2 0v1.4" fill="none" stroke="#fff" stroke-width="1.4" />
+        <rect x="4.7" y="7.2" width="6.6" height="4.6" rx="0.9" fill="#fff" />
+    }
+    else
+    {
+        <circle cx="8" cy="8" r="7.5" style="fill: @Color" />
+    }
+</svg>
+
+@code {
+    [Parameter] public WarpTomoStageStatus Status { get; set; }
+    /// <summary>Diameter in px.</summary>
+    [Parameter] public int Size { get; set; } = 10;
+    private string Color => WarpTomoText.Color(Status);
+}

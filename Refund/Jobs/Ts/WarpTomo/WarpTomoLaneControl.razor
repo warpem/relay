@@ -29,10 +29,13 @@
 @code {
     /// <summary>A lane as the header shows it.</summary>
     /// <param name="Running">Workers the scheduler runs; null while stopped.</param>
+    /// <param name="Starting">Workers submitted and not running yet, or awaiting a retry.</param>
+    /// <param name="Stopping">Workers asked to stop that have not ended yet.</param>
     /// <param name="Workers">The pool's detail, e.g. "2 running of 3 · 1 pending · 4 submitted".</param>
     /// <param name="Tasks">Issued tasks a worker has claimed, and those still waiting for one; null while stopped.</param>
     /// <param name="Short">Fewer workers run than the target.</param>
-    public sealed record LaneView(string Name, int Target, int Minimum, int? Running, string Workers, (int Waiting, int Running)? Tasks, string Runs, string Shape, bool Short);
+    public sealed record LaneView(string Name, int Target, int Minimum, int? Running, string Workers, (int Waiting, int Running)? Tasks, string Runs, string Shape, bool Short,
+        int Starting = 0, int Stopping = 0);
 
     [Parameter, EditorRequired] public LaneView Lane { get; set; }
     [Parameter] public bool Busy { get; set; }

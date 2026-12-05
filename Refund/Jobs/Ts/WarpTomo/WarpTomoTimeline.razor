@@ -1,0 +1,190 @@
+@using Refund.Services.WarpTomo
+@using System.Globalization
+@* Acquisition & processing, two views of the same runs:
+   - Wall clock: one row per series from its first to its last tilt, the wait for completion, then each task in its
+     lane's colour (the trunk across the row, the tomogram branch above the particle branch after it); marks for starts
+     and stops, the checkpoint settling, denoiser versions and applied changes.
+   - Since last tilt (the default above 60 series): one column per series, its tasks stacked up by the time since its
+     last tilt. *@
+
+<section class="session-timeline" aria-labelledby="@($"{_uid}-title")">
+    <div class="section-intro">
+        <h2 id="@($"{_uid}-title")">Acquisition &amp; processing</h2>
+        <span class="spacer"></span>
+        @if (Overview.Timeline.Count > 1)
+        {
+            <div class="segmented" role="group" aria-label="Timeline view">
+                <FluentButton Class="@(Columns ? null : "selected")" Appearance="ButtonAppearance.Subtle" aria-pressed="@(Columns ? "false" : "true")" OnClick="@(() => _columns = false)">Wall clock</FluentButton>
+                <FluentButton Class="@(Columns ? "selected" : null)" Appearance="ButtonAppearance.Subtle" aria-pressed="@(Columns ? "true" : "false")" OnClick="@(() => _columns = true)">Since last tilt</FluentButton>
+            </div>
+        }
+    </div>
+    <ul class="legend" aria-label="Key">
+        <li><i class="sw acq"></i>acquiring</li>
+        <li><i class="sw wait"></i>completing</li>
+        <li><i class="sw session"></i>import</li>
+        <li><i class="sw live"></i>Live</li>
+        <li><i class="sw heavy"></i>Heavy</li>
+        <li><i class="sw denoiser"></i>Denoiser</li>
+        <li><i class="sw running"></i>running</li>
+        <li><i class="sw queued"></i>queued</li>
+        <li><i class="sw unseen"></i>start not seen</li>
+        <li><i class="sw old"></i>replaced, left out or interrupted</li>
+        <li><i class="sw held"></i>held at the checkpoint</li>
+        <li><i class="sw failed"></i>failed</li>
+        <li><i class="sw excluded"></i>excluded</li>
+        @if (Columns) { <li><i class="sw line-tomo"></i>median to tomogram</li><li><i class="sw line-export"></i>median to particles</li><li><i class="sw clipped"></i>longer than the scale</li> }
+        else { <li><span class="key-mark">▲</span>applied change</li> }
+    </ul>
+    @if (Overview.Timeline.Count == 0)
+    {
+        <p class="timeline-empty">No series yet.</p>
+    }
+    else
+    {
+        var rows = Overview.Timeline;
+        <svg class="defs" width="0" height="0" aria-hidden="true" focusable="false">
+            <defs>
+                <pattern id="@($"{_uid}-held")" width="5" height="10" patternUnits="userSpaceOnUse" patternTransform="skewX(-40)">
+                    <rect class="hatch-ground" width="5" height="10" /><rect class="hatch-stripe" width="2.2" height="10" />
+                </pattern>
+                @foreach (var lane in new[] { "live", "heavy", "denoiser", "session" })
+                {
+                    <pattern id="@($"{_uid}-run-{lane}")" width="4" height="10" patternUnits="userSpaceOnUse" patternTransform="skewX(-40)">
+                        <rect class="run-ground @lane" width="4" height="10" /><rect class="run-stripe @lane" width="2" height="10" />
+                    </pattern>
+                }
+            </defs>
+        </svg>
+        @if (Columns) { @ColumnsView(rows) } else { @RowsView(rows) }
+    }
+</section>
+
+@code {
+    /// <summary>A bar's fill: its lane's stripes while running, the hatch while held; null for the CSS colour.</summary>
+    private string Fill(Bar bar) => bar.Cls.EndsWith(" running", StringComparison.Ordinal) ? $"fill: url(#{_uid}-run-{bar.Lane})" : bar.Cls == "held" ? $"fill: url(#{_uid}-held)" : null;
+
+    private RenderFragment RowsView(IReadOnlyList<WarpTomoTimelineRow> series) => __builder =>
+    {
+        SetSpan(series);
+        var rows = series.Select(r => BuildRow(r, Overview.At)).ToList();
+        double rowPx = Math.Clamp(420.0 / rows.Count, 2, 14);
+        bool all = rowPx >= 10;
+        var marks = Marks();
+        var sparse = all ? [] : SparseLabels(rows, rowPx, rows.Count > 100 ? 20 : 10);
+        <div class="timeline wall @(rowPx < 13 ? "tight" : null)" style="--gutter: @(all ? "max-content" : "44px"); --plot-h: @(F(rows.Count * rowPx))px; --row-h: @(F(rowPx))px">
+            <div class="marks" aria-label="Marks">
+                @foreach (var mark in marks)
+                {
+                    if (mark.Opens) { <button class="mark @mark.Cls @Edge(mark)" style="left: @(F(mark.X / 10))%" title="@mark.Title" @onclick="OpenHistory">@mark.Label</button> }
+                    else { <span class="mark @mark.Cls @Edge(mark)" style="left: @(F(mark.X / 10))%" title="@mark.Title">@mark.Label</span> }
+                }
+            </div>
+            <div class="gutter" aria-hidden="true">
+                @if (all)
+                {
+                    @foreach (var row in rows) { <span class="row-label @row.Problem" title="@row.Title"><b>@row.Series.Number</b><span class="name">@row.Series.Name</span></span> }
+                }
+                else
+                {
+                    @foreach (var (index, cls) in sparse) { <span class="row-label sparse @cls" style="top: @(F((index + 0.5) * rowPx))px">@rows[index].Series.Number</span> }
+                }
+            </div>
+            <div class="plot">
+                <svg class="rows" viewBox="0 0 1000 @(rows.Count * 10)" preserveAspectRatio="none" role="img" aria-label="@($"Timeline of {rows.Count} series")">
+                    @for (int i = 0; i < rows.Count; i++)
+                    {
+                        var row = rows[i];
+                        int y = i * 10;
+                        <g class="row" data-series="@row.Series.Number" @onclick="@(() => OpenSeries.InvokeAsync(row.Series.Number))">
+                            <rect class="row-bg @(i % 2 == 1 ? "odd" : null) @row.Problem" x="0" y="@y" width="1000" height="10"><title>@row.Title</title></rect>
+                            @foreach (var bar in row.Bars)
+                            {
+                                double x0 = X(bar.From), x1 = X(bar.To);
+                                <rect class="seg @bar.Cls" style="@Fill(bar)" x="@F(x0)" y="@F(y + BandY(bar.Band))" width="@F(Math.Max(0.8, x1 - x0))" height="@F(BandH(bar.Band))"><title>@bar.Title</title></rect>
+                            }
+                        </g>
+                    }
+                </svg>
+                @foreach (var mark in marks.Where(m => m.Line)) { <i class="mark-line @mark.Cls" style="left: @(F(mark.X / 10))%" aria-hidden="true"></i> }
+            </div>
+            <div class="axis" aria-hidden="true">
+                @foreach (var tick in Ticks(_t0, _t1)) { <span class="tick @(tick.Late ? "late" : null)" style="left: @(F(tick.X / 10))%">@tick.Label</span> }
+                <span class="tick end" title="This computer's clock">@WarpTomoText.Day(Overview.At)</span>
+            </div>
+        </div>
+    };
+
+    /// <summary>Sparse row labels: every Nth series, and every failed or excluded one, which win over a neighbour.</summary>
+    private static List<(int Index, string Cls)> SparseLabels(List<Row> rows, double rowPx, int every)
+    {
+        var labels = rows.Select((r, i) => (i, r.Problem)).Where(x => x.Problem != null).ToList();
+        double minGap = 14 / Math.Max(0.5, rowPx);
+        for (int i = 0; i < rows.Count; i++)
+        {
+            if (i != 0 && (i + 1) % every != 0) continue;
+            if (labels.Any(l => Math.Abs(l.i - i) < minGap)) continue;
+            labels.Add((i, null));
+        }
+        return labels.OrderBy(l => l.i).ToList();
+    }
+
+    private RenderFragment ColumnsView(IReadOnlyList<WarpTomoTimelineRow> series) => __builder =>
+    {
+        var rows = series.Select(r => BuildRow(r, Overview.At)).Where(r => r.Series.LastTiltAt != null).ToList();
+        int n = rows.Count;
+        double Since(Row r, DateTime t) => (t - r.Series.LastTiltAt.Value).TotalMinutes;
+        var complete = rows.Where(r => r.Series.CompletedAt != null).ToList();
+        double? tomo = WarpTomoOverview.Median(complete.Where(r => r.TomogramAt != null).Select(r => Since(r, r.TomogramAt.Value)).ToArray());
+        double? parts = WarpTomoOverview.Median(complete.Where(r => r.ParticlesAt != null).Select(r => Since(r, r.ParticlesAt.Value)).ToArray());
+        // The scale fits nine in ten columns; longer ones are clipped with a cap.
+        var ends = complete.Where(r => r.End != null).Select(r => Since(r, r.End.Value)).OrderBy(v => v).ToList();
+        double p90 = ends.Count == 0 ? 60 : ends[(int)Math.Floor(0.9 * (ends.Count - 1))];
+        double max = NiceMinutes(Math.Max(Math.Max(p90, parts ?? 0), tomo ?? 0) * 1.1);
+        double Y(double minutes) => 100 - Math.Clamp(minutes / max, 0, 1) * 94;
+        double colW = 10, gap = n > 120 ? 1.5 : 2;
+        <div class="timeline latency" style="--plot-h: var(--latency-h, 260px)">
+            <div class="y-axis" aria-hidden="true">
+                <span style="top: 6%">@MinutesLabel(max)</span>
+                <span style="top: 53%">@MinutesLabel(max / 2)</span>
+                <span style="top: 100%">0</span>
+            </div>
+            <div class="plot">
+                <svg class="columns" viewBox="0 0 @(Math.Max(1, n) * colW) 100" preserveAspectRatio="none" role="img" aria-label="@($"Time since the last tilt per series, {n} series")">
+                    <line class="grid" x1="0" x2="@(n * colW)" y1="@F(Y(max))" y2="@F(Y(max))" />
+                    <line class="grid" x1="0" x2="@(n * colW)" y1="@F(Y(max / 2))" y2="@F(Y(max / 2))" />
+                    @for (int i = 0; i < n; i++)
+                    {
+                        var row = rows[i];
+                        double x = i * colW, w = colW - gap;
+                        bool clipped = row.End is { } end && Since(row, end) > max;
+                        <g class="column" data-series="@row.Series.Number" @onclick="@(() => OpenSeries.InvokeAsync(row.Series.Number))">
+                            <rect class="col-bg @(row.Problem ?? (row.Series.CompletedAt == null ? "growing" : null))" x="@F(x)" y="0" width="@F(colW)" height="100"><title>@row.Title</title></rect>
+                            @foreach (var bar in row.Bars.Where(b => b.Cls != "acq"))
+                            {
+                                double m0 = Since(row, bar.From), m1 = Since(row, bar.To);
+                                if (m1 < 0 || m0 > max) continue;
+                                double y1 = Y(Math.Max(0, m0)), y0 = Y(Math.Min(max, m1));
+                                double sx = bar.Band == 2 ? x + gap / 2 + w / 2 : x + gap / 2, sw = bar.Band == 0 ? w : w / 2;
+                                <rect class="seg @bar.Cls" style="@Fill(bar)" x="@F(sx)" y="@F(y0)" width="@F(sw)" height="@F(Math.Max(0.6, y1 - y0))"><title>@bar.Title</title></rect>
+                            }
+                            @if (row.Problem != null) { <rect class="cap @row.Problem" x="@F(x)" y="0" width="@F(colW)" height="4"><title>@row.Title</title></rect> }
+                            else if (clipped) { <rect class="cap clipped" x="@F(x + gap / 2)" y="0" width="@F(w)" height="2.5"><title>@($"{row.Title} · longer than the scale ({WarpTomoOverviewText.Span(row.End.Value - row.Series.LastTiltAt.Value)})")</title></rect> }
+                        </g>
+                    }
+                    @if (tomo is { } tm) { <line class="median tomo" x1="0" x2="@(n * colW)" y1="@F(Y(tm))" y2="@F(Y(tm))" /> }
+                    @if (parts is { } pm) { <line class="median export" x1="0" x2="@(n * colW)" y1="@F(Y(pm))" y2="@F(Y(pm))" /> }
+                </svg>
+                @if (tomo is { } t1) { <span class="median-label tomo" style="top: @(F(Y(t1)))%">@($"tomogram, median {WarpTomoOverviewText.Span(TimeSpan.FromMinutes(t1))}")</span> }
+                @if (parts is { } p1) { <span class="median-label export" style="top: @(F(Y(p1)))%">@($"particles, median {WarpTomoOverviewText.Span(TimeSpan.FromMinutes(p1))}")</span> }
+            </div>
+            <div class="axis" aria-hidden="true">
+                @foreach (var (i, cls) in ColumnLabels(rows.Select(r => r.Problem != null).ToArray()))
+                {
+                    var row = rows[i];
+                    <span class="tick @row.Problem @cls" style="left: @(F((i + 0.5) / n * 100))%" title="@row.Title">@row.Series.Number</span>
+                }
+            </div>
+        </div>
+    };
+}

@@ -12,6 +12,8 @@ public sealed partial class WarpTomoMockWorkerTests
 {
     static WarpTomoStageImpact[] Redone(WarpTomoImpact impact) => [.. impact.Redo.Where(r => r.Count > 0)];
     static string[] Stages(WarpTomoImpact impact) => [.. Redone(impact).Select(r => r.Stage)];
+    static (string Setting, string After, DateTime? At)[] SinceEstimate(Fixture f) =>
+        [.. f.Session.Checkpoint.SinceEstimate.Select(c => (c.Setting, c.After, c.LastAppliedAt))];
     /// <summary>What applying <paramref name="draft"/> would do, as Setup publishes it: the draft is its settings' changes.</summary>
     static WarpTomoSetupStatus Drafted(Fixture f, WarpTomoSettings draft)
     {
@@ -160,7 +162,7 @@ public sealed partial class WarpTomoMockWorkerTests
         string pending = new QueueLayout(f.Identity.LaneQueue("live")).Pending;
         await f.UntilAsync(() => Directory.EnumerateFiles(pending).Count() == 2 && f.Session.Series.All(s => s.ActiveStage.Length > 0));
         var queued = Directory.EnumerateFiles(pending).ToHashSet();
-        Assert.Equal(1, f.Session.Checkpoint.State.ChangesSinceEstimate);
+        Assert.Equal([("Alignment.PatchSizeAngstrom", "400", f.Session.Setup.History[^1].At)], SinceEstimate(f));
 
         var second = first with { Alignment = first.Alignment with { PatchSizeAngstrom = 300 } };
         var impact = f.Session.Apply(second, appliedBy: "tester");
@@ -169,7 +171,9 @@ public sealed partial class WarpTomoMockWorkerTests
         var discarded = Assert.Single(impact.Discards);
         Assert.Equal((false, "Live", 2), (discarded.Tilts, discarded.Lane, discarded.Count));
         Assert.Equal(WarpTomoCheckpointEffect.None, impact.Checkpoint);
-        Assert.Equal(1, f.Session.Checkpoint.State.ChangesSinceEstimate);
+        // The estimates predate both: the patch size is listed once, as it is now.
+        var since = SinceEstimate(f);
+        Assert.Equal([("Alignment.PatchSizeAngstrom", "300", f.Session.Setup.History[^1].At)], since);
         await f.UntilAsync(() => Directory.EnumerateFiles(pending).Count() == 2 && !Directory.EnumerateFiles(pending).Any(queued.Contains));
 
         f.AddWorker("live");
@@ -187,7 +191,41 @@ public sealed partial class WarpTomoMockWorkerTests
         Assert.Equal(history.Select(h => string.Join(";", h.Impact.Changes)), f.Session.Setup.History.Select(h => string.Join(";", h.Impact.Changes)));
         Assert.Equal(history.Select(h => string.Join(";", h.Impact.Redo)), f.Session.Setup.History.Select(h => string.Join(";", h.Impact.Redo)));
         Assert.All(f.Session.Series, s => Assert.Equal(keys[s.Name], s.Completed));
-        Assert.Equal(1, f.Session.Checkpoint.State.ChangesSinceEstimate);
+        Assert.Equal(since, SinceEstimate(f));
+    }
+
+    // Stopped, two patch sizes in a row: the second redoes nothing more, yet the estimates predate both, so the patch size
+    // is listed once, from its value then to the last, at the last Apply. A TS CTF limit, made after the alignment, is not
+    // listed; the patch size set back drops out.
+    [Fact]
+    public async Task TheEstimatesListEachSettingTheyPredateOnce()
+    {
+        await using var f = new Fixture(s => SeriesSettings(s) with { MissAlignment = new() { Enabled = false }, Denoising = new() { Enabled = false } });
+        f.WriteSeries("A"); f.WriteSeries("B");
+        await f.StartAsync();
+        await f.UntilAsync(() => f.Session.Series.Count == 2 && f.Session.Series.All(Finished) && f.Session.Checkpoint.Phase == WarpTomoCheckpointPhase.Settled, 120);
+        await f.StopAsync();
+        var settings = f.Session.Settings; decimal patch = settings.Alignment.PatchSizeAngstrom;
+        const string Setting = "Alignment.PatchSizeAngstrom";
+        Assert.Empty(f.Session.Checkpoint.SinceEstimate);
+        Assert.Null(WarpTomoSetupModel.EstimatedBefore(f.Session.Checkpoint));
+        WarpTomoSettings Patch(decimal size) => f.Session.Settings with { Alignment = f.Session.Settings.Alignment with { PatchSizeAngstrom = size } };
+        string Text(decimal size) => WarpTomoSettingPaths.Json(Setting, size);
+
+        Assert.Equal(WarpTomoCheckpointEffect.OffersReestimate, f.Session.Apply(Patch(patch + 100), appliedBy: "tester").Checkpoint);
+        Assert.Equal(new WarpTomoEstimateChange(Setting, Text(patch), Text(patch + 100), f.Session.Setup.History[^1].At), Assert.Single(f.Session.Checkpoint.SinceEstimate));
+        Assert.Equal(WarpTomoCheckpointEffect.None, f.Session.Apply(Patch(patch + 200), appliedBy: "tester").Checkpoint);
+        var last = f.Session.Setup.History[^1].At;
+        Assert.Equal(new WarpTomoEstimateChange(Setting, Text(patch), Text(patch + 200), last), Assert.Single(f.Session.Checkpoint.SinceEstimate));
+        Assert.StartsWith($"Estimated before 1 applied change: Patch size {Text(patch)} Å → {Text(patch + 200)} Å (", WarpTomoSetupModel.EstimatedBefore(f.Session.Checkpoint));
+
+        var ctf = f.Session.Settings with { SeriesCtf = f.Session.Settings.SeriesCtf with { HighResolutionAngstrom = f.Session.Settings.SeriesCtf.HighResolutionAngstrom + .5m } };
+        f.Session.Apply(ctf, appliedBy: "tester");
+        Assert.Equal([Setting], f.Session.Checkpoint.SinceEstimate.Select(c => c.Setting));
+        Assert.Equal(last, f.Session.Checkpoint.SinceEstimate[0].LastAppliedAt);
+        f.Session.Apply(Patch(patch), appliedBy: "tester");
+        Assert.Empty(f.Session.Checkpoint.SinceEstimate);
+        Assert.Null(WarpTomoSetupModel.EstimatedBefore(f.Session.Checkpoint));
     }
 
     // A session job's series actions and settings through DataManager, while its session runs: each says what it redoes.
@@ -301,7 +339,8 @@ public sealed partial class WarpTomoMockWorkerTests
         await f.UntilAsync(() => f.Session.Series.All(Finished) && RedoneSeries() == 2, 120);
         Assert.Equal((applied.RedoneTilts, applied.ReplacedSeries), (RedoneTilts("motion"), RedoneSeries()));
         var kept = f.Session.Checkpoint;
-        Assert.Equal((WarpTomoCheckpointPhase.Settled, state.Generation, state.Handedness, 1), (kept.Phase, kept.State.Generation, kept.State.Handedness, kept.State.ChangesSinceEstimate));
+        Assert.Equal((WarpTomoCheckpointPhase.Settled, state.Generation, state.Handedness), (kept.Phase, kept.State.Generation, kept.State.Handedness));
+        Assert.Equal(["MotionAndCtf.MotionBfactorA2"], kept.SinceEstimate.Select(c => c.Setting));
 
         tilts = f.Session.Tilts.ToDictionary(t => t.Id, t => t.Completed);
         series = f.Session.Series.ToDictionary(s => s.Name, s => s.Completed);
@@ -310,7 +349,7 @@ public sealed partial class WarpTomoMockWorkerTests
         await f.UntilAsync(() => f.Session.Series.All(Finished) && RedoneSeries() == 2 && f.Session.Checkpoint.Phase == WarpTomoCheckpointPhase.Settled, 120);
         Assert.Equal((applied.RedoneTilts, applied.ReplacedSeries, 0), (RedoneTilts("ctf"), RedoneSeries(), RedoneTilts("motion")));
         var again = f.Session.Checkpoint;
-        Assert.Equal((state.Generation, false, 0), (again.State.Generation, again.Flipped, again.State.ChangesSinceEstimate));
+        Assert.Equal((state.Generation, false, 0), (again.State.Generation, again.Flipped, again.SinceEstimate.Count));
         Assert.NotEqual(state.Handedness!.Inputs, again.State.Handedness!.Inputs);
 
         var reestimated = f.Session.Apply(f.Session.Settings, appliedBy: "tester", reestimate: true);
@@ -334,7 +373,7 @@ public sealed partial class WarpTomoMockWorkerTests
         var saved = JsonNode.Parse(File.ReadAllText(path))!;
         var checkpoint = saved["Checkpoint"]!.AsObject();
         Assert.Equal(2, (int)checkpoint["Version"]!);
-        checkpoint["Version"] = 0; checkpoint.Remove("KeptFlipped");
+        checkpoint["Version"] = 0; checkpoint.Remove("KeptFlipped"); checkpoint.Remove("EstimatedUnder");
         checkpoint["Handedness"]!["Inputs"] = old;
         // A state saved before the draft was kept as edits holds the draft's settings.
         saved.AsObject().Remove("DraftEdits");
@@ -346,6 +385,7 @@ public sealed partial class WarpTomoMockWorkerTests
         var migrated = f.Session.Checkpoint;
         Assert.Equal((WarpTomoCheckpointPhase.Settled, false, false, false), (migrated.Phase, migrated.Flipped, migrated.HandednessStale, migrated.Holds));
         Assert.Equal((2, settled.State.Handedness, false), (migrated.State.Version, migrated.State.Handedness, migrated.State.KeptFlipped));
+        Assert.Equal((f.Session.Settings, 0), (migrated.State.EstimatedUnder, migrated.SinceEstimate.Count));
         Assert.All(f.Session.Series, s => { Assert.Equal(series[s.Name], s.Completed); Assert.True(Finished(s)); });
         Assert.Equal(draft, f.Session.Setup.Draft);
         Assert.Equal(history.Select(h => (h.At, h.By, h.Reestimated, h.SeriesAction, h.Impact.Checkpoint, h.Impact.ReplacedSeries, h.Impact.RedoneTilts)),

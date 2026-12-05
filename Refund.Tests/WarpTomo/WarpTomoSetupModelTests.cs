@@ -237,4 +237,26 @@ public sealed class WarpTomoSetupModelTests
         Assert.Equal(("Kept, not applied", "score ≥ 7", true), Bounds(picking with { Kept = new() { MinScore = 7 } }));
         Assert.Equal(("Applied", "score ≥ 8", false), Bounds(picking with { Applied = new() { MinScore = 8 }, Kept = new() { MinScore = 7 } }));
     }
+
+    // The checkpoint's estimates name each setting they predate once, from its value then to now, with the time it was
+    // last applied on the local clock; the members a series action changed follow.
+    [Fact]
+    public void EstimatedBeforeListsEachSettingTheEstimatesPredate()
+    {
+        var zone = TimeZoneInfo.CreateCustomTimeZone("plus-two", TimeSpan.FromHours(2), "plus-two", "plus-two");
+        var at = new DateTime(2026, 3, 2, 1, 38, 0, DateTimeKind.Utc);
+        WarpTomoCheckpointStatus Status(IReadOnlyList<WarpTomoEstimateChange> since, params string[] members) =>
+            WarpTomoCheckpointStatus.Unknown with { State = new() { ChangedMembers = members }, SinceEstimate = since };
+        var patch = new WarpTomoEstimateChange("Alignment.PatchSizeAngstrom", "500", "700", at);
+        var pixel = new WarpTomoEstimateChange("Alignment.AlignmentPixelSizeAngstrom", "4", "5", at.AddMinutes(-30));
+        Assert.Null(EstimatedBefore(Status([]), zone));
+        Assert.Equal("Estimated before 1 applied change: Patch size 500 Å → 700 Å (03:38)", EstimatedBefore(Status([patch]), zone));
+        var pixelItem = Item(new(pixel.Setting, "4", "5"));
+        string pixelText = $"{pixelItem.Label} {pixelItem.Before} → {pixelItem.After} (03:08)";
+        Assert.Equal($"Estimated before 2 applied changes: Patch size 500 Å → 700 Å (03:38); {pixelText} · 1 member changed since",
+            EstimatedBefore(Status([patch, pixel], "TS_01"), zone));
+        Assert.Equal("Estimated before 4 applied changes: Patch size 500 Å → 700 Å (03:38); " + pixelText + "; Patch size 500 Å → 700 Å; …",
+            EstimatedBefore(Status([patch, pixel, patch with { LastAppliedAt = null }, patch]), zone));
+        Assert.Equal("2 members changed since the estimate", EstimatedBefore(Status([], "TS_01", "TS_02"), zone));
+    }
 }

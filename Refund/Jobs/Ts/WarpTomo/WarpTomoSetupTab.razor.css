@@ -79,7 +79,7 @@
 .switch-why { margin-left: var(--w-space-s); color: var(--w-warn); font-size: var(--w-text-s); }
 .setup-now { margin: 0 0 var(--w-space-s); font-size: var(--w-text-s); color: var(--colorNeutralForeground2); }
 .setup-now b { color: var(--colorNeutralForeground1); margin-right: 4px; }
-.confirm { display: flex; align-items: center; flex-wrap: wrap; gap: var(--w-space-s); margin-bottom: var(--w-space-s); }
+.setup-page ::deep .confirm { margin-bottom: var(--w-space-s); }
 .setup-page-body { flex: 1; min-width: 0; padding-bottom: var(--w-space-l); }
 .revert { flex: none; width: 22px; height: 22px; padding: 0; border: 0; border-radius: var(--borderRadiusMedium); background: none; color: var(--w-warn); cursor: pointer; font-size: 15px; line-height: 1; }
 .revert:hover { background: var(--colorSubtleBackgroundHover); }

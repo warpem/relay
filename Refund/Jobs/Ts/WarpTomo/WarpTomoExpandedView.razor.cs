@@ -12,6 +12,7 @@ public partial class WarpTomoExpandedView
     private static readonly string[] ViewIds = ["Setup", "Overview", "Series", "Gallery", "Picking", "Exports"];
     protected override IReadOnlyList<string> Views => ViewIds;
     protected override string ViewStorageName => "warp-tomo";
+    protected override string DefaultView => Session.EverStarted ? "Overview" : "Setup";
     private static string ViewLabel(string view) => view == "Picking" ? "Inspect picking" : view;
     private bool _busy, _pickingPopover;
     private readonly string _pickingAnchor = $"picking-{Guid.NewGuid():N}";
@@ -49,13 +50,13 @@ public partial class WarpTomoExpandedView
         return parts.Count == 0 ? " " : string.Join(" · ", parts);
     }
 
-    private static string DenoiserLine(WarpTomoDenoiserStatus d) => !d.Enabled ? " "
+    internal static string DenoiserLine(WarpTomoDenoiserStatus d) => !d.Enabled ? " "
         : d.Problem is { Length: > 0 } ? "training failed"
         : d.Training ? $"training v{d.Version + 1} · {d.TrainingPercent}%"
         : d.NextTrainingAt is { } next ? $"{(d.Version == 0 ? "first" : "next")} at {next:N0} tomograms" : " ";
 
     private bool ParticleAttention => Session.Settings.TemplateMatching.Enabled && (Session.ParticleExport.WaitingForBounds || Session.Template.Template == null);
-    private static string ParticleLine(WarpTomoSession session, WarpTomoPickingStatus picking)
+    internal static string ParticleLine(WarpTomoSession session, WarpTomoPickingStatus picking)
     {
         if (!session.Settings.TemplateMatching.Enabled) return "template matching off";
         if (session.Template.Template == null) return "no template";
@@ -65,13 +66,13 @@ public partial class WarpTomoExpandedView
     }
 
     /// <summary>Why Inspect picking cannot open, or null when it can.</summary>
-    private static string PickingGate(WarpTomoSession session, WarpTomoPickingStatus picking) => !session.Settings.TemplateMatching.Enabled ? "Template matching is off."
+    internal static string PickingGate(WarpTomoSession session, WarpTomoPickingStatus picking) => !session.Settings.TemplateMatching.Enabled ? "Template matching is off."
         : session.Template.Template == null ? "No template: set one in Setup › Template matching."
         : picking.Tomograms > 0 ? null
         : picking.ExcludedTomograms > 0 ? "Every series with template-matching scores is excluded."
         : "No template-matching scores yet.";
 
-    private static string CheckpointText(WarpTomoCheckpointStatus c) => c is { Phase: WarpTomoCheckpointPhase.Settled, HandednessStale: false, AxisDegrees: { } axis }
+    internal static string CheckpointText(WarpTomoCheckpointStatus c) => c is { Phase: WarpTomoCheckpointPhase.Settled, HandednessStale: false, AxisDegrees: { } axis }
         ? $"{axis:0.0}° · {WarpTomoSetupModel.HandednessText(c.Flipped)}" : WarpTomoSetupModel.PhaseText(c);
     private static string CheckpointTone(WarpTomoCheckpointStatus c) => c.Phase switch
     {
@@ -132,7 +133,8 @@ public partial class WarpTomoExpandedView
                 + (lane.GpuMemoryGb > 0 ? $" · {lane.GpuMemoryGb} GB GPU memory" : "");
             (int Waiting, int Running)? tasks = Session.Running ? laneTasks.GetValueOrDefault(lane.Name) : null;
             yield return new(lane.Name, group?.Desired ?? lane.Workers, lane.MinimumWorkers, group?.Running, group != null ? GroupDetail(group) : "not running",
-                tasks, WarpTomoSession.LaneRuns(Session.Settings, lane.Name), shape, group != null && group.Running < group.Desired && tasks?.Waiting > 0);
+                tasks, WarpTomoSession.LaneRuns(Session.Settings, lane.Name), shape, group != null && group.Running < group.Desired && tasks?.Waiting > 0,
+                group != null ? group.Pending + group.Unknown : 0, group?.Stopping ?? 0);
         }
     }
     private string QueueName(int id) => DataManager.GetWarpWorkerQueues().FirstOrDefault(q => q.Id == id) is { } q
@@ -173,6 +175,9 @@ public partial class WarpTomoExpandedView
         return ChangeView(view);
     }
     private Task ShowFailures(string filter) { _seriesState.Filter = filter; _seriesState.Query = ""; return ChangeView("Series"); }
+    private Task OpenStep((string Step, string Filter) open) { _seriesState.Stage = open.Step; _seriesState.Filter = open.Filter; _seriesState.Query = ""; return ChangeView("Series"); }
+    private Task OpenSeries(int number) { _seriesState.Selected = number; _seriesState.Filter = null; _seriesState.Query = ""; return ChangeView("Series"); }
+    private Task OpenSetup(WarpTomoSetupPage page) { _setupState.Page = page; return ChangeView("Setup"); }
 
     /// <summary>Runs a command, one at a time, showing its error under the tabs.</summary>
     private async Task Run(Func<Task> action)

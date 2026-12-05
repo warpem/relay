@@ -94,13 +94,16 @@ public sealed record WarpTomoSessionSummary(int Tilts, int Processed, int Pendin
 /// <summary>A series with a failed step: its number and name, and the first step that failed (a <see cref="WarpTomoStep.Key"/>).</summary>
 public sealed record WarpTomoSeriesFailure(int Number, string Series, string Step);
 
-/// <remarks>A state saved before the draft was kept as edits has its settings in <see cref="Draft"/>; they are read as edits.</remarks>
+/// <remarks>
+/// A state saved before the draft was kept as edits has its settings in <see cref="Draft"/>; they are read as edits. One
+/// saved before runs and events were recorded has neither: its series have no runs and the session no events.
+/// </remarks>
 internal sealed record WarpTomoState(int Schema, WarpTomoSettings Settings, IReadOnlyList<WarpTomoTilt> Tilts,
     IReadOnlyList<WarpTomoMdoc> Mdocs, ReferenceRevision GainRevision, ReferenceRevision DefectsRevision,
     DateTime? LastInputAt, DateTime? LastResultAt, string ModelPath, int Model, int ModelRedoFloor, PendingTraining PendingTraining,
     ulong ModelKey, int LastTrainingCount, int ModelDroppedBelow, IReadOnlyList<WarpTomoSeries> Series, WarpTomoCheckpointState Checkpoint,
     WarpTomoTemplate Template = null, WarpTomoPickingState Picking = null, IReadOnlyList<WarpTomoAppliedChange> History = null, WarpTomoSettings Draft = null,
-    IReadOnlyList<WarpTomoDraftEdit> DraftEdits = null);
+    IReadOnlyList<WarpTomoDraftEdit> DraftEdits = null, IReadOnlyList<WarpTomoSessionEvent> Events = null);
 
 /// <summary>
 /// The denoiser as published: its newest version (0 before the first) and whether its model file is there to denoise
@@ -144,11 +147,8 @@ public sealed record WarpTomoCheckpointState
     /// their stages under it, held, until the estimate agrees (they are current) or flips (they are made anew).
     /// </summary>
     public bool? KeptFlipped { get; set; }
-    /// <summary>
-    /// Applied settings since the estimates were settled that kept them, but redid a member's alignment they were made
-    /// from (see <see cref="WarpTomoCheckpointEffect.OffersReestimate"/>).
-    /// </summary>
-    public int ChangesSinceEstimate { get; set; }
+    /// <summary>The settings the estimates were settled under; null while none are.</summary>
+    public WarpTomoSettings EstimatedUnder { get; set; }
     /// <summary>The members, by name, whose alignment a series action redid since the estimates were settled.</summary>
     public IReadOnlyList<string> ChangedMembers { get; set; } = [];
 }
@@ -200,4 +200,12 @@ public sealed record WarpTomoCheckpointStatus(WarpTomoCheckpointPhase Phase, int
     bool HandednessStale, bool Holds, string Problem, WarpTomoCheckpointState State)
 {
     public static readonly WarpTomoCheckpointStatus Unknown = new(WarpTomoCheckpointPhase.Collecting, 0, 0, null, null, false, true, "", new());
+    /// <summary>The applied settings the estimates predate that change a member's alignment input, in the settings' order.</summary>
+    public IReadOnlyList<WarpTomoEstimateChange> SinceEstimate { get; init; } = [];
 }
+
+/// <summary>
+/// A setting the checkpoint's estimates predate: its value they were made under, its value now, and when it was last
+/// applied (null when the history no longer has it).
+/// </summary>
+public sealed record WarpTomoEstimateChange(string Setting, string Before, string After, DateTime? LastAppliedAt);

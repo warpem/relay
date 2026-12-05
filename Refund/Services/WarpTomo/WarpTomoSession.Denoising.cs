@@ -159,6 +159,7 @@ public sealed partial class WarpTomoSession
     private void AdoptModel(string path, ulong key)
     {
         _models.Adopt(path, key); _trainingPercent = 0;
+        _events.Add(new(Clock(), WarpTomoEventKind.Denoiser, $"v{_models.Version}"));
         foreach (var task in _dispatchers[RunsOn("denoise")].Withdraw(t => t is SeriesTask { Model: > 0 }).OfType<SeriesTask>()) task.Series.ActiveStage = "";
         _seriesChanged = _seriesViewDirty = true;
         _logger.Information("Warp Tomo session {Session}: denoiser version {Version} trained", Identity.Key, _models.Version);

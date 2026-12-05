@@ -1,3 +1,2 @@
 .stage-dots { display: inline-flex; align-items: center; gap: var(--dot-gap); line-height: 0; vertical-align: middle; }
 .dot { display: inline-flex; width: var(--dot-size); height: var(--dot-size); flex: none; }
-.dot svg { display: block; overflow: visible; }

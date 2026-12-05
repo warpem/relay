@@ -140,7 +140,7 @@
             new("number", "#", "number-column", 0, 40, true, s => @<text>@s.Number</text>, "Discovery order"),
             new("name", "Series", "name-column", 0, 120, true, s => @<button class="series-name" title="@s.Name" @onclick:stopPropagation="true" @onclick="@(() => OnSelect.InvokeAsync(s.Number))">@s.Name</button>),
             new("tilts", "Tilts", "tilts-column", Stage is "tilts" or "import" ? 0 : Stage == null ? 2 : 3, 60, true, s => TiltsCell(s), "Used / in the mdoc; before the import, in the mdoc"),
-            new("acquired", "Acquired", "time-column", 6, 84, true, s => @<text>@WarpTomoText.When(s.FirstAcquiredAt)</text>, "First tilt, on the acquisition computer's clock"),
+            new("acquired", "Acquired", "time-column", 6, 84, true, s => @<text>@WarpTomoText.Acquired(s.FirstAcquiredAt)</text>, "First tilt, on the acquisition computer's clock"),
             new("dots", "Stages", "dots-column", 0, 128, false, s => @<WarpTomoStageDots Series="s" />, string.Join(" · ", WarpTomoSession.Steps.Select(x => x.Name))),
         };
         if (Stage is { } stage)

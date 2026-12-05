@@ -1,4 +1,5 @@
 // Run against `scripts/warp-dev.py --tomo` only; this starts and stops processing, rates, excludes and redoes a series.
+// On a session never started, it first checks the Overview's grey map.
 // With WARP_TOMO_FAILING=<series>, the launcher runs with `--mock-fail-command TomoEtomoPatchTrack --mock-fail-path <series>`:
 // the check finds that series' failed alignment through the header. With WARP_TOMO_RETRY=<series>, the launcher was
 // restarted without the failure: the check retries the alignment and sees the series recover.
@@ -215,6 +216,129 @@ async function setupWhileRunning() {
     assert.equal(await page.locator('.action-error').count(), 0, 'A Setup command failed');
 }
 
+// Nothing in the Overview is cut off or off screen: no element clips its own text, and none leaves the window.
+const overviewCut = () => page.evaluate(() => {
+    const bad = [];
+    for (const el of document.querySelectorAll('.overview *')) {
+        if (el.closest('svg')) continue;
+        const s = getComputedStyle(el), r = el.getBoundingClientRect();
+        if (s.display === 'none' || s.visibility === 'hidden' || r.width === 0 && r.height === 0) continue;
+        const name = `${el.tagName.toLowerCase()}.${[...el.classList].join('.')} "${el.textContent.trim().slice(0, 40)}"`;
+        if ((s.overflowX !== 'visible' || s.textOverflow === 'ellipsis') && el.scrollWidth > el.clientWidth + 1) bad.push(`${name} clips ${el.scrollWidth - el.clientWidth} px`);
+        if (r.right > window.innerWidth + 0.5 || r.left < -0.5) bad.push(`${name} spans ${Math.round(r.left)}–${Math.round(r.right)} px`);
+    }
+    return bad;
+});
+// The Overview while processing: the map's counts are the Series tab's, the lanes panel reads as the header, the timeline
+// has a row per series and, with a failing alignment, the residual trend has a red mark and no point for it.
+async function overviewRunning() {
+    await page.setViewportSize({ width: 1920, height: 1000 });
+    await tab('Overview');
+    await page.locator('.pipeline-map:not(.not-started)').waitFor();
+    // Lanes: the panel's control and workers read as the header's, in one frame.
+    const lanes = await page.waitForFunction(() => {
+        const out = {};
+        for (const lane of ['Live', 'Heavy', 'Denoiser']) {
+            const header = document.querySelector(`.session-header .lanes [aria-label="${lane} workers"] .lane-figure`)?.textContent.trim();
+            const card = document.querySelector(`.lanes-panel [data-lane="${lane}"]`);
+            const control = card?.querySelector('.lane-figure')?.textContent.trim();
+            const workers = card?.querySelector('.lane-workers')?.textContent.trim() ?? '';
+            const [running, target] = (header ?? '').split('/');
+            if (!header || header !== control || !workers.startsWith(`${running} running`) || !workers.endsWith(`of ${target}`)) return null;
+            out[lane] = { header, workers, pace: card.querySelector('.lane-pace')?.textContent.trim() };
+        }
+        return out;
+    }, null, { timeout: 30000 }).then(h => h.jsonValue());
+    console.log('PASS: the lanes panel reads as the header', JSON.stringify(lanes));
+
+    // Timeline: one row per series.
+    const series = await page.waitForFunction(() => {
+        const n = Number(document.querySelector('.workspace-nav .tab-count')?.textContent.replace(/[^\d]/g, '') ?? -1);
+        const rows = document.querySelectorAll('.session-timeline [data-series]').length;
+        return n > 0 && n === rows ? n : null;
+    }, null, { timeout: 30000 }).then(h => h.jsonValue());
+    assert.equal(await page.locator('.session-timeline .marks .mark.start').count() >= 1, true, 'No start mark on the timeline');
+    console.log(`PASS: the timeline has one row per series (${series})`);
+
+    if (failing) {
+        const residual = page.locator('.trend-track[data-metric="residual"]');
+        await residual.locator('line.failed').first().waitFor({ state: 'attached', timeout: 60000 });
+        const marks = await residual.locator('line.failed').evaluateAll(ls => ls.map(l => Number(l.getAttribute('data-index'))));
+        const dots = await residual.locator('path.dots').evaluateAll(ps => ps.flatMap(p => [...p.getAttribute('d').matchAll(/M([\d.]+) /g)].map(m => Number(m[1]))));
+        assert.equal(marks.length, 1, `${marks.length} failed marks on the residual trend`);
+        assert.ok(!dots.includes(marks[0] + 0.5), 'The failed alignment has a residual point');
+        assert.equal(await page.locator('.map-cell[data-step="align"] .count[data-status="Failed"]').innerText().then(t => t.trim()), '1');
+        const tip = await residual.locator('rect.hit').nth(marks[0]).locator('title').textContent();
+        assert.match(tip, /Alignment residual failed$/);
+        console.log(`PASS: the failed alignment is a red mark at series slot ${marks[0] + 1} with no residual point (${dots.length} points); its tooltip: ${tip}`);
+    }
+    await shot('overview-running');
+
+    // A map count opens the Series tab on that step and status, with as many rows.
+    const count = page.locator('.map-cell[data-step="align"] .count[data-status="Done"]');
+    await count.waitFor();
+    const expected = Number((await count.innerText()).replace(/[^\d]/g, ''));
+    await count.click();
+    await page.locator('.series-table').waitFor();
+    const rows = await page.waitForFunction(() => Number(document.querySelector('.match-count')?.textContent.match(/^([\d,]+) of/)?.[1].replace(/,/g, '') ?? -1), null, { timeout: 15000 }).then(h => h.jsonValue());
+    const listed = await page.locator('.series-table tbody tr').count();
+    assert.equal(rows, expected, `The map counts ${expected} aligned series; the Series tab lists ${rows}`);
+    assert.equal(listed, expected);
+    assert.equal(await page.locator('.status-chips [data-filter="stage:align:Done"][aria-pressed="true"]').count(), 1, 'The Series tab is not filtered on aligned (done)');
+    console.log(`PASS: the map's ${expected} aligned (done) series are the Series tab's ${listed} rows`);
+    await page.locator('.status-chips [data-filter="stage:align:Done"]').click();
+    await button(page.locator('.stage-selector'), 'All').click();
+
+    // At 400 px, light and dark, nothing in the Overview is cut off.
+    const rightPanel = title => page.locator(`fluent-button[title="${title} right panel"]`);
+    if (await rightPanel('Collapse').count()) await rightPanel('Collapse').click();
+    for (const mode of ['', 'dark']) {
+        if (mode) { await page.locator('#Theme').click(); await page.waitForTimeout(400); }
+        await page.setViewportSize({ width: 1920, height: 1000 });
+        await tab('Overview');
+        await page.locator('.pipeline-map').waitFor();
+        await page.waitForTimeout(300);
+        await shot(`overview-wide${mode ? '-' + mode : ''}`);
+        await page.locator('.session-timeline').screenshot({ path: join(artifacts, `overview-timeline${mode ? '-' + mode : ''}.png`) });
+        await page.setViewportSize({ width: 400, height: 900 });
+        await page.waitForTimeout(500);
+        await fitsNarrow(`overview ${mode}`, ['.pipeline-map', '.tilt-trends', '.series-trends', '.lanes-panel', '.session-timeline']);
+        const cut = await overviewCut();
+        assert.deepEqual(cut, [], `overview 400 px ${mode}: ${cut.join('; ')}`);
+        for (const section of ['pipeline-map', 'series-trends', 'lanes-panel', 'session-timeline'])
+            await page.locator('.' + section).screenshot({ path: join(artifacts, `overview-400-${section}${mode ? '-' + mode : ''}.png`) });
+        console.log(`PASS: the Overview fits 400 px ${mode || 'light'}, nothing cut off`);
+    }
+    await page.locator('#Theme').click();
+    await page.setViewportSize({ width: 1440, height: 900 });
+    assert.equal(await page.locator('.action-error').count(), 0, 'An Overview command failed');
+}
+
+// Before the first start: the session opens on Setup; the Overview's map is grey, with each step's readiness and no counts.
+async function overviewBeforeStart() {
+    assert.equal((await page.locator('.workspace-nav .tab.selected').innerText()).trim().replace(/\s*\d+$/, ''), 'Setup', 'A new session does not open on Setup');
+    await tab('Overview');
+    await page.locator('.pipeline-map.not-started').waitFor();
+    assert.equal(await page.locator('.pipeline-map .count').count(), 0, 'The map counts series before the first start');
+    const steps = await page.locator('.pipeline-map .node-cell').evaluateAll(cells => cells.map(c => ({
+        step: c.dataset.step, readiness: c.querySelector('.readiness')?.textContent.trim(), off: c.classList.contains('off') || c.classList.contains('off')
+    })));
+    assert.ok(steps.length >= 8 && steps.every(s => s.readiness), 'A step has no readiness: ' + JSON.stringify(steps));
+    assert.equal(await page.locator('.overview .tilt-trends, .overview .session-timeline').count(), 0);
+    await page.locator('.overview .lanes-panel').waitFor();
+    await shot('overview-before-start');
+    const rightPanel = title => page.locator(`fluent-button[title="${title} right panel"]`);
+    if (await rightPanel('Collapse').count()) await rightPanel('Collapse').click();
+    await page.setViewportSize({ width: 400, height: 900 });
+    await page.waitForTimeout(400);
+    const cut = await overviewCut();
+    assert.deepEqual(cut, [], `overview before start at 400 px: ${cut.join('; ')}`);
+    await shot('overview-before-start-400');
+    await page.setViewportSize({ width: 1440, height: 900 });
+    console.log('PASS: before the first start the map is grey:', steps.map(s => `${s.step}: ${s.readiness}`).join(' | '));
+    await tab('Setup');
+}
+
 // Stopped, so nothing moves: two viewers each edit a setting and both edits stay; the draft's confirm names exactly the
 // series whose results it replaces (those with a TS CTF), the details the series exported anew; Apply then applies it.
 async function exactRedo() {
@@ -279,6 +403,7 @@ try {
     }
     for (const lane of ['Live', 'Heavy', 'Denoiser'])
         assert.equal(await page.locator(`.lanes [aria-label="${lane} workers"]`).count(), 1, `${lane} lane control missing`);
+    if (await page.locator('.study-page .run-label').innerText().then(t => t.trim()) === 'Not started') await overviewBeforeStart();
     if ((await page.locator('#processing-toggle').innerText()).includes('Stop')) {
         await page.locator('#processing-toggle').click();
         await waitPaused();
@@ -342,6 +467,8 @@ try {
         await page.waitForFunction(n => document.querySelector('.lanes [aria-label="Live workers"] .lane-figure')?.textContent.trim().endsWith('/' + n), before);
         assert.equal((await laneFigure('Heavy')).split('/').pop(), heavy, 'Resizing Live changed Heavy');
         console.log(`PASS: running Live lane resized up and down; Heavy stayed at ${heavy}`);
+
+        await overviewRunning();
 
         await setupWhileRunning();
 

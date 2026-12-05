@@ -1,0 +1,62 @@
+@using Refund.Services.WarpTomo
+@* Per lane: the header's worker control, its workers, the tasks waiting by step, whether it keeps up, and what runs now. *@
+
+<section class="lanes-panel" aria-labelledby="lanes-title">
+    <div class="section-intro">
+        <h2 id="lanes-title">Lanes</h2>
+        @if (!Running) { <span class="intro-text">Stopped: no workers run</span> }
+        <span class="spacer"></span>
+        <button class="link" @onclick="OpenLanes">Setup › Lanes &amp; workers</button>
+    </div>
+    <div class="lane-list">
+        @foreach (var lane in Lanes)
+        {
+            var load = Loads.FirstOrDefault(l => l.Lane == lane.Name);
+            bool behind = Running && load is { Behind: > 0 };
+            <article class="lane-card lane-@lane.Name.ToLowerInvariant() @(behind ? "behind" : null)" aria-label="@($"{lane.Name} lane")" data-lane="@lane.Name">
+                <div class="lane-head">
+                    <WarpTomoLaneControl Lane="lane" Busy="Busy" OnResize="@(size => Resize(lane.Name, size))" />
+                    <span class="spacer"></span>
+                    @if (Running && load != null) { <span class="lane-pace @(behind ? "behind" : null)">@WarpTomoOverviewText.Pace(load)</span> }
+                </div>
+                <dl class="lane-readings">
+                    <div><dt>Workers</dt><dd class="lane-workers">@Workers(lane)</dd></div>
+                    @if (lane.Tasks is { } tasks) { <div><dt>Tasks</dt><dd>@($"{tasks.Running:N0} running · {tasks.Waiting:N0} waiting")</dd></div> }
+                </dl>
+                @if (Running && load is { Queued.Count: > 0 })
+                {
+                    <p class="lane-queue">
+                        <span class="label">Waiting</span>
+                        <span class="queue-bar" aria-hidden="true">@foreach (var q in load.Queued) { <i style="flex-grow: @q.Tasks"></i> }</span>
+                        <span class="queue-text">@string.Join(" · ", load.Queued.Select(q => $"{WarpTomoSession.TaskName(q.Step)} {q.Tasks:N0}"))</span>
+                    </p>
+                }
+                <p class="lane-runs"><span class="label">Runs</span> @lane.Runs</p>
+                @if (Running && load is { Running.Count: > 0 })
+                {
+                    <div class="lane-now"><span class="label">Running</span><ul>@foreach (var task in load.Running.Take(RunningShown)) { <li>@task</li> }@if (load.Running.Count > RunningShown) { <li class="more">@($"and {load.Running.Count - RunningShown:N0} more")</li> }</ul></div>
+                }
+            </article>
+        }
+    </div>
+</section>
+
+@code {
+    private const int RunningShown = 6;
+    [Parameter, EditorRequired] public IReadOnlyList<WarpTomoLaneControl.LaneView> Lanes { get; set; }
+    [Parameter, EditorRequired] public IReadOnlyList<WarpTomoLaneLoad> Loads { get; set; }
+    [Parameter] public bool Running { get; set; }
+    [Parameter] public bool Busy { get; set; }
+    [Parameter, EditorRequired] public Func<string, int, Task> Resize { get; set; }
+    [Parameter] public EventCallback OpenLanes { get; set; }
+
+    /// <summary>"2 running · 1 starting of 3", or the target while stopped.</summary>
+    private static string Workers(WarpTomoLaneControl.LaneView lane)
+    {
+        if (lane.Running is not { } running) return $"{lane.Target:N0} when started";
+        var parts = new List<string> { $"{running:N0} running" };
+        if (lane.Starting > 0) parts.Add($"{lane.Starting:N0} starting");
+        if (lane.Stopping > 0) parts.Add($"{lane.Stopping:N0} stopping");
+        return string.Join(" · ", parts) + $" of {lane.Target:N0}";
+    }
+}

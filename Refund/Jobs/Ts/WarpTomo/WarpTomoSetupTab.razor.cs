@@ -1,3 +1,4 @@
+using System.Globalization;
 using Microsoft.AspNetCore.Components;
 using Refund.Components.FileBrowser;
 using Refund.DataModel;
@@ -49,7 +50,7 @@ public partial class WarpTomoSetupTab
     private string _editError;
     private bool _changingTemplate;
     /// <summary>What re-estimating does, projected as the checkpoint page's confirm opens; null while it is closed.</summary>
-    private WarpTomoImpact _reestimate;
+    private readonly WarpTomoReestimateOffer _reestimate = new();
     // One description per setting, so a field's view keeps its buffered value across renders.
     private readonly Dictionary<string, UiFieldBase> _descriptions = new(StringComparer.Ordinal);
 
@@ -90,12 +91,7 @@ public partial class WarpTomoSetupTab
         _ => Start(act.Version)
     };
     private Task<WarpTomoImpact> DraftReestimateImpact() => Task.Run(() => Session.ReestimateImpact(withDraft: true));
-    private async Task OpenReestimate() => _reestimate = _reestimate == null ? await Task.Run(() => Session.ReestimateImpact(withDraft: false)) : null;
-    private Task Reestimate() => Run(async () =>
-    {
-        _reestimate = null;
-        await DataManager.ApplyWarpTomoSettings(User, Job, Session.Settings, reestimate: true);
-    });
+    private Task Reestimate() => Run(() => _reestimate.Confirm(DataManager, User, Job, Session));
     private Task RetryHandedness() => Run(() => DataManager.RetryWarpTomoDefocusHandedness(User, Job));
     /// <summary>Puts the settled estimates in the draft as known values, so later sessions start without estimating.</summary>
     private Task UseEstimates(WarpTomoCheckpointStatus c) => EditDraft(
@@ -103,7 +99,7 @@ public partial class WarpTomoSetupTab
         new("Checkpoint.KnownAxisDegrees", (decimal?)Math.Round((decimal)c.AxisDegrees!.Value, 2)),
         new("Checkpoint.DefocusHandedness", c.Flipped == true ? WarpTomoHandedness.Flipped : WarpTomoHandedness.NotFlipped));
 
-    private void Open(WarpTomoSetupPage page) { State.Page = page; _changingTemplate = false; _reestimate = null; }
+    private void Open(WarpTomoSetupPage page) { State.Page = page; _changingTemplate = false; _reestimate.Close(); }
 
     private UiFieldBase Description(WarpTomoSetupField f)
     {
@@ -233,5 +229,5 @@ public partial class WarpTomoSetupTab
         ["IsDisabled"] = Busy || ExecutionActive
     };
 
-    private static string When(DateTime utc) => utc.ToLocalTime().ToString("ddd d MMM HH:mm");
+    private static string When(DateTime utc) => WarpTomoText.Local(utc).ToString("ddd d MMM HH:mm", CultureInfo.InvariantCulture);
 }

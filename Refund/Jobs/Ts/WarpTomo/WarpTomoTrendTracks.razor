@@ -1,0 +1,76 @@
+@using Refund.Services.WarpTomo
+@* Tracks on one shared x axis: name and unit, the reading, the dots over three gridlines with their labels, a red mark
+   per failed point; each column opens its series. *@
+
+<div class="tracks @(Fill ? "fill" : null)" style="--dot: @(WarpTomoTrendPlot.F(Dot))px; --plot-min: @Height">
+    @foreach (var plot in Plots)
+    {
+        int count = Math.Max(1, plot.Track.Points.Count);
+        <div class="trend-track" data-metric="@plot.Metric.Key">
+            <div class="track-label">
+                <span class="metric-name">@plot.Metric.Label <span class="unit">(@plot.Metric.Unit)</span></span>
+                @if (plot.Reading != null) { <span class="track-reading" title="@plot.ReadingTitle">@plot.Reading</span> }
+            </div>
+            <div class="plot-frame" style="@(Fill ? null : $"height: {Height}")">
+                <div class="y-axis" aria-hidden="true">
+                    <span style="top: 8%">@plot.AxisLabel(1)</span>
+                    <span style="top: 50%">@plot.AxisLabel(0.5)</span>
+                    <span style="top: 92%">0</span>
+                </div>
+                <svg class="plot" viewBox="0 0 @count 100" preserveAspectRatio="none" role="img" aria-label="@($"{plot.Metric.Label}: {plot.Reading ?? plot.Empty}")">
+                    <line class="grid" x1="0" x2="@count" y1="8" y2="8" />
+                    <line class="grid" x1="0" x2="@count" y1="50" y2="50" />
+                    <line class="grid" x1="0" x2="@count" y1="92" y2="92" />
+                    @foreach (int i in plot.Failed)
+                    {
+                        <line class="failed" data-index="@i" x1="@WarpTomoTrendPlot.F(i + 0.5)" x2="@WarpTomoTrendPlot.F(i + 0.5)" y1="2" y2="98" />
+                    }
+                    @foreach (var (color, path) in plot.Paths)
+                    {
+                        <path class="dots" d="@path" style="stroke: @color" />
+                    }
+                    @foreach (var column in Columns)
+                    {
+                        <rect class="hit @(column.Series > 0 ? null : "inert")" x="@WarpTomoTrendPlot.F(column.Start)" y="0" width="@WarpTomoTrendPlot.F(Math.Max(0.6, column.End - column.Start))" height="100"
+                              @onclick="@(() => Open(column))"><title>@Tip(column, plot)</title></rect>
+                    }
+                </svg>
+                @if (!plot.HasValues) { <div class="pending-window"><span>@plot.Empty</span></div> }
+            </div>
+        </div>
+    }
+</div>
+<div class="shared-axis"><span>@AxisStart</span><span class="axis-label">@AxisLabel</span><span>@AxisEnd</span></div>
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<WarpTomoTrendPlot> Plots { get; set; }
+    [Parameter] public IReadOnlyList<WarpTomoTrendColumn> Columns { get; set; } = [];
+    /// <summary>Dot diameter in px.</summary>
+    [Parameter] public double Dot { get; set; } = 7;
+    /// <summary>A plot's CSS height (its least height with <see cref="Fill"/>).</summary>
+    [Parameter] public string Height { get; set; } = "var(--track-h, 46px)";
+    /// <summary>The tracks share the height their section is given.</summary>
+    [Parameter] public bool Fill { get; set; }
+    [Parameter] public EventCallback<int> OpenSeries { get; set; }
+    [Parameter] public string AxisStart { get; set; }
+    [Parameter] public string AxisLabel { get; set; }
+    [Parameter] public string AxisEnd { get; set; }
+
+    private Task Open(WarpTomoTrendColumn column) => column.Series > 0 ? OpenSeries.InvokeAsync(column.Series) : Task.CompletedTask;
+
+    /// <summary>The column's title with what this track has there: one point's value and why it is not counted, or a run's counts.</summary>
+    private static string Tip(WarpTomoTrendColumn column, WarpTomoTrendPlot plot)
+    {
+        var points = plot.Track.Points;
+        if (column.End - column.Start == 1 && column.Start < points.Count)
+            return $"{column.Title} · {plot.Metric.Label} {WarpTomoOverviewText.Point(points[column.Start], plot.Metric)}";
+        var run = Enumerable.Range(column.Start, Math.Max(0, Math.Min(column.End, points.Count) - column.Start)).Select(i => points[i]).ToArray();
+        var parts = new List<string> { column.Title };
+        int stale = run.Count(p => p.Mark == WarpTomoPointMark.Stale), failed = run.Count(p => p.Mark == WarpTomoPointMark.Failed);
+        var current = run.Where(p => p.Mark is WarpTomoPointMark.Current or WarpTomoPointMark.Warned).Select(p => p.Value!.Value).ToArray();
+        if (WarpTomoOverview.Median(current) is { } median) parts.Add($"{plot.Metric.Label} median {WarpTomoOverviewText.Value(median, plot.Metric)}");
+        if (stale > 0) parts.Add($"{stale:N0} outdated, not counted");
+        if (failed > 0) parts.Add($"{failed:N0} failed");
+        return string.Join(" · ", parts);
+    }
+}

@@ -78,6 +78,21 @@ public sealed partial class WarpTomoMockWorkerTests
             Assert.True(File.Exists(Path.Combine(f.Session.SeriesDirectory, TiltSeries.ToReconstructionEvenPath(s.Name, 4))));
         }
 
+        // Each series' runs: its import, then every stage in a run that finished; the session's start and the checkpoint settling.
+        foreach (var s in f.Session.Series)
+        {
+            Assert.Equal(["import"], s.Runs[0].Stages);
+            Assert.All(s.Runs, r => Assert.True(r.Outcome != WarpTomoRunOutcome.Open && r.FinishedAt >= r.IssuedAt && (r.StartedAt == null || r.StartedAt >= r.IssuedAt)));
+            var done = s.Runs.Where(r => r.Outcome == WarpTomoRunOutcome.Done).SelectMany(r => r.Stages).ToHashSet();
+            Assert.Superset(done, new HashSet<string> { "import", "stack", "align", "miss", "ctf", "reconstruct", "thumbnail" });
+        }
+        var overview = f.Session.Overview;
+        Assert.Equal(2, overview.Timeline.Count);
+        // A task's run is drawn on the lane it ran on: the CTF fit with the reconstruction after it, on Live.
+        Assert.All(overview.Timeline, row => Assert.Contains(row.Segments, g => g.Current && g.Stages.SequenceEqual(["ctf", "reconstruct", "thumbnail"]) && g.Lane == WarpTomoSession.Live));
+        Assert.Equal([WarpTomoMarkKind.Started, WarpTomoMarkKind.Checkpoint], overview.Marks.Select(m => m.Kind));
+        Assert.Equal($"{axis:0.0}° · not flipped", overview.Marks[1].Text);
+
         var series = f.Session.Series.ToDictionary(s => s.Name);
         await f.StopAsync();
         f.Manager.Remove(f.Identity);
@@ -86,6 +101,10 @@ public sealed partial class WarpTomoMockWorkerTests
         Assert.Equal(WarpTomoCheckpointPhase.Settled, f.Session.Checkpoint.Phase);
         Assert.All(f.Session.Series, s => Assert.Equal(series[s.Name].Completed, s.Completed));
         Assert.All(f.Session.Series, s => Assert.True(Finished(s)));
+        // The runs and events are saved: loaded again, the timeline is the same and ends with the stop.
+        Assert.All(f.Session.Series, s => Assert.Equal(Runs(series[s.Name]), Runs(s)));
+        Assert.Equal([WarpTomoMarkKind.Started, WarpTomoMarkKind.Checkpoint, WarpTomoMarkKind.Stopped], f.Session.Overview.Marks.Select(m => m.Kind));
+        Assert.True(f.Session.EverStarted);
         var written = series.Values.ToDictionary(s => s.Name, s => File.GetLastWriteTimeUtc(s.TomogramPath));
         await f.StartAsync(heavy: true);
         await Task.Delay(3000);
@@ -94,6 +113,42 @@ public sealed partial class WarpTomoMockWorkerTests
             Assert.Equal(series[s.Name].Completed, s.Completed);
             Assert.Equal(written[s.Name], File.GetLastWriteTimeUtc(s.TomogramPath));
         });
+    }
+
+    static IEnumerable<(string, string, DateTime, DateTime?, DateTime?, WarpTomoRunOutcome)> Runs(WarpTomoSeries s) =>
+        s.Runs.Select(r => (string.Join(",", r.Stages), r.Lane, r.IssuedAt, r.StartedAt, r.FinishedAt, r.Outcome));
+
+    // A state saved before the session kept runs and events loads with none: its series keep their results, the timeline
+    // has their tilts and no runs, and the session counts as started.
+    [Fact]
+    public async Task AStateWithoutRunsOrEventsLoads()
+    {
+        await using var f = new Fixture(s => Known(s, 85, WarpTomoHandedness.NotFlipped) with { MissAlignment = new() { Enabled = false } });
+        f.WriteSeries("A");
+        await f.StartAsync(heavy: true);
+        await f.UntilAsync(() => f.Session.Series.Count == 1 && f.Session.Series.All(Finished), 120);
+        await f.StopAsync();
+        var before = f.Session.Series.Single();
+        await f.Session.FlushAsync();
+        f.Manager.Remove(f.Identity);
+
+        string path = Path.Combine(f.Identity.SessionDirectory, "warp-tomo.json");
+        var saved = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(path))!.AsObject();
+        Assert.True(saved.Remove("Events"));
+        foreach (var series in saved["Series"]!.AsArray()) Assert.True(series!.AsObject().Remove("Runs"));
+        File.WriteAllText(path, saved.ToJsonString());
+        f.Reload();
+
+        var s = f.Session.Series.Single();
+        Assert.True(Finished(s));
+        Assert.Equal(before.Completed, s.Completed);
+        Assert.Empty(s.Runs);
+        var overview = f.Session.Overview;
+        Assert.True(overview.EverStarted);
+        Assert.Empty(overview.Marks);
+        var row = Assert.Single(overview.Timeline);
+        Assert.Empty(row.Segments);
+        Assert.NotNull(row.FirstTiltAt);
     }
 
     // The checkpoint is saved as it collects: a series aligned before a reload stays its member, held after alignment, and
@@ -318,6 +373,11 @@ public sealed partial class WarpTomoMockWorkerTests
         Assert.Equal((8, 2, ""), (missnan.Miss!.StepsTotal, missnan.Miss.StepsFailed, missnan.Miss.Error));
         Assert.Equal([3, 6], missnan.Miss.FailedSteps);
         Assert.Equal(Snapshot(f, "missnan", "miss").TiltAxisOffsetX, Metadata(f, "missnan").TiltAxisOffsetX);
+        // The runs end as their steps do: MissAlignment's warnings are done, the failed alignment's run failed.
+        Assert.All(["good", "missfail", "missnan"], name => Assert.DoesNotContain(series[name].Runs, r => r.Outcome == WarpTomoRunOutcome.Failed));
+        Assert.All(["missfail", "missnan"], name => Assert.Contains(series[name].Runs, r => r.Stages.Contains("miss") && r.Outcome == WarpTomoRunOutcome.Done));
+        Assert.Equal(WarpTomoRunOutcome.Failed, broken.Runs.Last(r => r.Stages.Contains("align")).Outcome);
+        Assert.Equal(WarpTomoStageStatus.Failed, broken.Steps["align"]);
 
         // Reverting on failed steps makes the CTF of the series whose steps failed anew from its alignment; the others keep theirs.
         await f.StopAsync();
