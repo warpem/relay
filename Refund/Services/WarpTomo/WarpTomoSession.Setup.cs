@@ -61,6 +61,8 @@ public sealed record WarpTomoImpact(IReadOnlyList<WarpTomoSettingChange> Changes
     bool RetrainsDenoiser, bool AsksFirst)
 {
     public static readonly WarpTomoImpact None = new([], [], [], 0, 0, 0, 0, 0, WarpTomoCheckpointEffect.None, false, false, false);
+    /// <summary>The stages the change turns on, each with the imported series it runs for.</summary>
+    public IReadOnlyList<WarpTomoStageImpact> Starts { get; init; } = [];
     public int DiscardedTasks => Discards.Sum(d => d.Count);
 }
 
@@ -347,9 +349,15 @@ public sealed partial class WarpTomoSession
         int replaced = stages.Where(x => !x.Key.Tilts && x.Key.Stage != "export").SelectMany(x => x.Value).Distinct().Count();
         int reexported = stages.GetValueOrDefault(("export", false))?.Count ?? 0;
         bool dropsDenoiser = retrains && (_models.Version > 0 || trainingLeftOut);
+        // A stage turned on runs for the imported series; the particle export only once score bounds are applied.
+        var chainNow = SeriesChain(settings).Order;
+        var starts = chainDraft.Order.Except(chainNow)
+            .Select(stage => new WarpTomoStageImpact(stage, false, RunsOn(stage, false),
+                stage == "export" ? appliedDraft == null ? 0 : import.Keys.Count(s => !s.Excluded) : import.Count))
+            .Where(x => x.Count > 0).ToArray();
         return new(SettingChanges(settings, draft), redo, left, replaced, reexported, redoneTilts.Count, held, waiting, effect, keepsBounds, dropsDenoiser,
             redo.Any(r => r.Tilts || r.Stage != "export") || waiting > 0 || dropsDenoiser
-            || effect is WarpTomoCheckpointEffect.Restarts or WarpTomoCheckpointEffect.StartsEstimating or WarpTomoCheckpointEffect.HandednessReestimated);
+            || effect is WarpTomoCheckpointEffect.Restarts or WarpTomoCheckpointEffect.StartsEstimating or WarpTomoCheckpointEffect.HandednessReestimated) { Starts = starts };
     }
     /// <summary>A task in flight by its stages, as the tilts and series show what they make.</summary>
     private static string TaskLabel(LaneTask task) => task switch

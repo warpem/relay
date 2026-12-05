@@ -124,7 +124,8 @@ public sealed class WarpTomoSetupModelTests
         Assert.Equal("", ChangeLines(changes[..4]).More);
     }
 
-    // One line says what applying does: tilts, series from their first step with lanes, the checkpoint, bounds and discards.
+    // One line says what applying does: tilts, series from their first step with lanes, stages turned on, the checkpoint,
+    // bounds and discards.
     [Fact]
     public void TheImpactSentenceNamesWhatApplyingRedoesAndDiscards()
     {
@@ -139,6 +140,7 @@ public sealed class WarpTomoSetupModelTests
         Assert.Equal("Redoes 1 series from Alignment · the tilt axis and defocus handedness are estimated anew; series wait after their stack meanwhile",
             ImpactSentence(Impact([new("stack", false, "", 1)], series: 1, checkpoint: WarpTomoCheckpointEffect.Restarts)));
         Assert.StartsWith("Score bounds kept, not applied", ImpactSentence(Impact(keepsBounds: true)));
+        Assert.Equal("Runs Template matching for 13 series on Heavy", ImpactSentence(Impact() with { Starts = [new("match", false, "Heavy", 13)] }));
     }
 
     // Apply applies at once unless the session asks first; then its confirm names the most consequential outcome: the

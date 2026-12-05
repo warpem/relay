@@ -233,8 +233,11 @@ public sealed partial class WarpTomoMockWorkerTests
         Assert.All(f.Session.Series, s => Assert.Equal(WarpTomoStageStatus.Off, s.Stages["match"]));
         await f.StopAsync();
 
-        // Without a Heavy worker, the four matchings fill the lane's capacity; E's MissAlignment is issued beside them.
-        f.Session.Apply(f.Session.Settings with { TemplateMatching = f.Session.Settings.TemplateMatching with { Enabled = true } });
+        // Turned on, matching runs for the four series and redoes nothing. Without a Heavy worker, the four matchings fill
+        // the lane's capacity; E's MissAlignment is issued beside them.
+        var impact = f.Session.Apply(f.Session.Settings with { TemplateMatching = f.Session.Settings.TemplateMatching with { Enabled = true } });
+        Assert.Equal([new WarpTomoStageImpact("match", false, "Heavy", 4)], impact.Starts);
+        Assert.Empty(impact.Redo);
         f.WriteSeries("E");
         await f.StartAsync();
         var queue = new TaskQueue(new QueueLayout(f.Identity.LaneQueue("heavy")));

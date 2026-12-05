@@ -141,7 +141,8 @@ public static class WarpTomoSetupModel
 
     /// <summary>
     /// What applying does, in one line: the series whose results are replaced (from their first redone step) and the
-    /// tilts redone, with their lanes; the series only exported anew when nothing else is redone; the series left waiting
+    /// tilts redone, with their lanes; the series only exported anew when nothing else is redone; the stages turned on, with
+    /// the series they run for and their lanes; the series left waiting
     /// or held, the checkpoint, the score bounds, the denoiser and the tasks left out.
     /// </summary>
     public static string ImpactSentence(WarpTomoImpact impact)
@@ -155,6 +156,7 @@ public static class WarpTomoSetupModel
             parts.Add($"redoes {Count(impact.ReplacedSeries, "series", "series")} from {StepName(StepOf(series[0]))}" + (lanes.Length > 0 ? $" on {string.Join(", ", lanes)}" : ""));
         }
         else if (impact.ReexportedSeries > 0) parts.Add($"exports {Count(impact.ReexportedSeries, "series", "series")} anew");
+        foreach (var start in impact.Starts) parts.Add($"runs {StepName(StepOf(start))} for {Count(start.Count, "series", "series")} on {start.Lane}");
         if (impact.WaitingSeries > 0) parts.Add($"{Count(impact.WaitingSeries, "series", "series")} wait for the tomogram dimensions");
         if (impact.HeldSeries > 0) parts.Add($"{Count(impact.HeldSeries, "series", "series")} held at the checkpoint");
         if (CheckpointText(impact.Checkpoint) is { } checkpoint) parts.Add(checkpoint);
