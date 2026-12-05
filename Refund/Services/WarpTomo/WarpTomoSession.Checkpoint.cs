@@ -285,7 +285,10 @@ public sealed partial class WarpTomoSession
             return;
         }
         bool? flipped = estimate.Verdict switch { DefocusHandVerdict.Flipped => true, DefocusHandVerdict.NotFlipped => false, _ => null };
-        c.Handedness = new(flipped, estimate.Slope, estimate.SlopeStandardError, estimate.AgreeingMembers, estimate.UsableMembers, task.Inputs);
+        // The estimate's members follow the task's.
+        var members = estimate.Members?.Count == task.Members.Count
+            ? task.Members.Zip(estimate.Members, (name, m) => new WarpTomoHandMember(name, m.Slope, m.MissingReason ?? "")).ToArray() : null;
+        c.Handedness = new(flipped, estimate.Slope, estimate.SlopeStandardError, estimate.AgreeingMembers, estimate.UsableMembers, task.Inputs, members);
         c.HandednessError = ""; c.HandednessErrorInputs = null; EstimateCompleted();
     }
 }

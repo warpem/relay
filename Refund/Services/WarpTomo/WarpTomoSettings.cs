@@ -1,4 +1,9 @@
+using System.Collections.Concurrent;
+using System.ComponentModel.DataAnnotations;
+using System.Reflection;
+using System.Text.Json;
 using System.Text.Json.Serialization;
+using Refund.Services.LiveSession;
 
 namespace Refund.Services.WarpTomo;
 
@@ -97,7 +102,7 @@ public sealed record WarpTomoMotionAndCtf
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter<WarpTomoAfterTimeout>))]
-public enum WarpTomoAfterTimeout { DropMissingTilts, KeepWaiting }
+public enum WarpTomoAfterTimeout { [Display(Name = "Drop the missing tilts")] DropMissingTilts, [Display(Name = "Keep waiting")] KeepWaiting }
 
 /// <summary>When a series is complete; <see cref="SeriesCompletion.Evaluate"/> has the signals.</summary>
 public sealed record WarpTomoCompletion
@@ -115,7 +120,7 @@ public sealed record WarpTomoCompletion
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter<WarpTomoTiltZeroing>))]
-public enum WarpTomoTiltZeroing { ManualOffset, Automatic }
+public enum WarpTomoTiltZeroing { [Display(Name = "Fixed offset")] ManualOffset, Automatic }
 
 public sealed record WarpTomoImport
 {
@@ -142,7 +147,7 @@ public sealed record WarpTomoImport
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter<WarpTomoAligner>))]
-public enum WarpTomoAligner { EtomoPatchTracking, EtomoFiducials, AreTomo2, AreTomo3 }
+public enum WarpTomoAligner { [Display(Name = "Etomo patch tracking")] EtomoPatchTracking, [Display(Name = "Etomo fiducials")] EtomoFiducials, [Display(Name = "AreTomo 2")] AreTomo2, [Display(Name = "AreTomo 3")] AreTomo3 }
 
 public sealed record WarpTomoAlignment
 {
@@ -165,7 +170,7 @@ public sealed record WarpTomoAlignment
 public enum WarpTomoAxisSource { Estimate, Known }
 
 [JsonConverter(typeof(JsonStringEnumConverter<WarpTomoHandedness>))]
-public enum WarpTomoHandedness { Estimate, NotFlipped, Flipped }
+public enum WarpTomoHandedness { Estimate, [Display(Name = "Not flipped")] NotFlipped, Flipped }
 
 /// <summary>The tilt axis and defocus handedness checkpoint.</summary>
 public sealed record WarpTomoCheckpoint
@@ -180,7 +185,7 @@ public sealed record WarpTomoCheckpoint
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter<WarpTomoFailedStep>))]
-public enum WarpTomoFailedStep { KeepResult, RevertToGlobalAlignment }
+public enum WarpTomoFailedStep { [Display(Name = "Keep the steps that completed")] KeepResult, [Display(Name = "Revert to the global alignment")] RevertToGlobalAlignment }
 
 public sealed record WarpTomoMissAlignment
 {
@@ -204,7 +209,7 @@ public sealed record WarpTomoSeriesCtf
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter<WarpTomoHalves>))]
-public enum WarpTomoHalves { Frames, Tilts }
+public enum WarpTomoHalves { [Display(Name = "Odd/even frames")] Frames, [Display(Name = "Alternating tilts")] Tilts }
 
 public sealed record WarpTomoReconstruction
 {
@@ -217,7 +222,7 @@ public sealed record WarpTomoReconstruction
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter<WarpTomoDenoiserBase>))]
-public enum WarpTomoDenoiserBase { PretrainedMini10Angstrom, ModelFile }
+public enum WarpTomoDenoiserBase { [Display(Name = "Pretrained mini, 10 Å/px")] PretrainedMini10Angstrom, [Display(Name = "Model file")] ModelFile }
 
 public sealed record WarpTomoDenoising
 {
@@ -234,7 +239,7 @@ public sealed record WarpTomoDenoising
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter<WarpTomoTemplateSource>))]
-public enum WarpTomoTemplateSource { Emdb, File, JobOutput }
+public enum WarpTomoTemplateSource { [Display(Name = "EMDB entry")] Emdb, [Display(Name = "Map file")] File, [Display(Name = "Job output")] JobOutput }
 
 public sealed record WarpTomoTemplateMatching
 {
@@ -273,10 +278,10 @@ public sealed record WarpTomoTemplateMatching
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter<WarpTomoParticleType>))]
-public enum WarpTomoParticleType { TiltSeries, Subtomograms }
+public enum WarpTomoParticleType { [Display(Name = "2D tilt series")] TiltSeries, [Display(Name = "3D subtomograms")] Subtomograms }
 
 [JsonConverter(typeof(JsonStringEnumConverter<WarpTomoStackFormat>))]
-public enum WarpTomoStackFormat { Beam, Relion }
+public enum WarpTomoStackFormat { Beam, [Display(Name = "RELION")] Relion }
 
 public sealed record WarpTomoParticleExport
 {
@@ -293,12 +298,13 @@ public sealed record WarpTomoParticleExport
 }
 
 /// <summary>
-/// The Heavy and Denoiser lanes' workers; the Live lane's are the job's own pool fields. Worker shapes need a stop to
-/// change; the worker counts change while running too. Kept with the job, like the movie session's workers, not with the
-/// session: processing does not depend on them.
+/// The Heavy and Denoiser lanes' workers, and the GPU memory the Live lane's ask for; the rest of the Live lane's are the
+/// job's own pool fields. Worker shapes need a stop to change; the worker counts change while running too. Kept with the
+/// job, like the movie session's workers, not with the session: processing does not depend on them.
 /// </summary>
 public sealed record WarpTomoLanes
 {
+    public int LiveGpuMemoryGb { get; init; } = 12;
     public WarpTomoLane Heavy { get; init; } = new() { GpuMemoryGb = 24, MemoryPerProcessGb = 48, Workers = 2 };
     public WarpTomoLane Denoiser { get; init; } = new() { GpuMemoryGb = 12, MemoryPerProcessGb = 48, Workers = 1 };
 }
@@ -311,4 +317,56 @@ public sealed record WarpTomoLane
     public int GpuMemoryGb { get; init; } = 12;
     public int MemoryPerProcessGb { get; init; } = 12;
     public int Workers { get; init; } = 1;
+}
+
+/// <summary>
+/// One setting by its path in the settings, "Section.Leaf" (as <see cref="WarpTomoSettingChange.Setting"/>): its type, its
+/// value, the settings with it set, and its value as JSON text, which compares equal exactly when the values do.
+/// </summary>
+public static class WarpTomoSettingPaths
+{
+    /// <summary>How settings compare: enums by name, decimals without trailing zeros.</summary>
+    internal static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        NumberHandling = JsonNumberHandling.AllowNamedFloatingPointLiterals, Converters = { new JsonStringEnumConverter(), new StageKey.DecimalByValue() }
+    };
+
+    private static readonly ConcurrentDictionary<string, (PropertyInfo Section, PropertyInfo Leaf)> Properties = new(StringComparer.Ordinal);
+    private static (PropertyInfo Section, PropertyInfo Leaf) PropertiesOf(string setting) => Properties.GetOrAdd(setting, path =>
+    {
+        var parts = path.Split('.');
+        var section = parts.Length == 2 ? typeof(WarpTomoSettings).GetProperty(parts[0]) : null;
+        var leaf = section?.PropertyType.GetProperty(parts[1]);
+        return (section, leaf) is ({ }, { }) ? (section, leaf) : throw new ArgumentException($"No setting {path}.", nameof(setting));
+    });
+    public static bool Exists(string setting)
+    {
+        try { PropertiesOf(setting); return true; }
+        catch (ArgumentException) { return false; }
+    }
+    public static Type TypeOf(string setting) => PropertiesOf(setting).Leaf.PropertyType;
+    public static object Get(WarpTomoSettings settings, string setting)
+    {
+        var (section, leaf) = PropertiesOf(setting);
+        return leaf.GetValue(section.GetValue(settings));
+    }
+    /// <summary>The settings with one setting set; the records are copied, never changed.</summary>
+    public static WarpTomoSettings Set(WarpTomoSettings settings, string setting, object value)
+    {
+        var (section, leaf) = PropertiesOf(setting);
+        var copy = Copy(section.GetValue(settings));
+        leaf.SetValue(copy, value);
+        var root = (WarpTomoSettings)Copy(settings);
+        section.SetValue(root, copy);
+        return root;
+    }
+    // A record's compiler-made copy, what `with` calls.
+    private static object Copy(object record) => record.GetType().GetMethod("<Clone>$")!.Invoke(record, null);
+
+    public static string Json(string setting, object value) => JsonSerializer.Serialize(value, TypeOf(setting), JsonOptions);
+    public static string Json(WarpTomoSettings settings, string setting) => Json(setting, Get(settings, setting));
+    public static object FromJson(string setting, string json) => JsonSerializer.Deserialize(json, TypeOf(setting), JsonOptions);
+    /// <summary>A value's JSON as a change shows it: a string as it is, null as "", anything else as its JSON.</summary>
+    public static string Text(JsonElement e) => e.ValueKind switch { JsonValueKind.Undefined or JsonValueKind.Null => "", JsonValueKind.String => e.GetString(), _ => e.GetRawText() };
+    public static string Text(string json) { using var document = JsonDocument.Parse(json); return Text(document.RootElement); }
 }

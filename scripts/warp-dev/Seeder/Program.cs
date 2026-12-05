@@ -90,7 +90,12 @@ static async Task Seed(string bootstrapFile)
                 Alignment = new() { AlignmentPixelSizeAngstrom = 4 },
                 Checkpoint = new() { SeriesForEstimate = 2 },
                 Reconstruction = new() { PixelSizeAngstrom = 4 },
-                Denoising = new() { FirstTrainingAfterTomograms = 3, RetrainEveryTomograms = 4, TrainingIterations = 100 }
+                Denoising = new() { FirstTrainingAfterTomograms = 3, RetrainEveryTomograms = 4, TrainingIterations = 100 },
+                TemplateMatching = new()
+                {
+                    Enabled = true, TemplateSource = WarpTomoTemplateSource.File, TemplatePath = tilts.GetProperty("template").GetString()!, DiameterAngstrom = 40
+                },
+                ParticleExport = new() { DiameterAngstrom = 40, MaxMissingTilts = 0 }
             });
             await manager.ConfigureLiveSessionWorkers(user, job, queue.Id, poolSize, perDevice, 2, WarpTomoSession.Live);
             foreach (string lane in new[] { WarpTomoSession.Heavy, WarpTomoSession.Denoiser })

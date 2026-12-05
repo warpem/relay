@@ -53,21 +53,21 @@ public class WarpTomoJob : LiveSessionJob
         var (live, heavy, denoiser) = (WarpTomoSession.Lanes[0], WarpTomoSession.Lanes[1], WarpTomoSession.Lanes[2]);
         LiveSessionLane Other((string Name, string Folder) lane, WarpTomoLane l) =>
             new(lane.Name, lane.Folder, l.QueueId ?? PoolQueueId, l.Workers, 0, 1, l.MemoryPerProcessGb, l.GpuMemoryGb);
-        return [new(live.Name, live.Folder, PoolQueueId, NGpus, 1, PerDevice, MemoryPerWorker, WorkerGpuMemoryGb), Other(heavy, Lanes.Heavy), Other(denoiser, Lanes.Denoiser)];
+        return [new(live.Name, live.Folder, PoolQueueId, NGpus, 1, PerDevice, MemoryPerWorker, Lanes.LiveGpuMemoryGb), Other(heavy, Lanes.Heavy), Other(denoiser, Lanes.Denoiser)];
     }
-    internal override void ConfigureLane(string lane, int? queueId, int workers, int processesPerWorker, int memoryPerProcessGb)
+    internal override void ConfigureLane(string lane, int? queueId, int workers, int processesPerWorker, int memoryPerProcessGb, int? gpuMemoryGb)
     {
         string name = Lane(lane).Name;
         if (name == WarpTomoSession.Live)
         {
             PoolQueueId = queueId ?? throw new ArgumentNullException(nameof(queueId), "The Live lane needs a queue of its own.");
             NGpus = workers; PerDevice = processesPerWorker; MemoryPerWorker = memoryPerProcessGb;
+            Lanes = Lanes with { LiveGpuMemoryGb = gpuMemoryGb ?? Lanes.LiveGpuMemoryGb };
             return;
         }
         if (processesPerWorker != 1) throw new ArgumentException($"{name} workers run one process per GPU.", nameof(processesPerWorker));
-        Lanes = name == WarpTomoSession.Heavy
-            ? Lanes with { Heavy = Lanes.Heavy with { QueueId = queueId, Workers = workers, MemoryPerProcessGb = memoryPerProcessGb } }
-            : Lanes with { Denoiser = Lanes.Denoiser with { QueueId = queueId, Workers = workers, MemoryPerProcessGb = memoryPerProcessGb } };
+        WarpTomoLane Configured(WarpTomoLane l) => l with { QueueId = queueId, Workers = workers, MemoryPerProcessGb = memoryPerProcessGb, GpuMemoryGb = gpuMemoryGb ?? l.GpuMemoryGb };
+        Lanes = name == WarpTomoSession.Heavy ? Lanes with { Heavy = Configured(Lanes.Heavy) } : Lanes with { Denoiser = Configured(Lanes.Denoiser) };
     }
     internal override void ResizeLane(string lane, int workers)
     {

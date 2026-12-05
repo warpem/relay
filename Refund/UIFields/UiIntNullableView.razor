@@ -6,7 +6,7 @@
                    @bind-Value:get="ValueT" @bind-Value:set="SetValueTAsync"
                    Style="width: 100%;"
                    Class="borderless"
-                   Placeholder="No value"
+                   Placeholder="@(FieldDescriptionT?.Placeholder ?? "No value")"
                    Min="@(FieldDescriptionT.Min.ToString())"
                    Max="@(FieldDescriptionT.Max.ToString())"
                    Step="@(FieldDescriptionT.StepSize.ToString())"

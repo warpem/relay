@@ -31,6 +31,9 @@ public class UiPath : UiFieldBase
     /// </summary>
     public SelectionMode SelectionMode;
 
+    /// <summary>Text shown while the field is empty; it says what an empty path means.</summary>
+    public string Placeholder = "Use button to browse";
+
     /// <summary>
     /// Gets the Blazor component type used to render this field (UiPathView)
     /// </summary>

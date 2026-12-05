@@ -65,7 +65,7 @@ var pickingGate = PickingGate(Session, picking);
             @* The queue can change only while stopped; running, each lane's popover names it. *@
             @if (!ExecutionActive)
             {
-                <FluentSelect TOption="SelectOption<string>" TValue="string" Items="QueueOptions" OptionText="@(q => q.Text)" OptionValue="@(q => q.Value)" Value="@_queueId.ToString()" ValueChanged="@(v => _queueId = int.Parse(v))" Disabled="@(!HasWorkerQueues)" Width="180px" aria-label="Worker queue" title="Worker queue" />
+                <FluentSelect TOption="SelectOption<string>" TValue="string" Items="QueueOptions" OptionText="@(q => q.Text)" OptionValue="@(q => q.Value)" Value="@Job.PoolQueueId.ToString()" ValueChanged="SetQueue" Disabled="@(!HasWorkerQueues || _busy)" Width="180px" aria-label="Worker queue" title="Worker queue" />
             }
             <div class="lanes" role="group" aria-label="Workers per lane">
                 @foreach (var lane in Lanes(Session.LaneTasks)) { <WarpTomoLaneControl Lane="lane" Busy="_busy" OnResize="@(size => Resize(lane.Name, size))" /> }
@@ -84,6 +84,7 @@ var pickingGate = PickingGate(Session, picking);
                     @ViewLabel(view)
                     @if (view == "Series" && summary.FailedSeries.Count > 0) { <i class="tab-error" aria-hidden="true"></i> }
                     @if (view == "Series" && summary.Series > 0) { <span class="tab-count">@summary.Series.ToString("N0")</span> }
+                    @if (view == "Setup" && Session.Setup.Draft != null) { <span class="tab-draft" title="Unapplied changes">@Session.Setup.Impact.Changes.Count</span> }
                 </button>
                 @if (disabled)
                 {
@@ -120,6 +121,11 @@ var pickingGate = PickingGate(Session, picking);
         @if (CurrentView == "Series")
         {
             <WarpTomoSeriesTab Session="Session" State="_seriesState" Commands="_commands" Run="Run" Busy="_busy" Running="Session.Running" />
+        }
+        else if (CurrentView == "Setup")
+        {
+            <WarpTomoSetupTab Session="Session" Job="Job" State="_setupState" ExecutionActive="ExecutionActive" Busy="_busy" Run="Run" StartBlocked="@StartBlockedReason"
+                              Start="StartProcessing" Lanes="@Lanes(Session.LaneTasks, withDraft: true).ToArray()" Resize="Resize" QueueName="QueueName" OpenView="ChangeView" />
         }
         else
         {

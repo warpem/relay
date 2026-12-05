@@ -15,6 +15,11 @@
 public class UiDecimalNullable : UiDecimal
 {
     /// <summary>
+    /// Text shown while the field is empty; it says what an empty value means.
+    /// </summary>
+    public string Placeholder = "No value";
+
+    /// <summary>
     /// Gets the Blazor component type used to render this field (UiDecimalNullableView)
     /// </summary>
     public override Type ViewType => typeof(UiDecimalNullableView);

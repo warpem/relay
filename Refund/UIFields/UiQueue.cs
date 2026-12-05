@@ -16,6 +16,12 @@ public class UiQueue : UiFieldBase
     /// </summary>
     public bool IncludeLocal = true;
 
+    /// <summary>The text of the -1 entry, e.g. what the setting falls back to without a queue of its own.</summary>
+    public string LocalText = "Local (no pool)";
+
+    /// <summary>Offers only the queues Warp workers run on (external GPU queues), as live sessions need.</summary>
+    public bool WarpWorkerQueuesOnly;
+
     /// <summary>
     /// Creates a new queue picker field.
     /// </summary>

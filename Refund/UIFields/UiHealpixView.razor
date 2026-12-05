@@ -11,23 +11,12 @@
 
 @code
 {
-    private List<SelectOption<string>> Options = new()
-    {
-        new SelectOption<string>(){Text = "60 °", Value = "0" },
-        new SelectOption<string>(){Text = "30 °", Value = "1" },
-        new SelectOption<string>(){Text = "15 °", Value = "2" },
-        new SelectOption<string>(){Text = "7.5 °", Value = "3" },
-        new SelectOption<string>(){Text = "3.7 °", Value = "4" },
-        new SelectOption<string>(){Text = "1.8 °", Value = "5" },
-        new SelectOption<string>(){Text = "0.9 °", Value = "6" },
-        new SelectOption<string>(){Text = "0.5 °", Value = "7" },
-        new SelectOption<string>(){Text = "0.2 °", Value = "8" },
-        new SelectOption<string>(){Text = "0.1 °", Value = "9" }
-    };
+    private IReadOnlyList<SelectOption<string>> Options => Enumerable.Range(0, (FieldDescriptionT?.MaxOrder ?? 9) + 1)
+        .Select(order => new SelectOption<string> { Text = UiHealpix.Angle(order), Value = order.ToString() }).ToArray();
 
-    private UiHealpix FieldDescriptionT => (UiHealpix)FieldDescription ?? null;
+    private UiHealpix FieldDescriptionT => FieldDescription as UiHealpix;
 
-    private string ValueT => Options[(int)EditingValue].Value;
+    private string ValueT => ((int)EditingValue).ToString();
 
     private Task SetValueTAsync(string value) => SetValueAsync(value == null ? 0 : int.Parse(value));
 }

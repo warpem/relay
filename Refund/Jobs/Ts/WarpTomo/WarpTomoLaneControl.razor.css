@@ -24,9 +24,8 @@
 .lane-facts dd { margin: 0; min-width: 0; color: var(--colorNeutralForeground1); overflow-wrap: anywhere; }
 .lane-shape-note { color: var(--w-muted); }
 
-/* Narrow: a compact control, the swatch standing for the lane's name (its group and buttons still name it). */
+/* Narrow: a compact control that keeps the lane's name. */
 @container (max-width: 640px) {
     .lane-control ::deep fluent-button { min-width: 26px; }
     .lane-control ::deep fluent-button.lane-count { padding-inline: 6px; }
-    .lane-name { display: none; }
 }

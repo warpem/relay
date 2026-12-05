@@ -49,6 +49,11 @@ public class UiIntNullable : UiFieldBase
     public string Unit = "";
     
     /// <summary>
+    /// Text shown while the field is empty; it says what an empty value means.
+    /// </summary>
+    public string Placeholder = "No value";
+
+    /// <summary>
     /// Gets the Blazor component type used to render this field (UiIntView)
     /// </summary>
     public override Type ViewType => typeof(UiIntNullableView);

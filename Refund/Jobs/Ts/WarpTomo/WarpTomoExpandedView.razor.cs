@@ -13,15 +13,15 @@ public partial class WarpTomoExpandedView
     protected override IReadOnlyList<string> Views => ViewIds;
     protected override string ViewStorageName => "warp-tomo";
     private static string ViewLabel(string view) => view == "Picking" ? "Inspect picking" : view;
-    private int _queueId = -1;
     private bool _busy, _pickingPopover;
     private readonly string _pickingAnchor = $"picking-{Guid.NewGuid():N}";
     private string _actionError;
     private WarpTomoSeriesTab.ViewState _seriesState = new();
+    private readonly WarpTomoSetupTab.ViewState _setupState = new();
     private WarpTomoSeriesDetail.SeriesCommands _commands;
 
     // Also what disables Start, so the button and its tooltip agree.
-    private string StartBlockedReason => ExecutionActive ? null : _queueId < 0 ? "Configure a GPU worker queue first"
+    private string StartBlockedReason => ExecutionActive ? null : Job.PoolQueueId < 0 ? "Configure a GPU worker queue first"
         : Session.Setup.Start is { Enabled: false } gate ? (gate.Reason is { Length: > 0 } reason ? reason : "Start needs a setting first") : null;
     private bool HasWorkerQueues => DataManager.GetWarpWorkerQueues().Count > 0;
     private IEnumerable<SelectOption<string>> QueueOptions
@@ -71,16 +71,8 @@ public partial class WarpTomoExpandedView
         : picking.ExcludedTomograms > 0 ? "Every series with template-matching scores is excluded."
         : "No template-matching scores yet.";
 
-    private static string CheckpointText(WarpTomoCheckpointStatus c) => c.Phase switch
-    {
-        WarpTomoCheckpointPhase.Collecting => $"collecting {c.Collected:N0} of {c.Needed:N0}",
-        WarpTomoCheckpointPhase.Estimating => "estimating",
-        WarpTomoCheckpointPhase.Settled when c.HandednessStale => "defocus handedness re-estimating",
-        WarpTomoCheckpointPhase.Settled => c.AxisDegrees is { } axis ? $"{axis:0.0}° · {(c.Flipped == true ? "flipped" : "not flipped")}" : "settled",
-        WarpTomoCheckpointPhase.NeedsInput => "needs input",
-        WarpTomoCheckpointPhase.Failed => "failed",
-        _ => c.Phase.ToString()
-    };
+    private static string CheckpointText(WarpTomoCheckpointStatus c) => c is { Phase: WarpTomoCheckpointPhase.Settled, HandednessStale: false, AxisDegrees: { } axis }
+        ? $"{axis:0.0}° · {WarpTomoSetupModel.HandednessText(c.Flipped)}" : WarpTomoSetupModel.PhaseText(c);
     private static string CheckpointTone(WarpTomoCheckpointStatus c) => c.Phase switch
     {
         WarpTomoCheckpointPhase.Failed => "danger",
@@ -126,15 +118,16 @@ public partial class WarpTomoExpandedView
         .Concat(s.Failed > 0 ? [$"{s.Failed:N0} tilt movies failed Motion & CTF"] : []));
 
     /// <summary>
-    /// The job's lanes as the header shows them: those the settings give work, and any that still has a worker group so it
-    /// can be scaled to its minimum.
+    /// The job's lanes: those the applied settings give work (with <paramref name="withDraft"/>, Setup's, also those the
+    /// draft does), and any that still has a worker group so it can be scaled to its minimum.
     /// </summary>
-    private IEnumerable<WarpTomoLaneControl.LaneView> Lanes(IReadOnlyDictionary<string, (int Waiting, int Running)> laneTasks)
+    private IEnumerable<WarpTomoLaneControl.LaneView> Lanes(IReadOnlyDictionary<string, (int Waiting, int Running)> laneTasks, bool withDraft = false)
     {
+        var draft = withDraft ? Session.Setup.Draft : null;
         foreach (var lane in Job.WorkerLanes)
         {
             var group = ExecutionActive ? Job.PoolGroups.FirstOrDefault(g => g.Name == lane.Name) : null;
-            if (group == null && !WarpTomoSession.LaneHasWork(Session.Settings, lane.Name)) continue;
+            if (group == null && !WarpTomoSession.LaneHasWork(Session.Settings, lane.Name) && !(draft != null && WarpTomoSession.LaneHasWork(draft, lane.Name))) continue;
             var shape = $"{QueueName(lane.QueueId)} · {lane.ProcessesPerWorker} {(lane.ProcessesPerWorker == 1 ? "process" : "processes")} per GPU · {lane.MemoryPerProcessGb} GB per process"
                 + (lane.GpuMemoryGb > 0 ? $" · {lane.GpuMemoryGb} GB GPU memory" : "");
             (int Waiting, int Running)? tasks = Session.Running ? laneTasks.GetValueOrDefault(lane.Name) : null;
@@ -158,8 +151,6 @@ public partial class WarpTomoExpandedView
     protected override bool IsCurrent(WarpTomoSession session) => DataManager.WarpTomoSessions.IsCurrent(session);
     protected override void SessionLeased(bool opening)
     {
-        _queueId = Job.PoolQueueId;
-        if (_queueId < 0) _queueId = DataManager.GetWarpWorkerQueues().FirstOrDefault()?.Id ?? -1;
         if (!opening) _seriesState = new();
         var user = RelaySession.User;
         _commands = new(
@@ -192,6 +183,19 @@ public partial class WarpTomoExpandedView
         catch (Exception ex) { _actionError = ex.Message; }
         finally { _busy = false; StateHasChanged(); }
     }
-    private Task ToggleProcessing() => Run(() => ExecutionActive ? DataManager.StopLiveSession(RelaySession.User, Job) : DataManager.StartLiveSession(RelaySession.User, Job, _queueId));
+    private Task ToggleProcessing() => ExecutionActive ? Run(() => DataManager.StopLiveSession(RelaySession.User, Job)) : StartProcessing();
+    /// <summary>Starts processing; a session without tilts starts with the draft of the version shown, which is applied first.</summary>
+    private Task StartProcessing() => StartProcessing(Session.Setup.DraftVersion);
+    private Task StartProcessing(int draftVersion) => Run(async () =>
+    {
+        if (Session.Setup is { Draft: not null, Start.AppliesDraft: true }) await WarpTomoSetupTab.ApplyDraft(DataManager, RelaySession.User, Job, draftVersion);
+        await DataManager.StartLiveSession(RelaySession.User, Job);
+    });
+    /// <summary>Keeps the Live lane's queue on the job; it changes only while processing is stopped.</summary>
+    private Task SetQueue(string id) => Run(() =>
+    {
+        var live = Job.WorkerLanes[0];
+        return DataManager.ConfigureLiveSessionWorkers(RelaySession.User, Job, int.Parse(id), live.Workers, live.ProcessesPerWorker, live.MemoryPerProcessGb, live.Name, live.GpuMemoryGb);
+    });
     private Task Resize(string lane, int size) => Run(() => DataManager.ResizeLiveSession(RelaySession.User, Job, size, lane));
 }

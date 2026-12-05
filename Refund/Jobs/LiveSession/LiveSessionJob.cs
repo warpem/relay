@@ -63,9 +63,9 @@ public abstract class LiveSessionJob : WarpToolsJobGpu, ILocalJob
 
     /// <summary>
     /// Sets the worker setup of lane <paramref name="lane"/> while stopped. A later lane without a queue of its own
-    /// (<paramref name="queueId"/> null) uses the first lane's.
+    /// (<paramref name="queueId"/> null) uses the first lane's; a null <paramref name="gpuMemoryGb"/> keeps its GPU memory.
     /// </summary>
-    internal abstract void ConfigureLane(string lane, int? queueId, int workers, int processesPerWorker, int memoryPerProcessGb);
+    internal abstract void ConfigureLane(string lane, int? queueId, int workers, int processesPerWorker, int memoryPerProcessGb, int? gpuMemoryGb);
     /// <summary>Sets how many workers lane <paramref name="lane"/> starts with.</summary>
     internal abstract void ResizeLane(string lane, int workers);
 

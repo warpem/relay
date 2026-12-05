@@ -18,13 +18,29 @@ public partial class DataManager
     /// <see cref="WarpTomoSession.Apply"/>), and keeps them on the job for the next start, all under the lock. The gain
     /// and defect references are read before it: one that cannot be read is refused while the session is active.
     /// </summary>
-    public async Task<WarpTomoImpact> ApplyWarpTomoSettings(ReadOnlyUser user, ReadOnlyWarpTomoJob job, WarpTomoSettings settings, bool reestimate = false)
+    public Task<WarpTomoImpact> ApplyWarpTomoSettings(ReadOnlyUser user, ReadOnlyWarpTomoJob job, WarpTomoSettings settings, bool reestimate = false)
     {
         ArgumentNullException.ThrowIfNull(settings);
+        return ApplyWarpTomo(user, job, _ => settings, (session, by) => session.Apply(settings, save: false, appliedBy: by, reestimate: reestimate));
+    }
+    /// <summary>
+    /// Applies the session's draft of version <paramref name="draftVersion"/>, the one whose impact the user was shown, as
+    /// <see cref="ApplyWarpTomoSettings"/> applies settings; a draft changed since is refused with what changed (see
+    /// <see cref="WarpTomoSession.ApplyDraft"/>). With <paramref name="reestimate"/>, a session without a draft re-estimates
+    /// the checkpoint with its applied settings.
+    /// </summary>
+    public Task<WarpTomoImpact> ApplyWarpTomoDraft(ReadOnlyUser user, ReadOnlyWarpTomoJob job, int draftVersion, bool reestimate = false) =>
+        ApplyWarpTomo(user, job, session => session.Setup.Draft ?? session.Settings,
+            (session, by) => session.ApplyDraft(draftVersion, save: false, appliedBy: by, reestimate: reestimate));
+
+    private async Task<WarpTomoImpact> ApplyWarpTomo(ReadOnlyUser user, ReadOnlyWarpTomoJob job, Func<WarpTomoSession, WarpTomoSettings> settingsOf,
+        Func<WarpTomoSession, string, WarpTomoImpact> apply)
+    {
         WarpTomoImpact impact = null;
         using (var lease = await LeaseWritableLiveSession(user, job))
         {
             var session = (WarpTomoSession)lease.Session;
+            var settings = settingsOf(session);
             var m = settings.Microscope;
             string unreadable = await Task.Run(() =>
             {
@@ -36,7 +52,7 @@ public partial class DataManager
             {
                 var (actor, sessionJob) = ResolveWritableLiveSession(user, job);
                 if (unreadable != null && (LiveSessionActive(sessionJob) || session.Running)) throw new InvalidOperationException(unreadable);
-                impact = session.Apply(settings, save: false, appliedBy: AppliedBy(actor), reestimate: reestimate);
+                impact = apply(session, AppliedBy(actor));
                 _dataRepository.UpdateJob(actor, sessionJob, _ => sessionJob.KeepSettings(session));
                 return Task.CompletedTask;
             });

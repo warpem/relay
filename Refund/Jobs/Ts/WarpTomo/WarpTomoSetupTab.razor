@@ -1,0 +1,419 @@
+@using Refund.Services.WarpTomo
+@using Refund.UIFields
+@using static Refund.Jobs.Ts.WarpTomo.WarpTomoSetupModel
+@{
+    // Read once per render: the session publishes Setup, the checkpoint and the template as they change.
+    var setup = Session.Setup; var editing = setup.Draft ?? Session.Settings; var checkpoint = Session.Checkpoint; var template = Session.Template;
+    var context = new SummaryContext(checkpoint, template, Lanes.Select(l => (l.Name, l.Target)).ToArray(), setup.History, DateTime.UtcNow);
+    var rail = Rail(editing, setup, p => Summary(p, editing, context));
+    var entries = rail.ToDictionary(e => e.Page);
+    var changed = setup.Impact.Changes.Select(c => c.Setting).ToHashSet(StringComparer.Ordinal);
+    var issues = setup.Issues.GroupBy(i => i.Setting).ToDictionary(g => g.Key, g => g.First());
+    var conflicts = setup.Conflicts.ToDictionary(c => c.Setting, Conflict);
+    var page = State.Page; var entry = entries[page];
+    string Seg(WarpTomoSetupPage owner) => entries[owner].Off ? "seg off" : entries[owner].Redo > 0 ? "seg redo" : "seg";
+}
+<div class="tomo-setup">
+    <nav class="setup-rail" aria-label="Setup pages">
+        <div class="rail-entries" role="tablist" aria-orientation="vertical">
+            @foreach (var e in rail)
+            {
+                @if (e.Page == WarpTomoSetupPage.Lanes) { <div class="rail-divider" role="separator"></div> }
+                bool selected = e.Page == page, line = e.Page is not (WarpTomoSetupPage.Summary or WarpTomoSetupPage.Lanes or WarpTomoSetupPage.History);
+                <button class="rail-entry @(selected ? "selected" : null) @(e.Changed > 0 ? "drafted" : null) @(e.Off ? "off" : null) @(line ? null : "track-off")"
+                        id="@($"rail-{e.Page}")" role="tab" aria-selected="@(selected ? "true" : "false")" title="@RailTitle(e)" @onclick="@(() => Open(e.Page))">
+                    <span class="gutter" aria-hidden="true">
+                        @if (line)
+                        {
+                            @switch (e.Page)
+                            {
+                                case WarpTomoSetupPage.Input: <i class="@Seg(e.Page) x9 below"></i> break;
+                                case WarpTomoSetupPage.MotionAndCtf: <i class="@Seg(e.Page) x9 above"></i><i class="@Seg(e.Page) x9 below"></i><i class="@Seg(WarpTomoSetupPage.Completion) split"></i> break;
+                                case WarpTomoSetupPage.Completion: <i class="@Seg(WarpTomoSetupPage.MotionAndCtf) x9 full"></i><i class="@Seg(e.Page) x19 above"></i><i class="@Seg(e.Page) x19 below"></i> break;
+                                case WarpTomoSetupPage.Import: <i class="@Seg(WarpTomoSetupPage.MotionAndCtf) x9 above"></i><i class="@Seg(WarpTomoSetupPage.Completion) merge"></i><i class="@Seg(e.Page) x9 below"></i> break;
+                                case WarpTomoSetupPage.Reconstruction: <i class="@Seg(e.Page) x9 above"></i><i class="@Seg(e.Page) x9 below"></i><i class="@Seg(WarpTomoSetupPage.TemplateMatching) split"></i> break;
+                                case WarpTomoSetupPage.Denoising: <i class="@Seg(e.Page) x9 above"></i><i class="@Seg(WarpTomoSetupPage.TemplateMatching) x19 full"></i> break;
+                                case WarpTomoSetupPage.TemplateMatching: <i class="@Seg(e.Page) x19 above"></i><i class="@Seg(e.Page) x19 below"></i> break;
+                                case WarpTomoSetupPage.ParticleExport: <i class="@Seg(e.Page) x19 above"></i> break;
+                                default: <i class="@Seg(e.Page) x9 above"></i><i class="@Seg(e.Page) x9 below"></i> break;
+                            }
+                            @if (e.Checkpoint) { <i class="diamond @CheckpointLook(checkpoint) @(ReestimatesCheckpoint(setup.Impact) ? "would-stale" : null)"></i> }
+                            else { <i class="node @NodeClass(e) @(e.Branch ? "x19" : "x9")"></i> }
+                        }
+                    </span>
+                    <span class="entry-text">
+                        <span class="entry-head">
+                            <span class="entry-label">@e.Title</span>
+                            @if (e.Redo > 0) { <span class="redo-count" title="@($"Apply redoes {Count(e.Redo, e.RedoTilts ? "tilt" : "series", e.RedoTilts ? "tilts" : "series")}")">↻ @e.Redo.ToString("N0")</span> }
+                            @if (e.Changed > 0) { <span class="count-pill">@e.Changed</span> }
+                            else if (e.Issue is { Kind: WarpTomoIssueKind.Error }) { <span class="error-word">error</span> }
+                            else if (e.Off) { <span class="off-word">off</span> }
+                        </span>
+                        @if (!string.IsNullOrEmpty(e.Summary)) { <span class="entry-summary">@e.Summary</span> }
+                    </span>
+                </button>
+            }
+        </div>
+    </nav>
+
+    <section class="setup-page" aria-labelledby="setup-page-title">
+        <header class="setup-page-header">
+            <h2 id="setup-page-title">@(page == WarpTomoSetupPage.Checkpoint ? "Tilt axis & defocus handedness" : entry.Title)</h2>
+            @if (StageSwitch(page) is { } stage)
+            {
+                bool on = (bool)WarpTomoSettingPaths.Get(editing, stage.Setting);
+                <span class="stage-switch @(changed.Contains(stage.Setting) ? "drafted" : null) @(setup.RefusedSettings.Contains(stage.Setting) ? "refused" : null)" data-setting="@stage.Setting">
+                    <FluentSwitch Value="on" ValueChanged="@(v => Edit(stage.Setting, v))" aria-label="@stage.Label" />
+                    <span class="switch-state">@(on ? "On" : "Off")</span>
+                    @if (on && entry.Off) { <span class="switch-why">@entry.Summary</span> }
+                    @if (changed.Contains(stage.Setting)) { <button class="revert" title="Revert" aria-label='@($"Revert {stage.Label}")' @onclick="@(() => RevertSetting(stage.Setting))">↺</button> }
+                </span>
+            }
+            @if (page == WarpTomoSetupPage.Checkpoint && setup.Draft == null && checkpoint.State.Members.Count > 0 && checkpoint.Phase != WarpTomoCheckpointPhase.Manual)
+            {
+                <FluentButton Appearance="ButtonAppearance.Outline" Disabled="Busy" OnClick="OpenReestimate" aria-expanded="@(_reestimate != null ? "true" : "false")">Re-estimate</FluentButton>
+            }
+            @if (page == WarpTomoSetupPage.Checkpoint && checkpoint.Phase == WarpTomoCheckpointPhase.Failed)
+            {
+                <FluentButton Appearance="ButtonAppearance.Outline" Disabled="Busy" OnClick="RetryHandedness">Retry defocus handedness</FluentButton>
+            }
+            @if (page == WarpTomoSetupPage.Checkpoint && checkpoint is { AxisDegrees: not null, Flipped: not null } && editing.Checkpoint.TiltAxis != WarpTomoAxisSource.Known)
+            {
+                @if (checkpoint.HandednessStale) { <span class="header-note">Known values wait for the defocus handedness estimate</span> }
+                else { <FluentButton Appearance="ButtonAppearance.Outline" OnClick="@(() => UseEstimates(checkpoint))">Use the estimates as known values</FluentButton> }
+            }
+            <span class="spacer"></span>
+            @if (HasSettings(page) && WarpTomoSetupCatalog.On(page).Any(f => f.Advanced))
+            {
+                <FluentSwitch Class="advanced-switch" @bind-Value="State.Advanced" Label="Show advanced settings" />
+            }
+        </header>
+        @if (StepNow(page, Session.Summary) is { } now) { <p class="setup-now"><b>Now</b> @now</p> }
+        @if (_reestimate is { } reestimate && page == WarpTomoSetupPage.Checkpoint)
+        {
+            <div class="message-bar warning confirm" role="alertdialog" aria-label="Re-estimate" id="reestimate-confirm">
+                <span>@ImpactSentence(reestimate).</span>
+                <span class="spacer"></span>
+                <FluentButton Appearance="ButtonAppearance.Subtle" OnClick="@(() => _reestimate = null)">Cancel</FluentButton>
+                <FluentButton Appearance="ButtonAppearance.Primary" Disabled="Busy" OnClick="Reestimate">@ReestimateLabel(reestimate)</FluentButton>
+            </div>
+        }
+        @if (!string.IsNullOrEmpty(_editError)) { <div class="message-bar danger" role="alert"><span>@_editError</span></div> }
+
+        <div class="setup-page-body">
+            @switch (page)
+            {
+                case WarpTomoSetupPage.Summary:
+                    <table class="summary-table">
+                        <tbody>
+                            @foreach (var e in rail.Where(e => e.Page != WarpTomoSetupPage.Summary))
+                            {
+                                <tr class="@(e.Changed > 0 ? "drafted" : null)" @onclick="@(() => Open(e.Page))">
+                                    <th scope="row"><button class="link-plain" @onclick:stopPropagation="true" @onclick="@(() => Open(e.Page))">@e.Title</button></th>
+                                    <td class="@(e.Off ? "muted" : null)">@e.Summary</td>
+                                    <td class="marks">
+                                        @if (e.Changed > 0) { <span class="count-pill" title="Unapplied changes">@e.Changed</span> }
+                                        @if (e.Issue is { } issue && issue.Kind != WarpTomoIssueKind.Note) { <span class="@IssueClass(issue)">@issue.Message</span> }
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                    break;
+
+                case WarpTomoSetupPage.Lanes:
+                    @if (ExecutionActive) { <p class="setup-now locked">Stop processing to change a lane's queue or worker shape; the workers change while it runs.</p> }
+                    <div class="lanes-table-wrap">
+                        <table class="lanes-table">
+                            <thead><tr><th scope="col"><span class="visually-hidden">Lane</span></th>@foreach (var lane in Lanes) { <th scope="col"><span class="lane-swatch lane-@lane.Name.ToLowerInvariant()" aria-hidden="true"></span>@lane.Name</th> }</tr></thead>
+                            <tbody>
+                                <tr>
+                                    <th scope="row">Queue</th>
+                                    @foreach (var lane in Lanes)
+                                    {
+                                        <td data-lane="@lane.Name"><DynamicComponent @key='@($"queue-{lane.Name}")' Type="typeof(UiQueueView)" Parameters="QueueParameters(lane.Name)" /></td>
+                                    }
+                                </tr>
+                                <tr>
+                                    <th scope="row">Workers</th>
+                                    @foreach (var lane in Lanes) { <td><WarpTomoLaneControl Lane="lane" Busy="Busy" OnResize="@(size => Resize(lane.Name, size))" /><div class="lane-detail">@lane.Workers @(lane.Minimum > 0 ? $"· at least {lane.Minimum}" : "")</div></td> }
+                                </tr>
+                                <tr>
+                                    <th scope="row">GPU memory (GB)</th>
+                                    @foreach (var lane in Lanes)
+                                    {
+                                        var l = LaneSetup(lane.Name);
+                                        <td><RobustFluentNumberField TValue="int" Value="l.GpuMemoryGb" Min="1" Max="1024" Disabled="@(Busy || ExecutionActive)" aria-label='@($"{lane.Name} GPU memory (GB)")'
+                                                               ValueChanged="@(v => ConfigureLane(lane.Name, x => (OwnQueue(lane.Name), v, x.ProcessesPerWorker, x.MemoryPerProcessGb)))" /></td>
+                                    }
+                                </tr>
+                                <tr>
+                                    <th scope="row">Processes per GPU</th>
+                                    @foreach (var lane in Lanes)
+                                    {
+                                        var l = LaneSetup(lane.Name);
+                                        <td>
+                                            @if (lane.Name == WarpTomoSession.Live)
+                                            {
+                                                <RobustFluentNumberField TValue="int" Value="l.ProcessesPerWorker" Min="1" Max="16" Disabled="@(Busy || ExecutionActive)" aria-label="Live processes per GPU"
+                                                                   ValueChanged="@(v => ConfigureLane(lane.Name, x => (OwnQueue(lane.Name), x.GpuMemoryGb, v, x.MemoryPerProcessGb)))" />
+                                            }
+                                            else { <span>1</span> }
+                                        </td>
+                                    }
+                                </tr>
+                                <tr>
+                                    <th scope="row">Memory per process (GB)</th>
+                                    @foreach (var lane in Lanes)
+                                    {
+                                        var l = LaneSetup(lane.Name);
+                                        <td><RobustFluentNumberField TValue="int" Value="l.MemoryPerProcessGb" Min="1" Max="4096" Disabled="@(Busy || ExecutionActive)" aria-label='@($"{lane.Name} memory per process (GB)")'
+                                                               ValueChanged="@(v => ConfigureLane(lane.Name, x => (OwnQueue(lane.Name), x.GpuMemoryGb, x.ProcessesPerWorker, v)))" /></td>
+                                    }
+                                </tr>
+                                <tr><th scope="row">Tasks</th>@foreach (var lane in Lanes) { <td>@(lane.Tasks is { } t ? $"{t.Running:N0} running · {t.Waiting:N0} waiting" : "—")</td> }</tr>
+                                <tr><th scope="row">Runs</th>@foreach (var lane in Lanes) { <td>@lane.Runs</td> }</tr>
+                            </tbody>
+                        </table>
+                    </div>
+                    break;
+
+                case WarpTomoSetupPage.History:
+                    @if (setup.History.Count == 0) { <p class="muted">No changes applied since the session took its first tilts.</p> }
+                    else
+                    {
+                        <ol class="history">
+                            @foreach (var h in setup.History.Reverse())
+                            {
+                                <li>
+                                    <div class="history-head"><b>@When(h.At)</b><span class="muted">@(string.IsNullOrEmpty(h.By) ? "" : h.By)</span>@if (h.Reestimated) { <span class="tag neutral">re-estimated</span> }</div>
+                                    @if (!string.IsNullOrEmpty(h.SeriesAction)) { <div>@h.SeriesAction</div> }
+                                    @if (h.Impact.Changes.Count > 0)
+                                    {
+                                        <ul class="history-changes">@foreach (var c in h.Impact.Changes.Select(Item)) { <li><span class="item-path">@Title(c.Page) · @c.Label</span> <span class="old">@c.Before</span> → <span class="new">@c.After</span></li> }</ul>
+                                    }
+                                    <div class="muted">@ImpactSentence(h.Impact)</div>
+                                </li>
+                            }
+                        </ol>
+                    }
+                    break;
+
+                default:
+                    @if (page == WarpTomoSetupPage.TemplateMatching) { @TemplateCard(editing, template, changed, issues, conflicts) }
+                    <div class="setup-groups">
+                        @foreach (var group in Groups(page))
+                        {
+                            var fields = group.Where(f => Visible(f, editing, changed, issues)).ToArray();
+                            if (fields.Length == 0) continue;
+                            <section class="settings-group">
+                                <header><h3>@group.Key</h3></header>
+                                <div class="field-grid">
+                                    @foreach (var f in fields) { @FieldRow(f, editing, setup, changed, issues, conflicts) }
+                                </div>
+                            </section>
+                        }
+                        @if (page == WarpTomoSetupPage.Checkpoint) { @CheckpointState(checkpoint) }
+                        @if (page == WarpTomoSetupPage.ParticleExport) { @BoundsLine(Session.Picking) }
+                    </div>
+                    @if (!State.Advanced && WarpTomoSetupCatalog.On(page).Count(f => f.Advanced && f.ShownFor(editing) && !Visible(f, editing, changed, issues)) is > 0 and var hidden)
+                    {
+                        <p class="setup-page-footer">@Count(hidden, "advanced setting") hidden · <button class="link" @onclick="@(() => State.Advanced = true)">Show</button></p>
+                    }
+                    break;
+            }
+        </div>
+
+        <WarpTomoChangesBar Setup="setup" ExecutionActive="ExecutionActive" StartBlocked="@StartBlocked" Busy="Busy" ReestimateImpact="DraftReestimateImpact"
+                            OnAct="Act" OnReestimate="@(version => Apply(version, true))" OnRevertAll="RevertAll" OnRevert="RevertSetting" OnKeepMine="KeepMine" OnOpen="Open" />
+    </section>
+</div>
+
+@code {
+    private string RailTitle(RailEntry e)
+    {
+        var parts = new List<string> { e.Title };
+        if (!string.IsNullOrEmpty(e.Summary)) parts.Add(e.Summary);
+        if (e.Changed > 0) parts.Add(Count(e.Changed, "unapplied change"));
+        if (e.Issue is { } issue) parts.Add(issue.Message);
+        if (e.Redo > 0) parts.Add($"Apply redoes {Count(e.Redo, e.RedoTilts ? "tilt" : "series", e.RedoTilts ? "tilts" : "series")}");
+        return string.Join(" · ", parts);
+    }
+
+    private RenderFragment FieldRow(WarpTomoSetupField f, WarpTomoSettings editing, WarpTomoSetupStatus setup, ISet<string> changed, IReadOnlyDictionary<string, WarpTomoSettingIssue> issues,
+        IReadOnlyDictionary<string, ConflictLine> conflicts)
+    {
+        bool isChanged = changed.Contains(f.Setting), refused = setup.RefusedSettings.Contains(f.Setting);
+        var conflict = conflicts.GetValueOrDefault(f.Setting);
+        var issue = issues.GetValueOrDefault(f.Setting);
+        string stop = ExecutionActive ? WarpTomoSession.StopReason(f.Setting) : null;
+        bool disabled = stop != null;
+        string note = f.Note?.Invoke(editing);
+        string id = "setting-" + f.Setting.Replace('.', '-');
+        var kind = f.Control switch { WarpTomoSetupControl.Switch => "boolean-setting", WarpTomoSetupControl.Folder or WarpTomoSetupControl.File => "path-row", _ => null };
+        return @<div class="setting-row @kind @(isChanged ? "changed" : null) @(refused ? "refused" : null) @(conflict != null ? "conflict" : null) @IssueClass(issue)" data-setting="@f.Setting">
+            <label for="@id">@f.FullLabel</label>
+            <div class="setting-control" id="@id">
+                @if (f.Control == WarpTomoSetupControl.Switch)
+                {
+                    <FluentSwitch Value="@((bool)WarpTomoSettingPaths.Get(editing, f.Setting))" ValueChanged="@(v => Edit(f.Setting, v))" Disabled="disabled" aria-label="@f.Label" />
+                }
+                else
+                {
+                    <DynamicComponent @key="f.Setting" Type="Description(f).ViewType" Parameters="FieldParameters(f, editing, disabled)" />
+                }
+            </div>
+            <span class="setting-revert">
+                @if (isChanged)
+                {
+                    <button class="revert" title="@($"Revert to {WarpTomoSetupCatalog.Format(f, setup.Impact.Changes.First(c => c.Setting == f.Setting).Before)}")" aria-label='@($"Revert {f.Label}")' @onclick="@(() => RevertSetting(f.Setting))">↺</button>
+                }
+            </span>
+            @if (conflict != null)
+            {
+                <span class="setting-note conflict-note">Applied meanwhile: @conflict.Applied @conflict.ByAt
+                    <button class="link" @onclick="@(() => KeepMine(f.Setting))">Keep mine</button>
+                    <button class="link" @onclick="@(() => RevertSetting(f.Setting))">Take theirs</button>
+                </span>
+            }
+            @if (issue != null) { <span class="setting-note @IssueClass(issue)">@issue.Message</span> }
+            @if (refused) { <span class="setting-note issue-error">@setup.RunningRefusal</span> }
+            else if (stop != null) { <span class="setting-note locked">@stop</span> }
+            @if (!string.IsNullOrEmpty(note)) { <span class="setting-note">@note</span> }
+            @if (!string.IsNullOrEmpty(f.Help)) { <span class="setting-note">@f.Help</span> }
+        </div>;
+    }
+
+    private RenderFragment CheckpointState(WarpTomoCheckpointStatus c)
+    {
+        var state = c.State; var hand = state.Handedness;
+        var slopes = (hand?.Members ?? []).ToDictionary(m => m.Series, StringComparer.Ordinal);
+        var changedMembers = state.ChangedMembers.ToHashSet(StringComparer.Ordinal);
+        var axes = state.AxisMembers.ToDictionary(m => m.Series, StringComparer.Ordinal);
+        var members = state.Members.Concat(state.AxisMembers.Select(m => m.Series)).Distinct().ToArray();
+        return @<section class="settings-group wide checkpoint-state">
+            <header><h3>State</h3><span class="tag neutral" id="checkpoint-phase">@PhaseText(c)</span></header>
+            @if (!string.IsNullOrEmpty(c.Problem)) { <p class="issue-error">@c.Problem</p> }
+            @if (c.AxisDegrees is { } || c.Flipped != null)
+            {
+                <p>
+                    @(c.AxisDegrees is { } a ? $"Tilt axis {a:0.00}°" : "No tilt axis")
+                    · defocus handedness @HandednessText(c.Flipped)
+                    @if (hand is { Slope: { } k }) { <span class="muted"> · k = @k.ToString("0.###")@(hand.SlopeStandardError is { } se ? $" ± {se:0.###}" : "")@(hand.AgreeingMembers is { } agree ? $" · {agree} of {hand.UsableMembers} members agree" : "")</span> }
+                </p>
+            }
+            @if (state.ChangesSinceEstimate > 0 || changedMembers.Count > 0)
+            {
+                <p class="attention">@($"Estimated before {Count(state.ChangesSinceEstimate, "applied change")}")@(changedMembers.Count > 0 ? $" · {Count(changedMembers.Count, "member")} changed since" : "")</p>
+            }
+            @if (!string.IsNullOrEmpty(state.HandednessError)) { <p class="issue-error">@state.HandednessError</p> }
+            @if (members.Length > 0)
+            {
+                <div class="lanes-table-wrap">
+                    <table class="members">
+                        <thead><tr><th scope="col">Member</th><th scope="col" class="num">Axis</th><th scope="col" class="num">From the consensus</th><th scope="col" class="num">Handedness k</th><th scope="col">Status</th></tr></thead>
+                        <tbody>
+                            @foreach (var name in members)
+                            {
+                                var axis = axes.GetValueOrDefault(name); var slope = slopes.GetValueOrDefault(name);
+                                <tr>
+                                    <td>@name</td>
+                                    <td class="num">@(axis?.AxisDegrees is { } x ? $"{x:0.00}°" : "—")</td>
+                                    <td class="num">@(axis?.DeviationDegrees is { } d ? $"{d:+0.00;−0.00;0.00}°" : "—")</td>
+                                    <td class="num">@(slope?.Slope is { } k ? k.ToString("+0.00;−0.00;0.00") : "—")</td>
+                                    <td class="muted">@MemberStatus(name, axis, slope, changedMembers)</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+        </section>;
+    }
+    private static string MemberStatus(string name, WarpTomoAxisMember axis, WarpTomoHandMember slope, ISet<string> changed) =>
+        changed.Contains(name) ? "changed since the estimate"
+        : axis?.MissingReason is { Length: > 0 } axisMissing ? axisMissing
+        : slope?.MissingReason is { Length: > 0 } handMissing ? handMissing
+        : axis?.AxisDegrees == null && slope == null ? "aligning" : "member";
+
+    private RenderFragment BoundsLine(WarpTomoPickingStatus picking)
+    {
+        var (label, text, attention) = Bounds(picking);
+        return @<section class="settings-group wide bounds">
+            <header><h3>Score bounds</h3><span class="tag neutral">read-only</span></header>
+            <p class="@(attention ? "attention" : null)"><b>@label</b> · @text · <button class="link" @onclick="@(() => OpenView.InvokeAsync("Picking"))">Inspect picking ›</button></p>
+        </section>;
+    }
+
+    private RenderFragment TemplateCard(WarpTomoSettings editing, WarpTomoTemplateStatus status, ISet<string> changed, IReadOnlyDictionary<string, WarpTomoSettingIssue> issues,
+        IReadOnlyDictionary<string, ConflictLine> conflicts)
+    {
+        var tm = editing.TemplateMatching;
+        bool drafted = TemplateSettings.Any(changed.Contains);
+        var issue = TemplateSettings.Select(issues.GetValueOrDefault).FirstOrDefault(i => i != null);
+        var conflict = TemplateSettings.Select(conflicts.GetValueOrDefault).FirstOrDefault(c => c != null);
+        var prepared = status.Template;
+        return @<section class="template-card @(drafted ? "drafted" : null)" aria-label="Template">
+            <div class="template-head">
+                <div class="template-name">
+                    <b>@TemplateText(tm, status)</b>
+                    @if (tm.TemplateSource is { } source) { <span class="muted">@WarpTomoSetupCatalog.ChoiceLabel(source)</span> }
+                </div>
+                <FluentButton Appearance="ButtonAppearance.Outline" OnClick="@(() => _changingTemplate = !_changingTemplate)" aria-expanded="@(_changingTemplate ? "true" : "false")">Change template</FluentButton>
+            </div>
+            @if (prepared != null && status.Ready)
+            {
+                <div class="muted">@prepared.Name · @prepared.PixelSizeAngstrom.ToString("0.###") Å/px@(prepared.PixelSizeFromHeader ? " (map header)" : "") · @string.Join(" × ", prepared.DimensionsPx) px@(prepared.Flipped ? " · flipped" : "")</div>
+            }
+            <div class="template-status">
+                @if (status.Preparing) { <span><i class="dot running" aria-hidden="true"></i>Preparing</span> }
+                else if (!string.IsNullOrEmpty(status.Problem)) { <span class="issue-error">@status.Problem</span> }
+                else if (status.Ready) { <span><i class="dot ok" aria-hidden="true"></i>Ready</span> }
+                @if (issue != null) { <span class="@IssueClass(issue)">@issue.Message</span> }
+                @if (conflict != null)
+                {
+                    <span class="conflict-note">@conflict.Name applied meanwhile: @conflict.Applied @conflict.ByAt
+                        <button class="link" @onclick="@(() => KeepMine(conflict.Setting))">Keep mine</button>
+                        <button class="link" @onclick="@(() => RevertSetting(conflict.Setting))">Take theirs</button>
+                    </span>
+                }
+            </div>
+            @if (_changingTemplate)
+            {
+                <div class="template-picker">
+                    <div class="setting-row" data-setting="TemplateMatching.TemplateSource">
+                        <label>Template source</label>
+                        <div class="setting-control">
+                            <FluentSelect TOption="string" TValue="string" Items="@(new[] { "Emdb", "File", "JobOutput" })" OptionText="@(v => WarpTomoSetupCatalog.ChoiceLabel(typeof(WarpTomoTemplateSource), v))"
+                                          Value="@(tm.TemplateSource?.ToString() ?? "")" ValueChanged="@(v => Edit("TemplateMatching.TemplateSource", Enum.Parse<WarpTomoTemplateSource>(v)))" Placeholder="Choose" aria-label="Template source" />
+                        </div>
+                    </div>
+                    @switch (tm.TemplateSource)
+                    {
+                        case WarpTomoTemplateSource.Emdb:
+                            <div class="setting-row" data-setting="TemplateMatching.EmdbEntry"><label>EMDB entry</label><div class="setting-control wide"><DynamicComponent @key='@("template-emdb")' Type="typeof(UiEmdbEntryView)" Parameters="@(TemplateParameters(EmdbField, tm.EmdbEntry, "TemplateMatching.EmdbEntry"))" /></div></div>
+                            break;
+                        case WarpTomoTemplateSource.File:
+                            <div class="setting-row path-row" data-setting="TemplateMatching.TemplatePath"><label>Map file</label><div class="setting-control"><DynamicComponent @key='@("template-file")' Type="typeof(UiPathView)" Parameters="@(TemplateParameters(TemplateFileField, tm.TemplatePath, "TemplateMatching.TemplatePath"))" /></div></div>
+                            break;
+                        case WarpTomoTemplateSource.JobOutput:
+                            var outputs = TemplateOutputs().ToArray();
+                            <div class="setting-row" data-setting="TemplateMatching.TemplateJobId">
+                                <label>Job output</label>
+                                <div class="setting-control wide">
+                                    @if (outputs.Length == 0) { <span class="muted">No finished job in this space has a map list.</span> }
+                                    else
+                                    {
+                                        <FluentSelect TOption="TemplateOutput" TValue="string" Items="outputs" OptionText="@(o => o.Name)" OptionValue="@(o => OutputKey(o.JobId, o.Port, o.Index))"
+                                                      Value="@OutputKey(tm.TemplateJobId, tm.TemplatePort, tm.TemplateMapIndex)" ValueChanged="SetTemplateOutput" Placeholder="Choose" aria-label="Job output" />
+                                    }
+                                </div>
+                            </div>
+                            break;
+                    }
+                </div>
+            }
+            <div class="template-bounds">@BoundsLine(Session.Picking)</div>
+        </section>;
+    }
+}

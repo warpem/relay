@@ -1,0 +1,183 @@
+@using Refund.Services.WarpTomo
+@using Microsoft.JSInterop
+@using static Refund.Jobs.Ts.WarpTomo.WarpTomoSetupModel
+@* Setup's changes bar, at the bottom of every page: the draft's changes and what applying them does, with Revert and
+   Apply; without a draft, the last applied change and, while stopped, Start. *@
+@{
+    var impact = Setup.Impact; var primary = Primary(Setup, ExecutionActive, StartBlocked); var reestimate = Reestimate(Setup);
+}
+@if (Setup.Draft != null)
+{
+    var (items, more) = ChangeLines(impact.Changes);
+    bool problem = Setup.DraftProblem.Length > 0, refused = !problem && Setup.RunningRefusal.Length > 0, conflicted = Setup.Conflicts.Count > 0;
+    var shown = _confirm?.Impact ?? impact;
+    <div class="changes-bar @(problem ? "danger" : refused || conflicted ? "warning" : "dirty")" role="region" aria-label="Unapplied changes">
+        <div class="row row1">
+            <i class="tone-dot" aria-hidden="true"></i>
+            <span class="count" id="changes-count">@Count(impact.Changes.Count, "unapplied change")</span>
+            @if (problem) { <span class="summary issue-error" id="changes-impact">@Setup.DraftProblem</span> }
+            else if (conflicted) { <span class="summary" id="changes-impact">@ConflictsText(Setup.Conflicts.Count)</span> }
+            else if (refused) { <span class="summary" id="changes-impact">@Setup.RunningRefusal</span> }
+            else { <span class="summary" id="changes-impact">@ImpactSentence(shown)</span> }
+            <span class="actions">
+                @if (!problem && _confirm == null && impact.Redo.Count + impact.Discards.Count > 0)
+                {
+                    <FluentButton Appearance="ButtonAppearance.Outline" OnClick="@(() => _details = !_details)" aria-expanded="@(_details ? "true" : "false")">Details</FluentButton>
+                }
+                <FluentButton Appearance="ButtonAppearance.Outline" Disabled="Busy" OnClick="@(() => OnRevertAll.InvokeAsync())">Revert</FluentButton>
+                @if (reestimate != null)
+                {
+                    <FluentButton Id="setup-apply-reestimate" Appearance="ButtonAppearance.Outline" Disabled="@(Busy || reestimate.Blocked != null || _confirm != null)" Title="@reestimate.Blocked" OnClick="ConfirmReestimate">@reestimate.Label</FluentButton>
+                }
+                <FluentButton Id="setup-apply" Appearance="ButtonAppearance.Primary" Disabled="@(Busy || primary.Blocked != null || _confirm != null)" Title="@primary.Blocked" OnClick="@(() => Act(primary))">@primary.Label</FluentButton>
+            </span>
+        </div>
+        @if (conflicted)
+        {
+            <ul class="items conflicts" aria-label="Conflicts">
+                @foreach (var c in Setup.Conflicts.Select(Conflict))
+                {
+                    <li class="item conflict" data-setting="@c.Setting">
+                        <button class="item-main" @onclick="@(() => OnOpen.InvokeAsync(WarpTomoSetupCatalog.PageOf(c.Setting)))">
+                            <span class="item-path">@c.Name</span>
+                            <span class="item-change">yours <span class="new">@c.Mine</span> · applied <span class="old">@c.Applied</span> @c.ByAt</span>
+                        </button>
+                        <button class="link" @onclick="@(() => OnKeepMine.InvokeAsync(c.Setting))">Keep mine</button>
+                        <button class="link" @onclick="@(() => OnRevert.InvokeAsync(c.Setting))">Take theirs</button>
+                    </li>
+                }
+            </ul>
+        }
+        <ul class="items" aria-label="Changed settings">
+            @foreach (var item in items)
+            {
+                <li class="item" data-setting="@item.Setting">
+                    <button class="item-main" title="@item.ToString()" @onclick="@(() => OnOpen.InvokeAsync(item.Page))">
+                        <span class="item-path">@Title(item.Page) · @item.Label</span>
+                        <span class="item-change"><span class="old">@item.Before</span> → <span class="new">@item.After</span></span>
+                    </button>
+                    @if (Setup.RefusedSettings.Contains(item.Setting)) { <span class="tag amber">needs a stop</span> }
+                    <button class="revert" title="Revert" aria-label="@($"Revert {item.Label}")" @onclick="@(() => OnRevert.InvokeAsync(item.Setting))">↺</button>
+                </li>
+            }
+        </ul>
+        @if (more.Length > 0) { <div class="tail" id="changes-more">@more</div> }
+        @if ((_details || _confirm != null) && !problem)
+        {
+            <div class="details @(_confirm != null ? "confirm" : null)" role="@(_confirm != null ? "alertdialog" : "dialog")" aria-label="What applying does" tabindex="-1" @ref="_detailsRef" @onkeydown="DetailsKey">
+                <div class="details-head"><b>@(_confirm?.Label ?? primary.Label)</b><button class="close" aria-label="Close" @onclick="Close">×</button></div>
+                @if (shown.Redo.Count > 0)
+                {
+                    <table class="impact-table">
+                        <thead><tr><th scope="col">Redoes</th><th scope="col" class="num">Results</th><th scope="col">Lane</th></tr></thead>
+                        <tbody>
+                            @foreach (var r in RedoRows(shown)) { <tr><td>@r.Step</td><td class="num">@Count(r.Count, r.Tilts ? "tilt" : "series", r.Tilts ? "tilts" : "series")</td><td>@r.Lane</td></tr> }
+                        </tbody>
+                    </table>
+                }
+                @if (shown.Discards.Count > 0)
+                {
+                    <table class="impact-table">
+                        <thead><tr><th scope="col">Discards</th><th scope="col" class="num">Tasks</th><th scope="col">Lane</th></tr></thead>
+                        <tbody>
+                            @foreach (var d in shown.Discards) { <tr><td>@d.Task</td><td class="num">@d.Count.ToString("N0")</td><td>@d.Lane</td></tr> }
+                        </tbody>
+                    </table>
+                }
+                <dl class="impact-facts">
+                    @if (shown.ReplacedSeries > 0 && shown.ReexportedSeries > 0) { <dt>Exports anew</dt><dd id="impact-reexported">@Count(shown.ReexportedSeries, "series", "series")</dd> }
+                    @if (CheckpointText(shown.Checkpoint) is { } checkpoint) { <dt>Checkpoint</dt><dd>@checkpoint</dd> }
+                    @if (shown.KeepsScoreBounds) { <dt>Score bounds</dt><dd>kept, not applied: particle export waits until they are applied again in Inspect picking</dd> }
+                    @if (shown.RetrainsDenoiser) { <dt>Denoiser</dt><dd>trains anew</dd> }
+                    @if (shown.HeldSeries > 0) { <dt>Held</dt><dd>@Count(shown.HeldSeries, "series", "series") at the checkpoint</dd> }
+                    @if (shown.WaitingSeries > 0) { <dt>Waiting</dt><dd>@Count(shown.WaitingSeries, "series", "series") for the tomogram dimensions</dd> }
+                </dl>
+                @if (_confirm is { } confirm)
+                {
+                    <div class="details-actions">
+                        <FluentButton Appearance="ButtonAppearance.Subtle" OnClick="Close">Cancel</FluentButton>
+                        <FluentButton Id="setup-confirm" Appearance="ButtonAppearance.Primary" Disabled="Busy" OnClick="Confirm">@confirm.Label</FluentButton>
+                    </div>
+                }
+            </div>
+        }
+    </div>
+}
+else
+{
+    var last = Setup.History.LastOrDefault();
+    <div class="changes-bar" role="region" aria-label="Settings">
+        <div class="row row1">
+            <span class="clean-line" id="changes-clean">All settings applied@(last != null ? $" · last change {Age(DateTime.UtcNow - last.At)}" + (string.IsNullOrEmpty(last.By) ? "" : $" by {last.By}") : "")</span>
+            @if (Setup.History.Count > 0) { <button class="link" @onclick="@(() => OnOpen.InvokeAsync(WarpTomoSetupPage.History))">Applied changes ›</button> }
+            @if (primary != null)
+            {
+                <span class="actions"><FluentButton Appearance="ButtonAppearance.Primary" Disabled="@(Busy || primary.Blocked != null)" Title="@primary.Blocked" OnClick="@(() => Act(primary))">@primary.Label</FluentButton></span>
+            }
+        </div>
+        @if (primary?.Blocked is { Length: > 0 } blocked) { <div class="row muted">@blocked</div> }
+    </div>
+}
+
+@code {
+    [Parameter, EditorRequired] public WarpTomoSetupStatus Setup { get; set; }
+    [Parameter] public bool ExecutionActive { get; set; }
+    [Parameter] public string StartBlocked { get; set; }
+    [Parameter] public bool Busy { get; set; }
+    /// <summary>What "Apply and re-estimate" does, projected when the user asks for it.</summary>
+    [Parameter, EditorRequired] public Func<Task<WarpTomoImpact>> ReestimateImpact { get; set; }
+    /// <summary>The action, with the draft version whose impact the user was shown.</summary>
+    [Parameter] public EventCallback<(SetupAction Action, int Version)> OnAct { get; set; }
+    /// <summary>"Apply and re-estimate", with the draft version the user confirmed.</summary>
+    [Parameter] public EventCallback<int> OnReestimate { get; set; }
+    [Parameter] public EventCallback OnRevertAll { get; set; }
+    [Parameter] public EventCallback<string> OnRevert { get; set; }
+    [Parameter] public EventCallback<string> OnKeepMine { get; set; }
+    [Parameter] public EventCallback<WarpTomoSetupPage> OnOpen { get; set; }
+
+    /// <summary>An Apply the session asks about first: the impact shown, its confirm label, and the draft version it was projected from.</summary>
+    private sealed record Pending(WarpTomoImpact Impact, string Label, SetupAction Action, bool Reestimate, int Version);
+    private bool _details;
+    private Pending _confirm;
+    private ElementReference _detailsRef;
+    private bool _focus;
+
+    protected override void OnParametersSet()
+    {
+        if (Setup.Draft == null) _details = false;
+        if (_confirm != null && (Setup.Draft == null || Setup.DraftVersion != _confirm.Version)) _confirm = null;
+    }
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!_focus) return;
+        _focus = false;
+        try { await _detailsRef.FocusAsync(); } catch (JSException) { }
+    }
+
+    private Task Act(SetupAction action)
+    {
+        string label = action.Kind == ActionKind.Start ? null : ConfirmLabel(Setup.Impact) is { } confirm ? action.Kind == ActionKind.Apply ? confirm : action.Label : null;
+        if (label == null) return OnAct.InvokeAsync((action, Setup.DraftVersion));
+        _confirm = new(Setup.Impact, label, action, false, Setup.DraftVersion); _details = false; _focus = true;
+        return Task.CompletedTask;
+    }
+    private async Task ConfirmReestimate()
+    {
+        int version = Setup.DraftVersion;
+        var impact = await ReestimateImpact();
+        if (Setup.DraftVersion != version) return;
+        _confirm = new(impact, Reestimate(Setup).Label, null, true, version); _details = false; _focus = true;
+    }
+    private Task Confirm()
+    {
+        var c = _confirm; _confirm = null;
+        return c.Reestimate ? OnReestimate.InvokeAsync(c.Version) : OnAct.InvokeAsync((c.Action, c.Version));
+    }
+    private void Close() { _confirm = null; _details = false; }
+    private Task DetailsKey(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape") Close();
+        else if (e.Key == "Enter" && _confirm != null && !Busy) return Confirm();
+        return Task.CompletedTask;
+    }
+}

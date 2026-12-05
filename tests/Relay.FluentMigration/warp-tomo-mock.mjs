@@ -59,6 +59,209 @@ const fitsNarrow = async (label, selectors) => {
         assert.ok(box.x >= 0 && box.x + box.width <= 400 + 0.5, `${label}: ${selector} spans ${box.x}–${box.x + box.width} px`);
     }
 };
+// The header's lanes each keep their name on screen.
+const lanesFit = async label => {
+    for (const lane of ['Live', 'Heavy', 'Denoiser']) {
+        const control = page.locator(`.lanes [aria-label="${lane} workers"]`);
+        const box = await control.boundingBox();
+        assert.ok(box && box.x >= 0 && box.x + box.width <= 400.5, `${label}: the ${lane} lane spans ${box?.x}–${box && box.x + box.width} px`);
+        const name = control.locator('.lane-name');
+        assert.ok(await name.isVisible() && (await name.innerText()).trim() === lane, `${label}: the ${lane} lane lost its name`);
+    }
+};
+// Setup while processing runs: the input folder is refused; the template card shows the file and read-only score
+// bounds; an odd export box is an error and a slow one a hint; the box's draft shows in the bar with what applying does
+// and is applied; a TS CTF draft redoes series and is reverted; Re-estimate says what it does; the applied change is in
+// the history; lane shapes are locked; at 400 px, light and dark, nothing scrolls sideways.
+const setting = path => page.locator(`.setting-row[data-setting="${path}"]`);
+const rail = name => page.locator(`#rail-${name}`).click();
+const barText = () => page.locator('#changes-impact').innerText();
+const editNumber = async (path, value) => {
+    const input = setting(path).locator('input');
+    await input.fill(String(value));
+    await input.press('Tab');
+};
+const waitText = (selector, pattern, timeout = 15000) => page.waitForFunction(([s, p, f]) =>
+    new RegExp(p, f).test(document.querySelector(s)?.textContent.trim() ?? ''), [selector, pattern.source, pattern.flags], { timeout });
+async function setupWhileRunning() {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await tab('Setup');
+    await page.locator('.tomo-setup').waitFor();
+    await waitText('#changes-clean', /^All settings applied/);
+    const historyBefore = await page.evaluate(() => document.querySelector('#rail-History .entry-summary')?.textContent.match(/^(\d+) change/)?.[1] ?? '0').then(Number);
+
+    await rail('Input');
+    assert.equal(await setting('Input.MovieFolder').locator('.setting-note.locked').innerText(), 'Stop processing to change where the tilt movies are found.');
+    await shot('setup-input-running');
+    console.log('PASS: the movie folder is refused while running, with the reason');
+
+    // The template card: the launcher's map file, prepared from its header, and score bounds only Inspect picking sets.
+    await rail('TemplateMatching');
+    const card = page.locator('.template-card');
+    await page.waitForFunction(() => /Ready/.test(document.querySelector('.template-card .template-status')?.textContent ?? ''), null, { timeout: 120000 });
+    assert.match(await card.locator('.template-name').innerText(), /blob\.mrc/);
+    assert.match(await card.innerText(), /4 Å\/px \(map header\) · 16 × 16 × 16 px/);
+    const bounds = card.locator('.bounds');
+    assert.match(await bounds.locator('header').innerText(), /Score bounds\s*read-only/);
+    assert.match(await bounds.locator('p').innerText(), /^(None · particle export waits until they are applied|Applied · |Kept, not applied · )/);
+    assert.equal(await bounds.locator('input, fluent-number-field, fluent-text-input').count(), 0, 'The score bounds are editable in Setup');
+    await shot('setup-template');
+    console.log(`PASS: the template card reads "${(await card.locator('.template-name').innerText()).replace(/\s+/g, ' ')}", bounds "${await bounds.locator('p').innerText()}"`);
+
+    // The export box: an odd box is an error that blocks Apply and a slow even box a note.
+    await rail('ParticleExport');
+    assert.equal(await page.locator('#rail-ParticleExport .off-word').count(), 0, 'Particle export is off in the mock session');
+    const box = setting('ParticleExport.BoxPx');
+    const target = await box.locator('input').inputValue() === '242' ? 244 : 242;
+    await editNumber('ParticleExport.BoxPx', 241);
+    await waitText('#changes-count', /^1 unapplied change$/);
+    await waitText('#changes-impact', /^The box must be an even number of pixels; 241 is not\.$/);
+    assert.equal(await page.locator('.changes-bar.danger').count(), 1, 'An invalid draft does not mark the bar');
+    assert.notEqual(await page.locator('#setup-apply').getAttribute('disabled'), null, 'Apply is enabled for an odd box');
+    assert.match(await box.locator('.setting-note.issue-error').innerText(), /must be an even number/);
+    await shot('setup-export-odd');
+    await editNumber('ParticleExport.BoxPx', target);
+    await waitText('.setting-row[data-setting="ParticleExport.BoxPx"] .setting-note', new RegExp(`^A box of ${target} px is slow to Fourier transform; \\d+ px is not`));
+    await waitText('#changes-count', /^1 unapplied change$/);
+    assert.equal((await page.locator('#setup-apply').innerText()).trim(), 'Apply');
+    assert.match(await page.locator('.changes-bar .item[data-setting="ParticleExport.BoxPx"]').innerText(), new RegExp(`Particle export · Box size[\\s\\S]*→ ${target} px`));
+    console.log(`PASS: the export box draft reads: ${await barText()}`);
+    await shot('setup-export-draft');
+    await page.locator('#setup-apply').click();
+    await waitText('#changes-clean', /^All settings applied · last change just now/);
+    assert.equal(await box.locator('input').inputValue(), String(target));
+    console.log(`PASS: export box ${target} px applied while running; 241 was refused`);
+
+    // A TS CTF limit redoes the series with a CTF: the bar names them, its details list the steps; Apply asks first,
+    // listing them; then Cancel and Revert.
+    await rail('SeriesCtf');
+    const limit = setting('SeriesCtf.HighResolutionAngstrom').locator('input');
+    const limitBefore = await limit.inputValue();
+    await editNumber('SeriesCtf.HighResolutionAngstrom', Number(limitBefore) + 0.5);
+    await waitText('#changes-impact', /redoes \d+ series from TS CTF/i);
+    assert.equal((await page.locator('#setup-apply').innerText()).trim(), 'Apply');
+    assert.ok(await page.locator('#rail-SeriesCtf .redo-count').count() === 1, 'The rail does not count what TS CTF redoes');
+    await button(page.locator('.changes-bar'), 'Details').click();
+    assert.match(await page.locator('.changes-bar .details').innerText(), /TS CTF/);
+    await shot('setup-tsctf-draft');
+    await page.locator('#setup-apply').click();
+    await page.locator('#setup-confirm').waitFor();
+    assert.match((await page.locator('#setup-confirm').innerText()).trim(), /^Apply and redo \d+ series$/);
+    await shot('setup-tsctf-confirm');
+    console.log(`PASS: a TS CTF draft asks "${(await page.locator('#setup-confirm').innerText()).trim()}": ${await barText()}`);
+    await button(page.locator('.changes-bar .details'), 'Cancel').click();
+    await page.locator('#setup-confirm').waitFor({ state: 'detached' });
+    await button(page.locator('.changes-bar'), 'Revert').click();
+    await waitText('#changes-clean', /^All settings applied/);
+    assert.equal(await limit.inputValue(), limitBefore);
+    console.log('PASS: Revert dropped the draft');
+
+    await page.locator('.changes-bar .link', { hasText: 'Applied changes' }).click();
+    const latest = page.locator('.history > li').first();
+    await latest.waitFor();
+    assert.equal(await page.locator('.history > li').count(), historyBefore + 1);
+    assert.match(await latest.innerText(), new RegExp(`Box size[\\s\\S]*${target} px`));
+    await shot('setup-history');
+    console.log('PASS: the applied export box leads the history');
+
+    // Re-estimate says what it does, from the session, before it does it.
+    await rail('Checkpoint');
+    const reestimate = button(page.locator('.setup-page-header'), 'Re-estimate');
+    await reestimate.waitFor({ timeout: 120000 });
+    await reestimate.click();
+    const confirm = page.locator('#reestimate-confirm');
+    await confirm.waitFor();
+    assert.match(await confirm.innerText(), /(estimated anew|estimated again)/);
+    assert.match(await confirm.innerText(), /\d+ series/);
+    await shot('setup-reestimate-confirm');
+    console.log(`PASS: Re-estimate asks: ${(await confirm.locator('span').first().innerText()).trim()}`);
+    await button(confirm, 'Cancel').click();
+    await confirm.waitFor({ state: 'detached' });
+    assert.match(await page.locator('#checkpoint-phase').innerText(), /^(collecting \d+ of \d+|estimating|settled|defocus handedness re-estimating|known from the settings)$/);
+
+    await rail('Lanes');
+    await page.locator('.lanes-table').waitFor();
+    assert.match(await page.locator('.setup-now.locked').innerText(), /^Stop processing to change a lane's queue or worker shape/);
+    assert.ok(await page.locator('.lanes-table [aria-label="Heavy GPU memory (GB)"]').evaluate(e => e.matches(':disabled')), 'A lane shape is editable while running');
+    assert.deepEqual(await page.locator('.lanes-table thead th:not(:first-child)').allInnerTexts().then(t => t.map(x => x.trim()).filter(Boolean)), ['Live', 'Heavy', 'Denoiser']);
+    await shot('setup-lanes-running');
+
+    // About 400 px, light and dark, with a draft in the bar.
+    const narrowSetup = async mode => {
+        await page.setViewportSize({ width: 400, height: 900 });
+        await rail('ParticleExport');
+        await editNumber('ParticleExport.BoxPx', target === 242 ? 256 : 240);
+        await page.locator('#changes-count').waitFor();
+        await page.waitForTimeout(400);
+        await fitsNarrow(`setup ${mode}`, ['.setup-rail', '.setup-page-header', '#changes-count', '#setup-apply', '.lanes']);
+        await lanesFit(`setup ${mode}`);
+        await shot(`setup-400${mode ? '-' + mode : ''}`);
+        await button(page.locator('.changes-bar'), 'Revert').click();
+        await waitText('#changes-clean', /^All settings applied/);
+        await rail('Lanes');
+        await page.waitForTimeout(300);
+        await fitsNarrow(`setup lanes ${mode}`, ['.setup-page-header', '.lanes-table-wrap']);
+        await shot(`setup-lanes-400${mode ? '-' + mode : ''}`);
+        await page.setViewportSize({ width: 1440, height: 900 });
+    };
+    const rightPanel = title => page.locator(`fluent-button[title="${title} right panel"]`);
+    if (await rightPanel('Collapse').count()) await rightPanel('Collapse').click();
+    await narrowSetup('');
+    await page.locator('#Theme').click();
+    await page.waitForTimeout(400);
+    await narrowSetup('dark');
+    await page.locator('#Theme').click();
+    console.log('PASS: Setup fits 400 px in light and dark');
+    assert.equal(await page.locator('.action-error').count(), 0, 'A Setup command failed');
+}
+
+// Stopped, so nothing moves: two viewers each edit a setting and both edits stay; the draft's confirm names exactly the
+// series whose results it replaces (those with a TS CTF), the details the series exported anew; Apply then applies it.
+async function exactRedo() {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await tab('Series');
+    await page.locator('.status-chips [data-filter="all"]').click();
+    await page.waitForTimeout(300);
+    const withStep = title => page.locator('.series-table tbody tr').filter({ has: page.locator(`.dot[title="${title}"]`) }).count();
+    const replaced = await withStep('TS CTF · done'), exported = await withStep('Particle export · done');
+    assert.ok(replaced > 0, 'No series has a TS CTF');
+
+    await tab('Setup');
+    await page.locator('.tomo-setup').waitFor();
+    await waitText('#changes-clean', /^All settings applied/);
+    const other = await context.newPage();
+    await other.goto(page.url());
+    await other.locator('.workspace-nav').getByRole('button', { name: /^Setup/ }).click();
+    await other.locator('.tomo-setup').waitFor();
+    await other.locator('#rail-SeriesCtf').click();
+    await rail('ParticleExport');
+    const boxBefore = Number(await setting('ParticleExport.BoxPx').locator('input').inputValue() || 0);
+    const limitInput = other.locator('.setting-row[data-setting="SeriesCtf.HighResolutionAngstrom"] input');
+    const limitBefore = Number(await limitInput.inputValue());
+    await Promise.all([
+        editNumber('ParticleExport.BoxPx', boxBefore === 256 ? 240 : 256),
+        limitInput.fill(String(limitBefore + 0.5)).then(() => limitInput.press('Tab'))
+    ]);
+    await waitText('#changes-count', /^2 unapplied changes$/);
+    await other.waitForFunction(() => document.querySelector('#changes-count')?.textContent.trim() === '2 unapplied changes');
+    await other.close();
+    console.log('PASS: two viewers\' edits of different settings both stay in the draft');
+
+    await page.locator('#setup-apply').click();
+    await page.locator('#setup-confirm').waitFor();
+    assert.equal((await page.locator('#setup-confirm').innerText()).trim(), `Apply and redo ${replaced} series`);
+    assert.match(await barText(), new RegExp(`^Redoes ${replaced} series from TS CTF`));
+    const details = page.locator('.changes-bar .details');
+    if (exported > 0) assert.equal((await details.locator('#impact-reexported').innerText()).trim(), `${exported} series`);
+    else assert.equal(await details.locator('#impact-reexported').count(), 0);
+    await shot('setup-exact-confirm');
+    console.log(`PASS: the confirm reads "Apply and redo ${replaced} series" for ${replaced} series with a TS CTF; ${exported} exported anew`);
+    await page.locator('#setup-confirm').click();
+    await waitText('#changes-clean', /^All settings applied · last change just now/);
+    assert.equal(await page.locator('.action-error').count(), 0, 'The confirmed Apply failed');
+    console.log('PASS: the confirmed draft applied');
+}
+
 try {
     const login = await context.request.post(new URL('/process-login', url).href,
         { form: { Username: config.username, Password: config.password } });
@@ -67,11 +270,13 @@ try {
     await page.locator('.study-page .session-header').waitFor();
     assert.deepEqual(await page.locator('.workspace-nav .tab').allInnerTexts().then(t => t.map(x => x.replace(/\s*\d[\d,]*$/, '').trim())),
         ['Setup', 'Overview', 'Series', 'Gallery', 'Inspect picking', 'Exports']);
-    // Template matching is off in the mock session: Inspect picking is the one disabled tab, and says why.
-    assert.equal(await page.locator('.workspace-nav .tab.disabled').innerText(), 'Inspect picking');
-    await tab('Inspect picking');
-    assert.match(await page.locator('.tab-popover').innerText(), /Template matching is off/);
-    await tab('Inspect picking');
+    // Until a tomogram has template-matching scores, Inspect picking is the one disabled tab, and says why.
+    if (await page.locator('.workspace-nav .tab.disabled').count()) {
+        assert.equal(await page.locator('.workspace-nav .tab.disabled').innerText(), 'Inspect picking');
+        await tab('Inspect picking');
+        assert.match(await page.locator('.tab-popover').innerText(), /^No template/);
+        await tab('Inspect picking');
+    }
     for (const lane of ['Live', 'Heavy', 'Denoiser'])
         assert.equal(await page.locator(`.lanes [aria-label="${lane} workers"]`).count(), 1, `${lane} lane control missing`);
     if ((await page.locator('#processing-toggle').innerText()).includes('Stop')) {
@@ -137,6 +342,8 @@ try {
         await page.waitForFunction(n => document.querySelector('.lanes [aria-label="Live workers"] .lane-figure')?.textContent.trim().endsWith('/' + n), before);
         assert.equal((await laneFigure('Heavy')).split('/').pop(), heavy, 'Resizing Live changed Heavy');
         console.log(`PASS: running Live lane resized up and down; Heavy stayed at ${heavy}`);
+
+        await setupWhileRunning();
 
         // Wide enough for the table beside the selected series' detail (narrower, the detail replaces the table).
         await page.setViewportSize({ width: 1920, height: 1000 });
@@ -227,13 +434,7 @@ try {
             await detail.locator('fluent-button[title="Close the series"]').click();
             await page.waitForTimeout(300);
             await fitsNarrow(`${label} table`, ['.stage-selector', '.status-chips', '.match-count']);
-            const lanes = await page.locator('.lanes').boundingBox();
-            assert.ok(lanes.height <= 44, `${label}: the lanes take ${lanes.height} px`);
-            await tab('Inspect picking');
-            const popover = await page.locator('.tab-popover').boundingBox();
-            assert.ok(popover && popover.x >= 0 && popover.x + popover.width <= 400.5, `${label}: the tab popover spans ${popover?.x}–${popover && popover.x + popover.width} px`);
-            await shot(`popover-400${mode}`);
-            await tab('Inspect picking');
+            await lanesFit(label);
             await tab('Series');
             await shot(`table-400${mode}`);
             console.log(`PASS: ${label} fits 400 px`);
@@ -250,9 +451,14 @@ try {
         await page.setViewportSize({ width: 1920, height: 1000 });
         await page.locator('#Theme').click();
 
+        // With tomograms matched, Inspect picking opens.
+        await page.waitForFunction(() => !document.querySelector('.workspace-nav .tab.disabled'), null, { timeout: 120000 });
+        console.log('PASS: Inspect picking is enabled once tomograms have scores');
+
         await page.locator('#processing-toggle').click();
         await waitPaused();
         console.log('PASS: stopped through the normal Relay lifecycle');
+        await exactRedo();
         assert.deepEqual(errors, []);
     }
 } catch (error) {

@@ -6,17 +6,8 @@
 /// 
 /// HEALPix is used in cryo-EM processing for efficient and uniform angular sampling on the sphere, 
 /// particularly for defining the angular search space in classification and refinement jobs.
-/// The sampling orders translate to specific angular increments:
-/// - Order 0: 60° (coarsest)
-/// - Order 1: 30°
-/// - Order 2: 15°
-/// - Order 3: 7.5° (default for initial alignment)
-/// - Order 4: 3.7°
-/// - Order 5: 1.8° (standard for local searches)
-/// - Order 6: 0.9° (finer sampling for high-symmetry structures)
-/// - Order 7: 0.5°
-/// - Order 8: 0.2°
-/// - Order 9: 0.1° (finest)
+/// Each order halves the angular step, from 60° at order 0 (see <see cref="Angle"/>): 7.5° at order 3, the default for
+/// initial alignment, and 1.875° at order 5, the standard for local searches.
 /// 
 /// Higher HEALPix orders provide finer angular sampling but increase computational requirements.
 /// 
@@ -43,4 +34,10 @@ public class UiHealpix : UiFieldBase
         : base(cliName, label, helpText, isAdvanced)
     {
     }
+
+    /// <summary>The finest order offered.</summary>
+    public int MaxOrder { get; init; } = 9;
+
+    /// <summary>The angular step of a HEALPix order: 60° halved per order, "7.5°".</summary>
+    public static string Angle(int order) => $"{60m / (1 << order):0.###}°";
 }

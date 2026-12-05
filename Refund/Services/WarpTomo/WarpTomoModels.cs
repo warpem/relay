@@ -94,11 +94,13 @@ public sealed record WarpTomoSessionSummary(int Tilts, int Processed, int Pendin
 /// <summary>A series with a failed step: its number and name, and the first step that failed (a <see cref="WarpTomoStep.Key"/>).</summary>
 public sealed record WarpTomoSeriesFailure(int Number, string Series, string Step);
 
+/// <remarks>A state saved before the draft was kept as edits has its settings in <see cref="Draft"/>; they are read as edits.</remarks>
 internal sealed record WarpTomoState(int Schema, WarpTomoSettings Settings, IReadOnlyList<WarpTomoTilt> Tilts,
     IReadOnlyList<WarpTomoMdoc> Mdocs, ReferenceRevision GainRevision, ReferenceRevision DefectsRevision,
     DateTime? LastInputAt, DateTime? LastResultAt, string ModelPath, int Model, int ModelRedoFloor, PendingTraining PendingTraining,
     ulong ModelKey, int LastTrainingCount, int ModelDroppedBelow, IReadOnlyList<WarpTomoSeries> Series, WarpTomoCheckpointState Checkpoint,
-    WarpTomoTemplate Template = null, WarpTomoPickingState Picking = null, IReadOnlyList<WarpTomoAppliedChange> History = null, WarpTomoSettings Draft = null);
+    WarpTomoTemplate Template = null, WarpTomoPickingState Picking = null, IReadOnlyList<WarpTomoAppliedChange> History = null, WarpTomoSettings Draft = null,
+    IReadOnlyList<WarpTomoDraftEdit> DraftEdits = null);
 
 /// <summary>
 /// The denoiser as published: its newest version (0 before the first) and whether its model file is there to denoise
@@ -157,9 +159,20 @@ public sealed record WarpTomoAxisMember(string Series, double? AxisDegrees, doub
 /// <summary>
 /// A defocus handedness estimate: <see cref="Flipped"/> null when undecided; the pooled slope k with its standard error
 /// and how many usable members agree with its sign. <see cref="Inputs"/> is the fingerprint of the members' data it was
-/// made from.
+/// made from. <see cref="Members"/> holds each member's own slope; an estimate saved before they were kept has none.
 /// </summary>
-public sealed record WarpTomoHandednessEstimate(bool? Flipped, double? Slope, double? SlopeStandardError, int? AgreeingMembers, int UsableMembers, ulong Inputs);
+public sealed record WarpTomoHandednessEstimate(bool? Flipped, double? Slope, double? SlopeStandardError, int? AgreeingMembers, int UsableMembers, ulong Inputs,
+    IReadOnlyList<WarpTomoHandMember> Members = null)
+{
+    // The members compare by value, so an estimate equals itself reloaded.
+    public bool Equals(WarpTomoHandednessEstimate other) => other is not null && (Flipped, Slope, SlopeStandardError, AgreeingMembers, UsableMembers, Inputs)
+        == (other.Flipped, other.Slope, other.SlopeStandardError, other.AgreeingMembers, other.UsableMembers, other.Inputs)
+        && (Members ?? []).SequenceEqual(other.Members ?? []);
+    public override int GetHashCode() => HashCode.Combine(Flipped, Slope, SlopeStandardError, AgreeingMembers, UsableMembers, Inputs, Members?.Count ?? 0);
+}
+
+/// <summary>A member's part of the defocus handedness estimate: its own slope k, null with why it has none ("" otherwise).</summary>
+public sealed record WarpTomoHandMember(string Series, double? Slope, string MissingReason);
 
 [JsonConverter(typeof(JsonStringEnumConverter<WarpTomoCheckpointPhase>))]
 public enum WarpTomoCheckpointPhase

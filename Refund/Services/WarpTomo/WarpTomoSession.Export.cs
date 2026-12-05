@@ -44,17 +44,18 @@ public sealed partial class WarpTomoSession
         return options.GetProcessingTomoParticleExport(spec.PixelAngstrom, spec.DiameterAngstrom, spec.BoxPx, !spec.TiltSeries, spec.Raw, false, spec.MaxTilts, spec.Raw);
     }
     /// <summary>What keeps particle export from running with these settings; null when nothing does, or it is off.</summary>
-    internal static string ParticleExportProblem(WarpTomoSettings s)
+    internal static string ParticleExportProblem(WarpTomoSettings s) => ParticleExportIssues(s).FirstOrDefault()?.Message;
+    private static IEnumerable<WarpTomoSettingIssue> ParticleExportIssues(WarpTomoSettings s)
     {
         var e = s.ParticleExport;
-        if (StageOff(s, "export")) return null;
+        if (StageOff(s, "export")) yield break;
         decimal target = s.Microscope.TargetPixelSizeAngstrom!.Value;
-        if (e.OutputPixelSizeAngstrom < target) return $"The particle export pixel size must be at least the binned pixel size, {target:0.###} Å.";
-        if (e.DiameterAngstrom is <= 0) return "The particle diameter must be positive.";
-        if (ParticleExportRules.BoxProblem(ParticleExportSpec(s).BoxPx) is { } box) return box;
-        if (e.MaxTilts is < 1) return "Particle export uses at least one tilt.";
-        if (e.MaxMissingTilts < 0) return "The maximum missing tilts cannot be negative.";
-        return null;
+        if (e.OutputPixelSizeAngstrom < target)
+            yield return new("ParticleExport.OutputPixelSizeAngstrom", WarpTomoIssueKind.Error, $"The particle export pixel size must be at least the binned pixel size, {target:0.###} Å.");
+        if (e.DiameterAngstrom is <= 0) yield return new("ParticleExport.DiameterAngstrom", WarpTomoIssueKind.Error, "The particle diameter must be positive.");
+        else if (e.OutputPixelSizeAngstrom >= target && ParticleExportRules.BoxProblem(ParticleExportSpec(s).BoxPx) is { } box) yield return new("ParticleExport.BoxPx", WarpTomoIssueKind.Error, box);
+        if (e.MaxTilts is < 1) yield return new("ParticleExport.MaxTilts", WarpTomoIssueKind.Error, "Particle export uses at least one tilt.");
+        if (e.MaxMissingTilts < 0) yield return new("ParticleExport.MaxMissingTilts", WarpTomoIssueKind.Error, "The maximum missing tilts cannot be negative.");
     }
     /// <summary>A note on the export box that Fourier transforms are slow for; null otherwise.</summary>
     internal static string ParticleExportHint(WarpTomoSettings s) => StageOff(s, "export") || ParticleExportProblem(s) != null ? null : ParticleExportRules.BoxHint(ParticleExportSpec(s).BoxPx);

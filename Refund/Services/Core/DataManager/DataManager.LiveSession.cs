@@ -186,7 +186,7 @@ public partial class DataManager
                 sessionJob.KeepSettings(session);
                 sessionJob.UseWorkerPool = true;
                 var first = sessionJob.WorkerLanes[0];
-                sessionJob.ConfigureLane(first.Name, poolQueueId, poolSize, first.ProcessesPerWorker, first.MemoryPerProcessGb);
+                sessionJob.ConfigureLane(first.Name, poolQueueId, poolSize, first.ProcessesPerWorker, first.MemoryPerProcessGb, first.GpuMemoryGb);
             });
             EnsureJobInputsValid(sessionJob);
             return lease;
@@ -252,26 +252,27 @@ public partial class DataManager
 
     /// <summary>
     /// Sets the worker setup of lane <paramref name="lane"/> (null: the first) while processing is stopped. A later lane
-    /// without a queue of its own (<paramref name="poolQueueId"/> null) uses the first lane's.
+    /// without a queue of its own (<paramref name="poolQueueId"/> null) uses the first lane's; a null
+    /// <paramref name="gpuMemoryGb"/> keeps the GPU memory each worker asks for.
     /// </summary>
     public async Task ConfigureLiveSessionWorkers(ReadOnlyUser user, ReadOnlyLiveSessionJob job,
-        int? poolQueueId, int poolSize, int perDevice, int memoryPerWorker, string lane = null)
+        int? poolQueueId, int poolSize, int perDevice, int memoryPerWorker, string lane = null, int? gpuMemoryGb = null)
     {
         await ExecuteWithLock(() =>
         {
             var (actor, sessionJob) = ResolveWritableLiveSession(user, job);
             EnsureLiveSessionStopped(sessionJob);
             var target = sessionJob.Lane(lane);
-            if (poolSize < target.MinimumWorkers || perDevice < 1 || memoryPerWorker < 1)
+            if (poolSize < target.MinimumWorkers || perDevice < 1 || memoryPerWorker < 1 || gpuMemoryGb < 1)
                 throw new ArgumentOutOfRangeException(nameof(poolSize), "Worker resources must be positive.");
             if (poolQueueId == null && target != sessionJob.WorkerLanes[0])
             {
-                _dataRepository.UpdateJob(actor, sessionJob, _ => sessionJob.ConfigureLane(target.Name, null, poolSize, perDevice, memoryPerWorker));
+                _dataRepository.UpdateJob(actor, sessionJob, _ => sessionJob.ConfigureLane(target.Name, null, poolSize, perDevice, memoryPerWorker, gpuMemoryGb));
                 return Task.CompletedTask;
             }
             if (poolQueueId is not { } queueId || ResolveQueue(queueId) is not Refund.JobQueues.ClusterQueue queue || queue.IsManaged || !queue.QueueType.HasFlag(JobQueueType.GPU))
                 throw new InvalidOperationException("Select an external scheduler queue.");
-            _dataRepository.UpdateJob(actor, sessionJob, _ => sessionJob.ConfigureLane(target.Name, queueId, poolSize, perDevice, memoryPerWorker));
+            _dataRepository.UpdateJob(actor, sessionJob, _ => sessionJob.ConfigureLane(target.Name, queueId, poolSize, perDevice, memoryPerWorker, gpuMemoryGb));
             return Task.CompletedTask;
         });
         await JobUpdated.InvokeHierarchy(job, GroupName.JobHierarchy(job.Space.Project.Id, job.Space.Id, job.Id));

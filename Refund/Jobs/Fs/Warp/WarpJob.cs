@@ -54,9 +54,10 @@ public class WarpJob : LiveSessionJob
     // One lane on the job's own pool fields: its queue folder is tasks, its logs logs.
     protected override IReadOnlyList<LiveSessionLane> DeclareLanes() =>
         [new(WorkerGroupDefinition.SinglePoolName, "", PoolQueueId, NGpus, 1, PerDevice, MemoryPerWorker, WorkerGpuMemoryGb)];
-    internal override void ConfigureLane(string lane, int? queueId, int workers, int processesPerWorker, int memoryPerProcessGb)
+    internal override void ConfigureLane(string lane, int? queueId, int workers, int processesPerWorker, int memoryPerProcessGb, int? gpuMemoryGb)
     {
-        Lane(lane);
+        if (Lane(lane).GpuMemoryGb is var fixedMemory && gpuMemoryGb is { } memory && memory != fixedMemory)
+            throw new ArgumentException($"The workers ask for {fixedMemory} GB of GPU memory.", nameof(gpuMemoryGb));
         PoolQueueId = queueId ?? throw new ArgumentNullException(nameof(queueId)); NGpus = workers;
         PerDevice = processesPerWorker; MemoryPerWorker = memoryPerProcessGb;
     }

@@ -34,11 +34,10 @@
     .telemetry { order: 3; flex-basis: 100%; padding-top: var(--w-space-s); border-top: 1px solid var(--w-rule); }
     .worker-controls { margin-left: auto; }
 }
-/* Narrow: the lanes keep one compact row, scrolling inside it if they must (the row's own minimum width would otherwise
-   widen the header). */
+/* Narrow: the lanes keep their names and wrap onto further rows instead of widening the header. */
 @container (max-width: 640px) {
-    .worker-controls { min-width: 0; }
-    .lanes { gap: var(--w-space-xs); max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+    .worker-controls { min-width: 0; flex-wrap: wrap; }
+    .lanes { gap: var(--w-space-xs); flex-wrap: wrap; min-width: 0; }
 }
 
 /* ---------- Workspace tabs ---------- */
@@ -79,3 +78,4 @@ main.workspace { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direc
 .warp ::deep .readings dt { font-size: var(--w-text-s); color: var(--w-muted); }
 .warp ::deep .readings dd { margin: 0; font-weight: 600; white-space: nowrap; }
 .warp ::deep .readings dd span { font-weight: 400; color: var(--w-muted); }
+.tab-draft { min-width: 16px; height: 16px; margin-left: 4px; padding: 0 4px; box-sizing: border-box; border-radius: 8px; background: var(--w-warn-bg); color: var(--w-warn); box-shadow: inset 0 0 0 1px var(--w-warn-line); font-size: var(--w-text-s); font-weight: 600; line-height: 16px; }

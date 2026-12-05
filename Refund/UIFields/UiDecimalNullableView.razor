@@ -6,7 +6,7 @@
                    Class="borderless"
                    @bind-Value:get="ValueT" @bind-Value:set="SetValueTAsync"
                    Style="width: 100%"
-                   Placeholder="No value"
+                   Placeholder="@(FieldDescriptionT?.Placeholder ?? "No value")"
                    Min="@(FieldDescriptionT.Min.ToString(CultureInfo.InvariantCulture))"
                    Max="@(FieldDescriptionT.Max.ToString(CultureInfo.InvariantCulture))"
                    Step="@(FieldDescriptionT.StepSize.ToString(CultureInfo.InvariantCulture))"

@@ -2,7 +2,8 @@
 """Run actual Relay + disk queue + WarpWorker2 in an isolated workspace: --mock workers on synthetic movies by
 default, or real GPU workers on a real movie folder with --settings (a JSON file of Warp settings overrides, kept
 outside the repository because it names data locations). With --tomo, a Warp Tomo session on --mock workers takes
-synthetic tilt series: their tilt movies and a growing mdoc each, written over time."""
+synthetic tilt series: their tilt movies and a growing mdoc each, written over time, matched against a synthetic
+template file and exported as particles."""
 from __future__ import annotations
 import argparse
 import array
@@ -60,20 +61,25 @@ def rpc(state, operation, **values):
     return reply['result']
 
 
-def write_movie(path, index, size=256, frames=4):
-    """Valid little-endian float MRC; input only, never fabricated processing results."""
+def mrc_header(nx, ny, nz, pixel, minimum, maximum, label):
+    """A little-endian float MRC header for an nx × ny × nz map at pixel Å/px."""
     header = bytearray(1024)
-    struct.pack_into('<4i', header, 0, size, size, frames, 2)
-    struct.pack_into('<3i', header, 28, size, size, frames)
-    struct.pack_into('<3f', header, 40, size * 2., size * 2., frames * 2.)
+    struct.pack_into('<4i', header, 0, nx, ny, nz, 2)
+    struct.pack_into('<3i', header, 28, nx, ny, nz)
+    struct.pack_into('<3f', header, 40, nx * pixel, ny * pixel, nz * pixel)
     struct.pack_into('<3f', header, 52, 90., 90., 90.)
     struct.pack_into('<3i', header, 64, 1, 2, 3)
-    struct.pack_into('<3f', header, 76, -2., 2., 0.)
+    struct.pack_into('<3f', header, 76, minimum, maximum, 0.)
     header[208:212] = b'MAP '
     header[212:216] = b'DD\0\0'
     struct.pack_into('<i', header, 220, 1)
-    label = b'MOCK development input; synthetic data, no scientific interpretation'
     header[224:224 + len(label)] = label
+    return header
+
+
+def write_movie(path, index, size=256, frames=4):
+    """Valid little-endian float MRC; input only, never fabricated processing results."""
+    header = mrc_header(size, size, frames, 2., -2., 2., b'MOCK development input; synthetic data, no scientific interpretation')
     plane = array.array('f', (math.sin(x * .093 + index) * math.cos(y * .071) + .3 * math.sin(x * .31 + y * .17) for y in range(size) for x in range(size)))
     if sys.byteorder != 'little':
         plane.byteswap()
@@ -83,6 +89,19 @@ def write_movie(path, index, size=256, frames=4):
         for _ in range(frames):
             plane.tofile(stream)
     temporary.replace(path)
+
+
+def write_template(path, size=16, pixel=4.):
+    """A synthetic template map: a Gaussian blob, off centre in X so it has a handedness, as a little-endian float MRC."""
+    header = mrc_header(size, size, size, pixel, 0., 1., b'MOCK development template; synthetic data')
+    c = (size - 1) / 2
+    volume = array.array('f', (math.exp(-((x - c - 2) ** 2 + (y - c) ** 2 + (z - c) ** 2) / 12) for z in range(size) for y in range(size) for x in range(size)))
+    if sys.byteorder != 'little':
+        volume.byteswap()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open('wb') as stream:
+        stream.write(header)
+        volume.tofile(stream)
 
 
 # Dose-symmetric acquisition order around 0°, in degrees.
@@ -342,9 +361,12 @@ def run(args, state):
     relay = None
     try:
         if not (state / 'bootstrap-result.json').exists():
+            template = state / 'template' / 'blob.mrc'
+            if args.tomo:
+                write_template(template)
             save_json(state / 'bootstrap.json', dict(state=str(state), schedulerCommand=command, username=metadata['username'], password=metadata['password'],
                                                      settings=settings, pool=dict(size=args.pool, perDevice=args.per_device),
-                                                     tomo=dict(tilts=args.tilts, minimumTilts=minimum_tilts(args.tilts)) if args.tomo else None))
+                                                     tomo=dict(tilts=args.tilts, minimumTilts=minimum_tilts(args.tilts), template=str(template)) if args.tomo else None))
             seeder = repo / 'scripts' / 'warp-dev' / 'Seeder' / 'Seeder.csproj'
             subprocess.run([dotnet, 'build', str(seeder), '-o', str(state / 'build'), '-p:RelayBuildDir=' + str(build), '-p:BaseIntermediateOutputPath=' + str(state / 'build' / 'obj') + '/', '--nologo', '-v', 'minimal'], check=True)
             subprocess.run([dotnet, 'exec', '--runtimeconfig', str(build / 'Relay.runtimeconfig.json'), '--depsfile', str(build / 'Relay.deps.json'), str(state / 'build' / 'Seeder.dll'), str(build), str(state / 'bootstrap.json')], cwd=state, env=supervisor.env, check=True)

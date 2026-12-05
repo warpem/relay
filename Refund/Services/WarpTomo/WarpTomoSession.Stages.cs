@@ -41,7 +41,8 @@ public sealed partial class WarpTomoSession
         "export" => ["ctf"],
         _ => throw new ArgumentOutOfRangeException(nameof(stage))
     };
-    private static bool StageOff(WarpTomoSettings s, string stage) =>
+    /// <summary>Whether the settings leave the series stage out.</summary>
+    internal static bool StageOff(WarpTomoSettings s, string stage) =>
         stage == "miss" && !s.MissAlignment.Enabled || stage == "denoise" && !s.Denoising.Enabled || stage == "match" && !s.TemplateMatching.Enabled
         || stage == "export" && (!s.ParticleExport.Enabled || !s.TemplateMatching.Enabled);
     private static StageChain SeriesChain(WarpTomoSettings s) =>
@@ -57,7 +58,7 @@ public sealed partial class WarpTomoSession
     /// <summary>The files a series task's stages leave, which the session checks for; the denoised ones are its version's, "" without denoising.</summary>
     internal sealed record SeriesOutputs(string MissResult, string Tomogram, string[] Halves, string Thumbnail, string DenoisedTomogram, string DenoisedThumbnail);
     /// <summary>The checkpoint's defocus handedness estimate, for one restart of it and its members' data.</summary>
-    internal sealed record HandTask(int Generation, ulong Inputs, string Output) : LaneTask;
+    internal sealed record HandTask(int Generation, ulong Inputs, string Output, IReadOnlyList<string> Members) : LaneTask;
 
     /// <summary>
     /// What a series' stage keys take besides the settings: its import's key, the tilt axis (fixed, or where its search
@@ -522,7 +523,7 @@ public sealed partial class WarpTomoSession
                 s.ActiveStage = string.Join(" → ", plan.Stages.Select(StageName).Distinct());
             }
             if (handItem != null && hand is { } issued && _handDue is { } due && due.Inputs == issued.Inputs && _checkpoint.Generation == generation)
-                _dispatchers[HandLane].Enqueue(handItem, new HandTask(generation, issued.Inputs, HandOutputPath(generation, issued.Inputs)));
+                _dispatchers[HandLane].Enqueue(handItem, new HandTask(generation, issued.Inputs, HandOutputPath(generation, issued.Inputs), issued.Members));
             DecideSeries(now);
         }
     }
