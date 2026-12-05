@@ -205,6 +205,13 @@ public sealed record WarpTomoOverview(bool EverStarted, DateTime At, IReadOnlyLi
         return Enumerable.Range(0, found.Count).OrderBy(i => keys[i]).ThenBy(i => i).Select(i => found[i]).ToList();
     }
 
+    /// <summary>Sets each series' <see cref="WarpTomoSeries.AcquisitionRank"/> from <see cref="InAcquisitionOrder"/>.</summary>
+    internal static void RankByAcquisition(IReadOnlyList<WarpTomoSeries> series)
+    {
+        var ordered = InAcquisitionOrder(series, s => s.FirstAcquiredAt);
+        for (int i = 0; i < ordered.Count; i++) ordered[i].AcquisitionRank = i;
+    }
+
     /// <summary>
     /// A tilt's stage on a trend, from that stage alone: done while its result is current; for a movie whose task failed,
     /// failed at the first stage of <paramref name="order"/> without a current result (the task stops there) and waiting on

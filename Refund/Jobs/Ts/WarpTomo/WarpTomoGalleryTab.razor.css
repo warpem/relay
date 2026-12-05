@@ -1,0 +1,24 @@
+/* Gallery: toolbar (sort, filter chips, size, follow), then rows of --columns square cards. */
+.gallery-tab { display: flex; flex-direction: column; min-width: 0; padding: var(--w-space) var(--w-space) var(--w-space-l); container: gallery / inline-size; }
+
+.gallery-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--w-space-s) var(--w-space-m); min-height: 40px; margin-bottom: var(--w-space-m); }
+.gallery-toolbar ::deep .status-chips { margin: 0; }
+.sort, .size { display: inline-flex; align-items: center; gap: var(--w-space-s); white-space: nowrap; }
+.sort > span, .size > span:first-child { font-size: var(--w-text-s); color: var(--w-muted); }
+.size-name { font-size: var(--w-text-s); color: var(--colorNeutralForeground2); min-width: 20px; }
+.gallery-toolbar ::deep .follow { white-space: nowrap; }
+.spacer { flex: 1; min-width: 0; }
+
+/* Its own scroller under the toolbar, ending at the window's bottom (--grid-top is its measured offset in the page), so
+   following the newest card leaves the header in view; below a header taller than the window, up to a window's height.
+   Its padding keeps the newest card's halo and the focus ring inside it. */
+.gallery-grid { --card-gap: var(--w-space-s); min-width: 0; max-height: max(calc(100dvh - var(--grid-top, 400px) - var(--w-space-l)), min(480px, calc(100dvh - 2 * var(--w-space-l)))); min-height: 280px; padding: 2px; overflow-y: auto; overscroll-behavior: contain; }
+.gallery-row { display: grid; grid-template-columns: repeat(var(--columns, 5), minmax(0, 1fr)); gap: var(--card-gap); padding-bottom: var(--card-gap); }
+.card-slot { min-width: 0; }
+.no-match { margin: 0 0 var(--w-space-m); color: var(--w-muted); }
+.link { padding: 0; border: 0; background: none; color: var(--colorBrandForegroundLink); font: inherit; cursor: pointer; }
+.link:hover { text-decoration: underline; }
+
+@container gallery (max-width: 760px) {
+    .size { display: none; }
+}

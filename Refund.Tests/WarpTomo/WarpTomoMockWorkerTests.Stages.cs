@@ -132,39 +132,6 @@ public sealed partial class WarpTomoMockWorkerTests
     static IEnumerable<(string, string, DateTime, DateTime?, DateTime?, WarpTomoRunOutcome)> Runs(WarpTomoSeries s) =>
         s.Runs.Select(r => (string.Join(",", r.Stages), r.Lane, r.IssuedAt, r.StartedAt, r.FinishedAt, r.Outcome));
 
-    // A state saved before the session kept runs and events loads with none: its series keep their results, the timeline
-    // has their tilts and no runs, and the session counts as started.
-    [Fact]
-    public async Task AStateWithoutRunsOrEventsLoads()
-    {
-        await using var f = new Fixture(s => Known(s, 85, WarpTomoHandedness.NotFlipped) with { MissAlignment = new() { Enabled = false } });
-        f.WriteSeries("A");
-        await f.StartAsync(heavy: true);
-        await f.UntilAsync(() => f.Session.Series.Count == 1 && f.Session.Series.All(Finished), 120);
-        await f.StopAsync();
-        var before = f.Session.Series.Single();
-        await f.Session.FlushAsync();
-        f.Manager.Remove(f.Identity);
-
-        string path = Path.Combine(f.Identity.SessionDirectory, "warp-tomo.json");
-        var saved = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(path))!.AsObject();
-        Assert.True(saved.Remove("Events"));
-        foreach (var series in saved["Series"]!.AsArray()) Assert.True(series!.AsObject().Remove("Runs"));
-        File.WriteAllText(path, saved.ToJsonString());
-        f.Reload();
-
-        var s = f.Session.Series.Single();
-        Assert.True(Finished(s));
-        Assert.Equal(before.Completed, s.Completed);
-        Assert.Empty(s.Runs);
-        var overview = f.Session.Overview;
-        Assert.True(overview.EverStarted);
-        Assert.Empty(overview.Marks);
-        var row = Assert.Single(overview.Timeline);
-        Assert.Empty(row.Segments);
-        Assert.NotNull(row.FirstTiltAt);
-    }
-
     // The checkpoint is saved as it collects: a series aligned before a reload stays its member, held after alignment, and
     // the estimate goes on once the next one aligns. Members named "flipped" make the mock's handedness flipped.
     [Fact]

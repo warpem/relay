@@ -92,6 +92,13 @@ public partial class DataManager
     /// <summary>Estimates the checkpoint's defocus handedness again after its estimate failed (see <see cref="WarpTomoSession.RetryDefocusHandedness"/>).</summary>
     public Task RetryWarpTomoDefocusHandedness(ReadOnlyUser user, ReadOnlyWarpTomoJob job) =>
         WarpTomoSeriesAction(user, job, (session, by) => { session.RetryDefocusHandedness(by); return WarpTomoImpact.None; });
+    /// <summary>Trains the denoiser again after its training failed (see <see cref="WarpTomoSession.RetryDenoiserTraining"/>); false when it no longer has.</summary>
+    public async Task<bool> RetryWarpTomoDenoiserTraining(ReadOnlyUser user, ReadOnlyWarpTomoJob job)
+    {
+        bool retried = false;
+        await WarpTomoSeriesAction(user, job, (session, by) => { retried = session.RetryDenoiserTraining(by); return WarpTomoImpact.None; });
+        return retried;
+    }
 
     /// <summary>Sets one metric's limits in the session's draft score bounds, null for an open one; returns the draft's new version.</summary>
     public Task<int> SetWarpTomoScoreRange(ReadOnlyUser user, ReadOnlyWarpTomoJob job, WarpTomoPickMetric metric, double? min, double? max) =>

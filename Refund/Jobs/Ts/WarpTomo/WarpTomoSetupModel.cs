@@ -85,7 +85,7 @@ public static class WarpTomoSetupModel
     {
         var field = WarpTomoSetupCatalog.Field(change.Setting);
         return new(WarpTomoSetupCatalog.PageOf(change.Setting), change.Setting, field?.Label ?? change.Setting,
-            WarpTomoSetupCatalog.Format(field, change.Before), WarpTomoSetupCatalog.Format(field, change.After));
+            WarpTomoSetupCatalog.Format(field, WarpTomoSettingPaths.Text(change.Before)), WarpTomoSetupCatalog.Format(field, WarpTomoSettingPaths.Text(change.After)));
     }
 
     /// <summary>The changes the bar lists, at most <paramref name="shown"/>, and the rest counted per page in pipeline order: "+ 3 more: Import 2 · TS CTF 1".</summary>

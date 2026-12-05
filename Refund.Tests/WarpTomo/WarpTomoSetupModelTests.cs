@@ -111,8 +111,8 @@ public sealed class WarpTomoSetupModelTests
         WarpTomoSettingChange[] changes =
         [
             new("ParticleExport.BoxPx", "240", "256"), new("SeriesCtf.HighResolutionAngstrom", "7", "5"), new("Denoising.Enabled", "false", "true"),
-            new("Input.MovieFolder", "/data/a/frames", "/data/b/frames"), new("SeriesCtf.LowResolutionAngstrom", "40", "30"), new("Import.TomogramZAngstrom", "1500", "1800"),
-            new("ParticleExport.MaxTilts", "", "30")
+            new("Input.MovieFolder", "\"/data/a/frames\"", "\"/data/b/frames\""), new("SeriesCtf.LowResolutionAngstrom", "40", "30"), new("Import.TomogramZAngstrom", "1500", "1800"),
+            new("ParticleExport.MaxTilts", "null", "30")
         ];
         var (shown, more) = ChangeLines(changes);
         Assert.Equal(4, shown.Count);

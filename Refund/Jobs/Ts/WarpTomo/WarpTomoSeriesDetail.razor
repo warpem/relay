@@ -103,8 +103,29 @@
         @{ var failure = CurrentStageFailure; }
         @if (WarpTomoText.Status(Series, "miss") is WarpTomoStageStatus.DoneWithWarning or WarpTomoStageStatus.Failed && (failure?.Stage == "miss" || Series.Miss != null))
         {
-            <FluentButton Disabled="Busy" Title="@(failure?.Stage == "miss" ? null : "The current result stays until the retry finishes")"
-                          OnClick="@(() => Run(() => failure?.Stage == "miss" ? Commands.RetryStage(Series) : Commands.RetryMiss(Series)))">Retry @WarpTomoText.Name("miss")@(failure?.Stage == "miss" && failure.RetryAt != null ? " now" : "")</FluentButton>
+            @if (failure?.Stage == "miss")
+            {
+                <FluentButton Disabled="Busy" OnClick="@(() => Run(() => Commands.RetryStage(Series)))">Retry @WarpTomoText.Name("miss")@(failure.RetryAt != null ? " now" : "")</FluentButton>
+            }
+            else
+            {
+                @* Its finished result and those after it are replaced: what runs again shows first. *@
+                <FluentButton Id="@_missAnchor" Disabled="Busy" aria-expanded="@(_missOpen ? "true" : "false")" OnClick="ToggleRetryMiss">Retry @WarpTomoText.Name("miss")…</FluentButton>
+                <RelayPopover AnchorId="@_missAnchor" @bind-Opened="_missOpen" Style="width:380px">
+                    @if (_missOpen)
+                    {
+                        <div class="redo-popover retry-miss-popover" role="dialog" aria-label="@($"Retry {WarpTomoText.Name("miss")}")" @onkeydown="@(e => { if (e.Key == "Escape") _missOpen = false; })">
+                            <p class="popover-title">Retry @WarpTomoText.Name("miss") of @Series.Name</p>
+                            @if (_missAgain != null) { <p>Runs again: @_missAgain.</p> }
+                            <p class="muted">Current results stay until replaced.@(Running ? "" : " Runs at the next start.")</p>
+                            <div class="popover-actions">
+                                <FluentButton Appearance="ButtonAppearance.Subtle" OnClick="@(() => _missOpen = false)">Cancel</FluentButton>
+                                <FluentButton Appearance="ButtonAppearance.Primary" Disabled="Busy" OnClick="RetryMiss">Retry @WarpTomoText.Name("miss")</FluentButton>
+                            </div>
+                        </div>
+                    }
+                </RelayPopover>
+            }
         }
         @if (failure != null && failure.Stage != "miss")
         {
@@ -219,12 +240,16 @@
     // What a redo from _redoFrom makes anew: computed when it is chosen and when the series changes, not while rendering.
     private string _runsAgain;
     private readonly string _redoAnchor = $"redo-{Guid.NewGuid():N}";
+    private bool _missOpen;
+    private string _missAgain;
+    private readonly string _missAnchor = $"miss-{Guid.NewGuid():N}";
     private string _shown;
 
     protected override async Task OnParametersSetAsync()
     {
-        if (_shown != Series.Name) { _shown = Series.Name; _redoOpen = false; _redoFrom = null; _evidence = WarpTomoSeriesEvidence.Empty; _evidenceKey = null; }
+        if (_shown != Series.Name) { _shown = Series.Name; _redoOpen = false; _redoFrom = null; _missOpen = false; _evidence = WarpTomoSeriesEvidence.Empty; _evidenceKey = null; }
         else if (_redoFrom != null) _runsAgain = RunsAgain(_redoFrom);
+        if (_missOpen) _missAgain = RunsAgain(Commands, Series, "miss");
         try { _movies = Session.TiltsOf(Series.Name); }
         catch (ArgumentException) { _movies = []; }
         if (CurrentTab is not ("alignment" or "tsctf")) return;
@@ -269,6 +294,9 @@
         "input" => "Picks wait for score bounds",
         _ => null
     };
+
+    private void ToggleRetryMiss() { _missOpen = !_missOpen; if (_missOpen) _missAgain = RunsAgain(Commands, Series, "miss"); }
+    private Task RetryMiss() { _missOpen = false; return Run(() => Commands.RetryMiss(Series)); }
 
     private void ChooseRedo(WarpTomoStep step) { _redoFrom = step; _runsAgain = RunsAgain(step); }
 

@@ -217,15 +217,19 @@ public sealed partial class WarpTomoSession
         lock (_sync) if (_models.Pending?.OutputModel == output && progress.Percent != _trainingPercent) { _trainingPercent = progress.Percent; _seriesViewDirty = true; }
     }
 
-    /// <summary>Trains the denoiser again after its training failed, once it is due.</summary>
-    public void RetryDenoiserTraining()
+    /// <summary>
+    /// Trains the denoiser again after its training failed, once it is due; recorded in the history. Returns false, doing
+    /// nothing, when no failure holds it any more (a transient one is retried on its own).
+    /// </summary>
+    public bool RetryDenoiserTraining(string by = "")
     {
         lock (_sync)
         {
-            if (_models.TrainingProblem.Length == 0) throw new InvalidOperationException("The denoiser's training has not failed.");
-            _models.ClearTrainingFailure(); Commanded();
+            if (_models.TrainingError.Length == 0) return false;
+            _models.ClearTrainingFailure(); RecordSeriesAction(by, "Retried the denoiser training", WarpTomoImpact.None); Commanded(); PublishSetup();
         }
         Publish();
+        return true;
     }
     /// <summary>Re-denoises the tomograms denoised with a version older than the newest.</summary>
     public WarpTomoImpact RedenoiseOlder(string by = "")
@@ -249,7 +253,7 @@ public sealed partial class WarpTomoSession
     {
         var denoised = _series.Where(s => s.State == WarpTomoSeriesState.Imported && s.DenoiseModel > 0 && KeyCurrent(s, "denoise")).ToArray();
         _denoiserStatus = new(settings.Denoising.Enabled, _models.Version, _models.HasModel, TrainingInFlight, _trainingPercent, TrainingSeries(settings).Length,
-            _models.TrainingHeld(now) ? null : NextTrainingAt(settings), _models.TrainingProblem,
+            _models.TrainingHeld(now) ? null : NextTrainingAt(settings), _models.TrainingError,
             denoised.Count(s => s.DenoiseModel < _models.Version && !_models.Dropped(s.DenoiseModel)), denoised.Count(s => _models.Dropped(s.DenoiseModel)));
     }
 }

@@ -9,22 +9,6 @@
 .series-toolbar ::deep .series-search { width: 200px; }
 .match-count { color: var(--w-muted); white-space: nowrap; }
 
-/* Filter chips: status dots with counts, always visible. */
-.status-chips { display: flex; align-items: center; flex-wrap: wrap; gap: var(--w-space-xs) var(--w-space-s); min-height: 36px; margin: var(--w-space-xs) 0 var(--w-space-s); }
-.chip {
-    display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border: 1px solid var(--colorNeutralStroke2);
-    border-radius: 13px; background: var(--w-surface); color: var(--colorNeutralForeground2); font-size: var(--w-text-s); cursor: pointer; white-space: nowrap;
-}
-.chip:hover { background: var(--colorSubtleBackgroundHover); color: var(--colorNeutralForeground1); }
-.chip b { font-weight: 600; color: var(--colorNeutralForeground1); }
-.chip i { width: 8px; height: 8px; border-radius: 50%; flex: none; }
-.chip.selected { border-color: var(--colorCompoundBrandStroke); background: var(--w-selected-bg); color: var(--w-selected-fg); }
-.chip.selected b { color: var(--w-selected-fg); }
-.chip.empty { opacity: .6; }
-.chip.external { cursor: default; padding-right: 4px; }
-.chip-clear { border: 0; background: none; color: inherit; cursor: pointer; font-size: 14px; line-height: 1; padding: 0 4px; border-radius: 50%; }
-.chip-clear:hover { background: var(--colorSubtleBackgroundHover); }
-
 /* Table and detail: the table keeps its key columns at ~45 %, the detail takes the rest. */
 .series-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; min-width: 0; flex: 1; }
 .with-detail .series-layout { grid-template-columns: minmax(380px, 45fr) minmax(0, 55fr); }

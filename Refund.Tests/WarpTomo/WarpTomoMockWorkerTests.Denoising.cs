@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json;
+using Refund.Jobs.Ts.WarpTomo;
 using Refund.Services.WarpTomo;
 using Warp;
 using Warp.Headers;
@@ -273,7 +274,8 @@ public sealed partial class WarpTomoMockWorkerTests
         Assert.All(f.Session.Tilts, t => Assert.False(t.HalvesReady));
     }
 
-    // A failed training stops training until it is retried; denoising waits meanwhile.
+    // A failed training stops training until it is retried; denoising waits meanwhile. Its error is the denoiser's, not
+    // the session's problem, and the retry is kept in the history.
     [Fact]
     public async Task AFailedTrainingHoldsUntilItIsRetried()
     {
@@ -282,17 +284,22 @@ public sealed partial class WarpTomoMockWorkerTests
         await f.StartAsync(failCommand: WorkerCommandNames.TrainTomoDenoiser, failPath: ".pt", denoiser: true);
         await f.UntilAsync(() => f.Session.DenoiserStatus.Problem.Length > 0, 120);
         var status = f.Session.DenoiserStatus;
-        Assert.Contains("Denoiser training failed", status.Problem);
+        Assert.DoesNotContain("Denoiser training failed", status.Problem);
         Assert.Contains("mock", status.Problem, StringComparison.OrdinalIgnoreCase);
         Assert.Equal((0, false, null), (status.Version, status.Training, status.NextTrainingAt));
-        Assert.Equal(status.Problem, f.Session.Problem);
+        Assert.Equal("", f.Session.Problem);
+        var banners = WarpTomoBanners.Of(f.Session, 1, f.Session.Problem, null, null);
+        var training = Assert.Single(banners, b => b.Tone == WarpTomoBannerTone.Danger);
+        Assert.Equal(("denoiser", "Training denoiser v1 failed"), (training.Kind, training.Title));
+        Assert.DoesNotContain("Denoiser training failed", training.Text);
         Assert.Null(await SavedTraining(f));
         Assert.All(f.Session.Series, s => Assert.Equal(WarpTomoStageStatus.Waiting, s.Stages["denoise"]));
         Assert.Throws<InvalidOperationException>(() => f.Session.RedenoiseOlder());
 
         // Retried, it is issued again, and fails again on this worker.
-        f.Session.RetryDenoiserTraining();
+        Assert.True(f.Session.RetryDenoiserTraining("tester"));
         Assert.Equal(("", 2), (f.Session.DenoiserStatus.Problem, f.Session.DenoiserStatus.NextTrainingAt));
+        Assert.Equal(("tester", "Retried the denoiser training"), (f.Session.Setup.History[^1].By, f.Session.Setup.History[^1].SeriesAction));
         await f.UntilAsync(() => f.Session.DenoiserStatus.Problem.Length > 0, 60);
         await f.StopAsync();
 
@@ -300,7 +307,7 @@ public sealed partial class WarpTomoMockWorkerTests
         await f.StartAsync(denoiser: true);
         await f.UntilAsync(() => f.Session.Series.All(s => Denoised(s, 1)), 120);
         Assert.Equal("", f.Session.DenoiserStatus.Problem);
-        Assert.Throws<InvalidOperationException>(() => f.Session.RetryDenoiserTraining());
+        Assert.False(f.Session.RetryDenoiserTraining());
     }
 
     // A denoising that fails is kept with the version it failed with, leaves no denoised files, and is tried again with the next.

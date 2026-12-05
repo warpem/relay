@@ -86,9 +86,9 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
     public IReadOnlyDictionary<string, (int Waiting, int Running)> LaneTasks => _laneTasks;
     // Under the lock: when the tilt movies of this run were found.
     private readonly EventRate _arrivals = new();
-    /// <summary>The latest problem that needs attention, or "".</summary>
+    /// <summary>The latest problem that needs attention, or ""; a failed training is the denoiser's (<see cref="DenoiserStatus"/>).</summary>
     public string Problem => _stateFile.Failure is { } failure ? "State could not be saved: " + failure
-        : _runProblem.Length > 0 ? _runProblem : _models.TrainingProblem.Length > 0 ? _models.TrainingProblem : _discoveryProblem.Length > 0 ? _discoveryProblem : _mdocProblem;
+        : _runProblem.Length > 0 ? _runProblem : _discoveryProblem.Length > 0 ? _discoveryProblem : _mdocProblem;
     private string _runProblem = "", _discoveryProblem = "", _mdocProblem = "";
 
     public WarpTomoSessionSummary Summary
@@ -142,7 +142,7 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
                 _mdocs.AddRange(saved.Mdocs);
                 foreach (var m in _mdocs) _mdocByPath[m.Path] = m;
                 _mdocsChanged = true;
-                _series.AddRange((saved.Series ?? []).Select(x => MapPaths(x, Restore)));
+                _series.AddRange(saved.Series.Select(x => MapPaths(x, Restore)));
                 foreach (var x in _series) _seriesByMdoc[x.MdocPath] = x;
                 _checkpoint = saved.Checkpoint ?? throw new InvalidDataException("The Warp Tomo session state has no checkpoint.");
                 _gainRevision = saved.GainRevision; _defectsRevision = saved.DefectsRevision;
@@ -156,13 +156,9 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
                 if (_models.Version > 0 && _models.Key != ModelKey(Settings)) _models.Forget();
                 _template = saved.Template is { } template ? MapPaths(template, Restore) : null;
                 RestorePicking(saved.Picking);
-                _history.AddRange(saved.History ?? []); RestoreDraft(saved.DraftEdits, saved.Draft);
-                BackfillCtfReadings();
+                _history.AddRange(saved.History); RestoreDraft(saved.DraftEdits);
                 RecomputeStageKeys();
                 RefreshStates();
-                if (_checkpoint.Version < CheckpointVersion) { DecideCompletion(Clock()); MigrateCheckpoint(); _stateFile.MarkChanged(); }
-                // Estimates kept without the settings they were made under count changes from the settings now.
-                if (_checkpoint.EstimatedUnder == null && EstimatesIn(_checkpoint)) { _checkpoint.EstimatedUnder = Settings; _stateFile.MarkChanged(); }
                 DateTime savedAt = File.GetLastWriteTimeUtc(_stateFile.Path);
                 RestoreRuns(saved.Events, savedAt);
                 _checkpointMark = null;
@@ -217,6 +213,7 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
         if (SettingChanges(Settings, settings).Count > 0 || reestimate)
         {
             impact = Project(settings, reestimate);
+            IReadOnlyList<string> staleBy = reestimate ? [] : StaleSettings(settings, impact);
             var before = _tilts.Select(t => (t.WidthPx, t.HeightPx)).Distinct().ToDictionary(d => d, d => KeysOf(d.WidthPx, d.HeightPx));
             var (gainBefore, defectsBefore) = (_gainRevision, _defectsRevision);
             bool retrains = RetrainsModel(Settings, settings), matchingOff = Settings.TemplateMatching.Enabled && !settings.TemplateMatching.Enabled;
@@ -231,7 +228,7 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
                 foreach (var t in _tilts.Where(t => t.Failed)) { t.Failed = false; t.Error = ""; _changedRows.Add(t.Index); }
             if (reestimate) RestartCheckpoint(_checkpoint.Members);
             var at = DateTime.UtcNow;
-            if (_tilts.Count > 0 || _series.Count > 0) _history.Add(new(at, appliedBy, impact, reestimate));
+            if (_tilts.Count > 0 || _series.Count > 0) Record(new(at, appliedBy, impact, reestimate) { CheckpointSettings = staleBy });
             // The skip list decides which mdocs are read.
             _mdocsChanged = _relookMdocs = true;
             RefreshStates(); DecideSeries(Clock());

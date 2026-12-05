@@ -1,0 +1,144 @@
+@using Refund.Services
+@using Refund.Services.WarpTomo
+@inject FileService Files
+@* One series in the Gallery. Before its slab: the tilt glyph with the tilt count and, while the mdoc grows, the quiet
+   timer; then the raw slab, then the denoised one. Under it the include checkbox, number and name, stars (click, or keys
+   on the focused image) and stage dots. Only the image opens the series. *@
+
+<div class="gallery-card @CardClass" data-series="@Series.Name">
+    <div class="card-image" role="button" tabindex="0" aria-label="@($"Open series {Series.Number}, {Series.Name}")"
+         title="@StateText" @onclick="Open" @onkeydown="Key">
+        @if (_slab is { } slab)
+        {
+            <img src="@($"{Files.GetUrl(slab.Path)}?v={slab.Revision}")" alt="@Series.Name" loading="lazy" decoding="async" class="@(slab.Denoised ? "denoised" : "raw")" />
+            @if (WarpTomoGalleryModel.SlabBadge(Series, Denoiser) is { } badge) { <span class="badge @(badge.Stale ? "stale" : null)">@badge.Text</span> }
+        }
+        else
+        {
+            <svg class="glyph" viewBox="0 0 200 124" aria-hidden="true">
+                @foreach (var slice in _glyph)
+                {
+                    <line x1="@F(slice.X1)" y1="@F(slice.Y1)" x2="@F(slice.X2)" y2="@F(slice.Y2)" class="@slice.State" data-angle="@F(slice.AngleDegrees)" />
+                }
+            </svg>
+            <div class="placeholder-text">
+                <b class="tilt-line">@_tiltLine.Count <span>@_tiltLine.Tail</span></b>
+                @if (_failure == null) { <span>@WarpTomoText.Where(Series).Text</span> }
+                else if (_failure.Value.Waits.Length > 0) { <span>@_failure.Value.Waits</span> }
+                @if (_quiet is { } quiet)
+                {
+                    <span class="quiet" role="progressbar" aria-label="Quiet time" aria-valuemin="0" aria-valuemax="@((int)quiet.Needed.TotalSeconds)" aria-valuenow="@((int)quiet.Quiet.TotalSeconds)"
+                          title="@($"Quiet {Minutes(quiet.Quiet)} of {Minutes(quiet.Needed)} min before the series counts as complete")">
+                        <i @key="_quietKey" style="@($"animation-duration:{F(quiet.Needed.TotalSeconds)}s;animation-delay:-{F(_quietShownAt.TotalSeconds)}s")"></i>
+                    </span>
+                }
+            </div>
+        }
+        @if (_failure is { } placard) { <span class="failure">@placard.Placard</span> }
+        @if (Series.Excluded) { <span class="badge excluded">excluded</span> }
+    </div>
+    <div class="card-meta">
+        <div class="card-title">
+            <input type="checkbox" class="include" checked="@(!(_excluding ?? Series.Excluded))" disabled="@Busy"
+                   title="@(Series.Excluded ? $"Include: {WarpTomoText.IncludeEffect(Series)}" : $"Exclude: {WarpTomoText.ExcludeEffect}")"
+                   aria-label="@($"Include series {Series.Number}, {Series.Name}")" @onchange="ToggleInclude" />
+            <b>#@Series.Number</b>
+            <span class="name" title="@Series.Name">@Series.Name</span>
+        </div>
+        <div class="card-row">
+            <WarpTomoStarRating Value="Series.Rating" Size="StarSize" ReadOnly="@(!WarpTomoText.CanRate(Series) || Busy)" AriaLabel="@($"Rating of {Series.Name}")"
+                                Title="@(WarpTomoText.CanRate(Series) ? null : "Rated once it has a tomogram")" ValueChanged="@(v => OnRate.InvokeAsync(v))" />
+            <span class="spacer"></span>
+            <WarpTomoStageDots Series="Series" Size="9" />
+        </div>
+    </div>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public WarpTomoSeries Series { get; set; }
+    [Parameter, EditorRequired] public WarpTomoSession Session { get; set; }
+    [Parameter, EditorRequired] public WarpTomoDenoiserStatus Denoiser { get; set; }
+    [Parameter] public bool Newest { get; set; }
+    [Parameter] public bool Busy { get; set; }
+    [Parameter] public int StarSize { get; set; } = 15;
+    [Parameter] public EventCallback<int> OnOpen { get; set; }
+    [Parameter] public EventCallback<int?> OnRate { get; set; }
+    /// <summary>The checkbox: true excludes the series, false includes it again.</summary>
+    [Parameter] public EventCallback<bool> OnExclude { get; set; }
+
+    private (string Path, string Revision, bool Denoised)? _slab;
+    private IReadOnlyList<WarpTomoGalleryModel.GlyphSlice> _glyph = [];
+    private (int Count, string Tail) _tiltLine;
+    private (TimeSpan Quiet, TimeSpan Needed)? _quiet;
+    private (string Placard, string Waits)? _failure;
+    // While the include command runs, the box shows what was asked; then the series' state, also after a failed command.
+    private bool? _excluding;
+    // The quiet bar fills on the client: it starts from the quiet time when it was first shown for this mdoc state.
+    private string _quietKey;
+    private TimeSpan _quietShownAt;
+
+    protected override void OnParametersSet()
+    {
+        _slab = WarpTomoGalleryModel.Slab(Series);
+        if (_slab == null)
+        {
+            IReadOnlyList<WarpTomoTilt> movies;
+            try { movies = Session.TiltsOf(Series.Name); }
+            catch (ArgumentException) { movies = []; }
+            var rows = WarpTomoSeriesDetailModel.Rows(Series, movies, WarpTomoTiltDraft.Of(Series));
+            _glyph = WarpTomoGalleryModel.Glyph(Series, rows, Session.Settings.Import);
+            _tiltLine = WarpTomoGalleryModel.TiltLine(Series, rows);
+        }
+        _failure = WarpTomoGalleryModel.Failure(Series);
+        _quiet = _slab == null ? WarpTomoGalleryModel.QuietTimer(Series, DateTime.UtcNow) : null;
+        string key = _quiet is { } q ? $"{Series.FingerprintChangedAt.Ticks}:{q.Needed.Ticks}" : null;
+        if (key != _quietKey) { _quietKey = key; _quietShownAt = _quiet?.Quiet ?? TimeSpan.Zero; }
+    }
+
+    private static string F(double v) => v.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
+    private static string Minutes(TimeSpan t) => t.TotalMinutes.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture);
+
+    private Task Open() => OnOpen.InvokeAsync(Series.Number);
+
+    private async Task ToggleInclude(ChangeEventArgs e)
+    {
+        _excluding = e.Value is not true;
+        try { await OnExclude.InvokeAsync(_excluding.Value); }
+        finally { _excluding = null; }
+    }
+
+    // Enter or Space opens the series (the grid keeps Space from scrolling); the rating keys rate it once it has a
+    // tomogram to judge. A held key acts once.
+    private Task Key(KeyboardEventArgs e)
+    {
+        if (e.Repeat) return Task.CompletedTask;
+        if (e.Key is "Enter" or " ") return Open();
+        if (!Busy && WarpTomoText.CanRate(Series) && WarpTomoText.RatingKey(e.Key, Series.Rating, steps: false, out var rating) && rating != Series.Rating) return OnRate.InvokeAsync(rating);
+        return Task.CompletedTask;
+    }
+
+    private string CardClass => string.Join(" ", new[]
+    {
+        Newest ? "newest" : null, Series.Excluded ? "excluded" : null, Series.Growing ? "growing" : null,
+        Series.FailedStep != null ? "failed" : null, _slab == null ? "no-slab" : null,
+    }.Where(x => x != null));
+
+    private string StateText
+    {
+        get
+        {
+            var bits = new List<string>();
+            if (Series.Excluded && _slab != null) bits.Add("excluded");
+            if (_failure is { } failed) bits.Add(failed.Placard);
+            if (_slab is { } slab)
+            {
+                bits.Add(slab.Denoised ? $"denoised, v{Series.DenoiseModel}" : "raw slab");
+                if (Series.CtfResolutionAngstrom is { } ctf) bits.Add($"TS CTF {ctf:0.0} Å");
+                if (Series.PicksWithinBounds is { } picks) bits.Add($"{picks:N0} particles" + (Series.Excluded ? ", not counted in the session's totals" : ""));
+            }
+            else bits.Add(_failure is { } failure ? failure.Waits : WarpTomoText.Where(Series).Text);
+            var text = string.Join(" · ", bits.Where(b => b.Length > 0));
+            return char.ToUpperInvariant(text[0]) + text[1..];
+        }
+    }
+}

@@ -106,18 +106,12 @@ public sealed class WarpTomoSeriesViewTests
     }
 
     [Fact]
-    public void ASummarySavedBeforeSeriesFailuresWereCountedReadsWithNone()
+    public void ASavedSummaryReadsAsStopped()
     {
-        const string saved = """
-            {"Tilts":12,"Processed":12,"Pending":0,"Outdated":0,"Failed":0,"Series":2,"Imported":2,"LastInputAt":"2026-12-01T10:00:00Z",
-             "Running":true,"Tomograms":2,"LastTomogramAt":"2026-12-01T10:05:00Z","Held":0,"Collecting":0,"AwaitingMovies":0,"Particles":null}
-            """;
-        var summary = WarpTomoSession.Stopped(JsonSerializer.Deserialize<WarpTomoSessionSummary>(saved)!);
-        Assert.Empty(summary.FailedSeries);
-        Assert.Equal((2, 0, false, (double?)null), (summary.Imported, summary.Growing, summary.Running, summary.TiltRate));
-
-        var round = JsonSerializer.Deserialize<WarpTomoSessionSummary>(JsonSerializer.Serialize(summary with { FailedSeries = [new(2, "TS_02", "align")], TiltRate = 30 }))!;
-        Assert.Equal((new WarpTomoSeriesFailure(2, "TS_02", "align"), (double?)30), (Assert.Single(round.FailedSeries), round.TiltRate));
+        var summary = new WarpTomoSessionSummary(12, 12, 0, 0, 0, 2, 2, new DateTime(2026, 12, 1, 10, 0, 0, DateTimeKind.Utc), true, 2, null, 0, 0, 0,
+            [new(2, "TS_02", "align")], null, 30);
+        var round = WarpTomoSession.Stopped(JsonSerializer.Deserialize<WarpTomoSessionSummary>(JsonSerializer.Serialize(summary))!);
+        Assert.Equal((new WarpTomoSeriesFailure(2, "TS_02", "align"), false, (double?)null), (Assert.Single(round.FailedSeries), round.Running, round.TiltRate));
     }
 
     private static WarpTomoSeries Series(WarpTomoCompletionState completion, (int Issued, int Running, int Failed) movies) => new()

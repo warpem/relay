@@ -5,7 +5,10 @@ using Refund.Services.Warp;
 
 namespace Refund.Services.WarpTomo;
 
-/// <summary>One setting a change sets: its path in the settings, e.g. <c>SeriesCtf.HighResolutionAngstrom</c>, and its value before and after.</summary>
+/// <summary>
+/// One setting a change sets: its path in the settings, e.g. <c>SeriesCtf.HighResolutionAngstrom</c>, and its value
+/// before and after as JSON (<see cref="WarpTomoSettingPaths.FromJson"/> reads it, <see cref="WarpTomoSettingPaths.Text(string)"/> shows it).
+/// </summary>
 public sealed record WarpTomoSettingChange(string Setting, string Before, string After);
 
 /// <summary>
@@ -65,7 +68,11 @@ public sealed record WarpTomoImpact(IReadOnlyList<WarpTomoSettingChange> Changes
 /// Settings applied to a session with tilts, or a series action: when, by whom, what it changed and redid, whether the
 /// checkpoint was re-estimated with it, and the series action ("" for settings).
 /// </summary>
-public sealed record WarpTomoAppliedChange(DateTime At, string By, WarpTomoImpact Impact, bool Reestimated, string SeriesAction = "");
+public sealed record WarpTomoAppliedChange(DateTime At, string By, WarpTomoImpact Impact, bool Reestimated, string SeriesAction = "")
+{
+    /// <summary>The settings that alone make the checkpoint's estimates stale; what Revert setting sets back.</summary>
+    public IReadOnlyList<string> CheckpointSettings { get; init; } = [];
+}
 
 /// <summary>Whether processing can start, the start button's label, and what keeps it from starting ("" when nothing does).</summary>
 public sealed record WarpTomoStartGate(bool Enabled, string Label, string Reason)
@@ -166,7 +173,7 @@ public sealed partial class WarpTomoSession
     internal static IReadOnlyList<WarpTomoSettingChange> SettingChanges(WarpTomoSettings before, WarpTomoSettings after)
     {
         var changes = new List<WarpTomoSettingChange>();
-        static string Text(JsonElement e) => WarpTomoSettingPaths.Text(e);
+        static string Json(JsonElement e) => e.ValueKind == JsonValueKind.Undefined ? "null" : e.GetRawText();
         void Diff(string path, JsonElement a, JsonElement b)
         {
             if (a.ValueKind == JsonValueKind.Object && b.ValueKind == JsonValueKind.Object)
@@ -176,7 +183,7 @@ public sealed partial class WarpTomoSession
                 return;
             }
             if (a.ValueKind == b.ValueKind && (a.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null || a.GetRawText() == b.GetRawText())) return;
-            changes.Add(new(path, Text(a), Text(b)));
+            changes.Add(new(path, Json(a), Json(b)));
         }
         Diff("", JsonSerializer.SerializeToElement(before, WarpTomoSettingPaths.JsonOptions), JsonSerializer.SerializeToElement(after, WarpTomoSettingPaths.JsonOptions));
         return changes;
@@ -445,7 +452,26 @@ public sealed partial class WarpTomoSession
         }).ToArray();
     }
     /// <summary>Under the lock: keeps a series action in the history, by whom and what it redid.</summary>
-    private void RecordSeriesAction(string by, string action, WarpTomoImpact impact) => _history.Add(new(DateTime.UtcNow, by, impact, false, action));
+    private void RecordSeriesAction(string by, string action, WarpTomoImpact impact) => Record(new(DateTime.UtcNow, by, impact, false, action));
+    /// <summary>Under the lock: keeps an entry in the history; one that makes the checkpoint's estimates stale is what they are stale by.</summary>
+    private void Record(WarpTomoAppliedChange entry)
+    {
+        _history.Add(entry);
+        if (entry.Reestimated || StaleEffect(entry.Impact.Checkpoint)) _checkpoint.StaleBy = entry.At;
+    }
+    private static bool StaleEffect(WarpTomoCheckpointEffect effect) => effect is WarpTomoCheckpointEffect.Restarts or WarpTomoCheckpointEffect.HandednessReestimated;
+    /// <summary>
+    /// Under the lock: the settings of a change to <paramref name="settings"/> that alone make the checkpoint's estimates
+    /// stale, by the rule <paramref name="impact"/> was projected with; all its settings when none does alone, none when
+    /// the change does not.
+    /// </summary>
+    private IReadOnlyList<string> StaleSettings(WarpTomoSettings settings, WarpTomoImpact impact)
+    {
+        if (!StaleEffect(impact.Checkpoint)) return [];
+        var alone = impact.Changes.Select(c => c.Setting)
+            .Where(setting => StaleEffect(Project(WarpTomoSettingPaths.Set(Settings, setting, WarpTomoSettingPaths.Get(settings, setting))).Checkpoint)).ToArray();
+        return alone.Length > 0 ? alone : [.. impact.Changes.Select(c => c.Setting)];
+    }
 
     /// <summary>
     /// Sets or reverts settings of the draft Setup edits, published with what applying it does (<see cref="Setup"/>); a
@@ -533,15 +559,10 @@ public sealed partial class WarpTomoSession
         }
         NewDraftVersion(by);
     }
-    /// <summary>
-    /// Under the lock, as a state is restored: its draft edits, of settings that still exist; a state saved before edits
-    /// were kept has the draft's settings, whose changes become the edits.
-    /// </summary>
-    private void RestoreDraft(IReadOnlyList<WarpTomoDraftEdit> edits, WarpTomoSettings draft)
+    /// <summary>Under the lock, as a state is restored: its draft edits, of settings that still exist.</summary>
+    private void RestoreDraft(IReadOnlyList<WarpTomoDraftEdit> edits)
     {
-        if (edits != null) _edits.AddRange(edits.Where(e => WarpTomoSettingPaths.Exists(e.Setting) && e.Value != WarpTomoSettingPaths.Json(Settings, e.Setting)));
-        else if (draft != null)
-            _edits.AddRange(SettingChanges(Settings, draft).Select(c => new WarpTomoDraftEdit(c.Setting, WarpTomoSettingPaths.Json(draft, c.Setting), WarpTomoSettingPaths.Json(Settings, c.Setting))));
+        _edits.AddRange(edits.Where(e => WarpTomoSettingPaths.Exists(e.Setting) && e.Value != WarpTomoSettingPaths.Json(Settings, e.Setting)));
         NewDraftVersion(null);
     }
     /// <summary>What re-estimating the checkpoint does with the applied settings, or with the draft applied alongside (its "Apply and re-estimate").</summary>

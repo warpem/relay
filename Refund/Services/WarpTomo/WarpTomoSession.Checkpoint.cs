@@ -16,9 +16,7 @@ namespace Refund.Services.WarpTomo;
 public sealed partial class WarpTomoSession
 {
     // Under the lock.
-    private WarpTomoCheckpointState _checkpoint = new() { Version = CheckpointVersion };
-    /// <summary>The checkpoint state's version: estimates of version 2 are made from the members' hand fingerprints, those of 1 from their imports' data.</summary>
-    private const int CheckpointVersion = 2;
+    private WarpTomoCheckpointState _checkpoint = new();
     private (ulong Inputs, string[] Members)? _handDue;
     private readonly Dictionary<WarpTomoSeries, SeriesKeyInputs> _keyInputs = new(ReferenceEqualityComparer.Instance);
     private volatile WarpTomoCheckpointStatus _checkpointStatus = WarpTomoCheckpointStatus.Unknown;
@@ -32,7 +30,7 @@ public sealed partial class WarpTomoSession
     {
         lock (_sync)
         {
-            RestartCheckpoint(_checkpoint.Members); _seriesChanged = true; DecideSeries(Clock()); Save();
+            RestartCheckpoint(_checkpoint.Members); _checkpoint.StaleBy = null; _seriesChanged = true; DecideSeries(Clock()); Save();
         }
         Publish();
     }
@@ -50,28 +48,11 @@ public sealed partial class WarpTomoSession
 
     private void RestartCheckpoint(IReadOnlyList<string> previous)
     {
-        var c = _checkpoint;
+        var c = _checkpoint; var was = _checkpointStatus;
+        // The values of this generation only: one restarted again before its estimates were in had none.
+        c.Restart = was.State.Generation == c.Generation ? new(Clock(), was.AxisDegrees, was.Flipped) : new(Clock(), null, null);
         c.Generation++; c.Members = []; c.Previous = [.. previous]; c.AxisDegrees = null; c.AxisMembers = []; c.AxisProblem = "";
         c.Handedness = null; c.HandednessError = ""; c.HandednessErrorInputs = null; c.EstimatedUnder = null; c.ChangedMembers = [];
-    }
-
-    /// <summary>
-    /// Under the lock, as a state of an earlier version is restored, after the series' keys are decided: the estimates made
-    /// from the members' data as it is now are stamped with the members' hand fingerprints, so that they still hold.
-    /// </summary>
-    private void MigrateCheckpoint()
-    {
-        var c = _checkpoint; var cp = Settings.Checkpoint;
-        if (c.Version >= CheckpointVersion) return;
-        var data = _series.Where(s => s.ImportKey != null).ToDictionary(s => s.Name,
-            s => (ulong?)ImportKeys(Settings, s, s.Tilts.Select(t => TiltOf(s, t)).ToArray(), s.Completion.Dropped, (t, stage) => t.Completed[stage]).DataV1, StringComparer.Ordinal);
-        ulong before = StageKey.Fingerprint(new { c.Generation, Members = c.Members.Select(name => new { Name = name, Data = data.TryGetValue(name, out var key) ? key : null }).ToArray() });
-        ulong now = HandInputs(c, s => s.HandKey);
-        if (c.Handedness is { } estimate && estimate.Inputs == before) c.Handedness = estimate with { Inputs = now };
-        if (c.HandednessErrorInputs == before) c.HandednessErrorInputs = now;
-        c.KeptFlipped ??= KnownHandedness(cp) ? cp.DefocusHandedness == WarpTomoHandedness.Flipped : c.Handedness?.Flipped;
-        c.Version = CheckpointVersion;
-        _logger.Information("Warp Tomo session {Session}: checkpoint state taken to version {Version}", Identity.Key, CheckpointVersion);
     }
 
     private static bool KnownAxis(WarpTomoCheckpoint cp) => cp.TiltAxis == WarpTomoAxisSource.Known;
@@ -262,6 +243,10 @@ public sealed partial class WarpTomoSession
         if (boundsKept) ReconcilePicks();
         PublishPicking();
         PublishParticleExport(settings);
+        // A restart is over once its estimates are in; the change behind stale estimates, once they are not stale.
+        bool gathering = phase is WarpTomoCheckpointPhase.Collecting or WarpTomoCheckpointPhase.Estimating;
+        if (!gathering && c.Restart != null) { c.Restart = null; _seriesChanged = true; }
+        if (!gathering && !handStale && c.StaleBy != null) { c.StaleBy = null; _seriesChanged = true; }
         _checkpointStatus = new(phase, Math.Min(collected, needed), needed, Axis(), flipped ?? (handStale ? c.Handedness.Flipped : null), handStale, holds, problem, c with { })
             { SinceEstimate = phase == WarpTomoCheckpointPhase.Settled ? SinceEstimate() : [] };
         NoteCheckpoint();
@@ -296,8 +281,7 @@ public sealed partial class WarpTomoSession
         }
         bool? flipped = estimate.Verdict switch { DefocusHandVerdict.Flipped => true, DefocusHandVerdict.NotFlipped => false, _ => null };
         // The estimate's members follow the task's.
-        var members = estimate.Members?.Count == task.Members.Count
-            ? task.Members.Zip(estimate.Members, (name, m) => new WarpTomoHandMember(name, m.Slope, m.MissingReason ?? "")).ToArray() : null;
+        var members = task.Members.Zip(estimate.Members, (name, m) => new WarpTomoHandMember(name, m.Slope, m.MissingReason ?? "")).ToArray();
         c.Handedness = new(flipped, estimate.Slope, estimate.SlopeStandardError, estimate.AgreeingMembers, estimate.UsableMembers, task.Inputs, members);
         c.HandednessError = ""; c.HandednessErrorInputs = null; EstimateCompleted();
     }

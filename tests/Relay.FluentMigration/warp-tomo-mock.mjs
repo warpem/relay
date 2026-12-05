@@ -2,7 +2,8 @@
 // On a session never started, it first checks the Overview's grey map.
 // With WARP_TOMO_FAILING=<series>, the launcher runs with `--mock-fail-command TomoEtomoPatchTrack --mock-fail-path <series>`:
 // the check finds that series' failed alignment through the header. With WARP_TOMO_RETRY=<series>, the launcher was
-// restarted without the failure: the check retries the alignment and sees the series recover.
+// restarted without the failure: the check retries the alignment and sees the series recover. WARP_TOMO_SERIES is the
+// launcher's --series (8 by default); start the check right after the launcher, so that series still arrive.
 import assert from 'node:assert/strict';
 import { readFile, mkdir, readdir } from 'node:fs/promises';
 import { resolve, join, dirname } from 'node:path';
@@ -13,7 +14,7 @@ const config = JSON.parse(await readFile(join(resolve(state), 'dev-session.json'
 const url = new URL(config.url);
 assert.equal(url.hostname, '127.0.0.1', 'Only the isolated local mock launcher is supported.');
 assert.equal(config.tomo, true, 'Refusing to mutate a session the launcher did not make with --tomo.');
-const tomograms = Number(process.env.WARP_TOMO_TOMOGRAMS ?? 2);
+const tomograms = Number(process.env.WARP_TOMO_TOMOGRAMS ?? 2), seriesTotal = Number(process.env.WARP_TOMO_SERIES ?? 8);
 const failing = process.env.WARP_TOMO_FAILING, retrying = process.env.WARP_TOMO_RETRY;
 const artifacts = process.env.WARP_TEST_ARTIFACTS ?? join(tmpdir(), 'warp-tomo-mock-browser');
 await mkdir(artifacts, { recursive: true });
@@ -902,12 +903,377 @@ async function exportsStopped() {
     }
 }
 
+// The Gallery. A card is located by its series; its image's title says what it shows and reads its TS CTF and particles.
+const galleryCard = name => page.locator(`.gallery-card[data-series="${name}"]`);
+const galleryNames = () => page.locator('.gallery-card').evaluateAll(cs => cs.map(c => c.dataset.series));
+const following = () => page.locator('.gallery-toolbar .follow fluent-switch').evaluate(s => s.checked === true);
+const unratedChip = () => page.evaluate(() => Number(document.querySelector('.status-chips [data-filter="unrated"] b')?.textContent.replace(/,/g, '') ?? 0));
+// The launcher's tilt angles in acquisition order: 0, then ±10° steps alternating from the positive side.
+const mdocAngles = n => Array.from({ length: n }, (_, k) => k === 0 ? 0 : Math.ceil(k / 2) * 10 * (k % 2 ? 1 : -1));
+// The angles the tomogram uses, which the glyph draws: the launcher's settings invert them, with no zeroing offset.
+const tomogramAngles = n => mdocAngles(n).map(a => 0 - a).sort((a, b) => a - b);
+// The card's position against the scroller that holds the Gallery: fully in view or not.
+const cardInView = name => page.evaluate(n => {
+    const card = document.querySelector(`.gallery-card[data-series="${n}"]`);
+    if (!card) return false;
+    let scroller = card.parentElement;
+    while (scroller && scroller !== document.body && !/(auto|scroll)/.test(getComputedStyle(scroller).overflowY)) scroller = scroller.parentElement;
+    const box = card.getBoundingClientRect(), view = scroller.getBoundingClientRect();
+    return box.top >= view.top - 1 && box.bottom <= Math.min(view.bottom, window.innerHeight) + 1;
+}, name);
+// A wheel turn over the visible part of the grid.
+const wheelGrid = async dy => {
+    const box = await page.locator('.gallery-grid').boundingBox(), height = page.viewportSize().height;
+    await page.mouse.move(box.x + box.width / 2, (Math.max(box.y, 0) + Math.min(box.y + box.height, height)) / 2);
+    await page.mouse.wheel(0, dy);
+};
+// The grid is its own scroller.
+const galleryScrollTop = () => page.locator('.gallery-grid').evaluate(grid => grid.scrollTop);
+// Following, the grid is at its end (scrolled there when it overflows, or with `scrolled` always) and the session header
+// is still at the top of the page.
+const followedToEnd = scrolled => page.waitForFunction(scrolled => {
+    const grid = document.querySelector('.gallery-grid'), header = document.querySelector('.session-header');
+    const overflows = grid && grid.scrollHeight > grid.clientHeight + 8;
+    return grid && header && (overflows || !scrolled) && grid.scrollHeight - grid.scrollTop - grid.clientHeight <= 2 && header.getBoundingClientRect().top >= 0;
+}, scrolled, { timeout: 10000 });
+const setCardSize = async name => {
+    const slider = page.locator('.gallery-toolbar .size fluent-slider');
+    await slider.focus();
+    await page.keyboard.press('Home');
+    for (let i = 0; i < ['XS', 'S', 'M', 'L', 'XL'].indexOf(name); i++) await page.keyboard.press('ArrowRight');
+    await waitText('.gallery-toolbar .size-name', new RegExp(`^${name}$`));
+};
+const sortLabels = { acquisition: 'Acquisition', newest: 'Newest first', rating: 'Rating', particles: 'Particles', ctf: 'TS CTF resolution' };
+const sortCombobox = () => page.locator('.gallery-toolbar .sort [role=combobox]');
+const sortGallery = async id => {
+    await sortCombobox().click();
+    await page.locator(`fluent-option[value="${id}"]`).click();
+    await page.waitForFunction(l => document.querySelector('.gallery-toolbar .sort [role=combobox]')?.textContent.trim() === l, sortLabels[id]);
+    await page.waitForTimeout(300);
+};
+
+// From the start of processing, with Follow newest on as it starts: each series has a card from its discovery, before
+// its import, its glyph a line at each of the mdoc's tilt angles under the tilt count; then the raw slab, then the
+// denoised one. Each new card is scrolled into view; a scroll away turns following off, and a card arriving then leaves
+// the view where it is; turning it on again shows the newest.
+async function galleryArrivals(total) {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await tab('Gallery');
+    await page.locator('.gallery-card').first().waitFor({ timeout: 120000 });
+    await page.evaluate(() => {
+        window.__cards = {};
+        const record = () => {
+            for (const card of document.querySelectorAll('.gallery-card[data-series]')) {
+                const image = card.querySelector('.card-image img'), lines = [...card.querySelectorAll('.glyph line')];
+                const state = image ? image.className : `glyph ${lines.length} ${card.querySelector('.tilt-line')?.textContent.trim().replace(/\s+/g, ' ')}`;
+                const seen = window.__cards[card.dataset.series] ??= { states: [], angles: null };
+                if (seen.states.at(-1) !== state) seen.states.push(state);
+                if (!image && !seen.angles && lines.length) {
+                    seen.angles = lines.map(l => Number(l.dataset.angle)).sort((a, b) => a - b);
+                    const latest = card.querySelector('.glyph line.latest');
+                    seen.latest = latest ? Number(latest.dataset.angle) : null;
+                }
+            }
+        };
+        record();
+        new MutationObserver(record).observe(document.querySelector('.workspace'), { subtree: true, childList: true, attributes: true, characterData: true });
+    });
+    await shot('gallery-glyphs');
+    assert.ok(await following(), 'Follow newest is off at the start');
+    await setCardSize('XL');
+
+    // Series arrive in the Series tab's count; the card the Gallery follows is marked newest.
+    const seriesCount = () => page.evaluate(() => Number(document.querySelector('.workspace-nav .tab-count')?.textContent.replace(/[^\d]/g, '') ?? 0));
+    let count = await seriesCount();
+    const arrival = async () => {
+        await page.waitForFunction(n => Number(document.querySelector('.workspace-nav .tab-count')?.textContent.replace(/[^\d]/g, '') ?? 0) > n, count, { timeout: 120000 });
+        count = await seriesCount();
+    };
+    const newestInView = () => page.waitForFunction(() => {
+        const c = document.querySelector('.gallery-card.newest');
+        return c && c.getBoundingClientRect().bottom <= window.innerHeight + 1 ? c.dataset.series : null;
+    }, null, { timeout: 10000 }).then(h => h.jsonValue());
+    assert.ok(count < total, `All ${total} series were found before the Gallery opened; no arrival is left to follow`);
+    await arrival();
+    const followed = await newestInView();
+    assert.ok(await cardInView(followed), `Following, the new ${followed} is out of view`);
+    await followedToEnd();
+    assert.equal(followed, (await galleryNames()).at(-1), 'The newest card is not the last in acquisition order');
+    await shot('gallery-follow');
+    console.log(`PASS: following, the new card ${followed} (${count} of ${total}) is scrolled into view`);
+
+    await wheelGrid(-900);
+    await page.waitForFunction(() => document.querySelector('.gallery-toolbar .follow fluent-switch')?.checked === false, null, { timeout: 5000 });
+    assert.equal(await page.locator('.gallery-card.newest').count(), 0, 'Not following, a card is still marked newest');
+    const top = await galleryScrollTop();
+    if (count < total) {
+        await arrival();
+        await page.waitForTimeout(1500);
+        assert.ok(Math.abs(await galleryScrollTop() - top) <= 1, `Not following, series ${count}'s arrival moved the view`);
+        console.log(`PASS: scrolled away, following is off and series ${count}'s arrival leaves the view where it was`);
+    } else console.log('PASS: scrolled away, following is off');
+    await page.locator('.gallery-toolbar .follow fluent-switch').click();
+    const newest = await newestInView();
+    assert.ok(await cardInView(newest), `Following again, ${newest} is out of view`);
+    console.log(`PASS: following again shows the newest card, ${newest}`);
+    await setCardSize('M');
+
+    // A card goes from the glyph to the raw slab to the denoised one.
+    const slabbed = await page.waitForFunction(() => Object.entries(window.__cards).find(([, c]) => {
+        const raw = c.states.indexOf('raw');
+        return c.states[0].startsWith('glyph') && raw > 0 && c.states.indexOf('denoised') > raw;
+    })?.[0], null, { timeout: 300000, polling: 500 }).then(h => h.jsonValue());
+    const cards = await page.evaluate(() => window.__cards);
+    for (const [name, c] of Object.entries(cards)) {
+        const first = c.states[0].match(/^glyph (\d+) (\d+) tilts( · \d+ missing)?$/);
+        assert.ok(first, `${name} first showed "${c.states[0]}", not its glyph before import`);
+        assert.equal(Number(first[1]), Number(first[2]), `${name}'s glyph has ${first[1]} lines for ${first[2]} tilts`);
+        assert.deepEqual(c.angles, tomogramAngles(Number(first[2])), `${name}'s glyph angles are not its mdoc's, inverted`);
+        // While acquiring, the newest tilt is marked: the last acquired, inverted.
+        if (c.latest != null) assert.equal(c.latest, 0 - mdocAngles(Number(first[2])).at(-1), `${name}'s newest tilt is drawn at ${c.latest}°`);
+    }
+    assert.ok(Object.values(cards).some(c => c.angles.length !== cards[slabbed].angles.length), 'No series with fewer tilts to tell the glyphs apart');
+    await shot('gallery-slabs');
+    console.log(`PASS: ${Object.keys(cards).length} cards started as glyphs before import (${Object.entries(cards).map(([n, c]) => `${n} ${c.angles[0]}…${c.angles.at(-1)}°`).join(', ')}); ${slabbed}: ${cards[slabbed].states.join(' → ')}`);
+}
+
+// Sorted, the cards follow their readings: rating and particles highest first, TS CTF best first, a series without the
+// reading last, ties in acquisition order; newest first reverses acquisition. A sort other than those two turns
+// following off, and turning it on goes back to acquisition order.
+async function gallerySorts(label) {
+    await tab('Gallery');
+    await page.locator('.gallery-card').first().waitFor();
+    const readings = () => page.locator('.gallery-card').evaluateAll(cs => cs.map(c => {
+        const title = c.querySelector('.card-image').title;
+        return {
+            name: c.dataset.series, number: Number(c.querySelector('.card-title b').textContent.replace('#', '')),
+            rating: Number(c.querySelector('.star-rating')?.getAttribute('aria-valuenow') ?? 0) || null,
+            ctf: Number(title.match(/TS CTF ([\d.]+) Å/)?.[1] ?? NaN) || null,
+            particles: title.match(/([\d,]+) particles/) ? Number(title.match(/([\d,]+) particles/)[1].replace(/,/g, '')) : null,
+        };
+    }));
+    const expected = (cards, key, lowest) => [...cards].sort((a, b) => {
+        if (key == null) return a.number - b.number;
+        if ((a[key] == null) !== (b[key] == null)) return a[key] == null ? 1 : -1;
+        return (a[key] == null || a[key] === b[key] ? 0 : lowest ? a[key] - b[key] : b[key] - a[key]) || a.number - b.number;
+    }).map(c => c.name);
+    const orders = { acquisition: [null], rating: ['rating'], particles: ['particles'], ctf: ['ctf', true] };
+    const summary = [];
+    for (const id of ['acquisition', 'newest', 'rating', 'particles', 'ctf']) {
+        await sortGallery(id);
+        const cards = await readings();
+        const want = id === 'newest' ? expected(cards, null).reverse() : expected(cards, ...orders[id]);
+        const key = { rating: 'rating', particles: 'particles', ctf: 'ctf' }[id];
+        // The card shows TS CTF to 0.1 Å: series equal there may differ in the reading, so only its order is checked.
+        if (id === 'ctf') {
+            const values = cards.map(c => c.ctf), known = values.filter(v => v != null);
+            assert.ok(known.every((v, i) => i === 0 || known[i - 1] <= v) && values.slice(known.length).every(v => v == null), `${label}: sorted by ctf: ${values}`);
+        } else assert.deepEqual(cards.map(c => c.name), want, `${label}: sorted by ${id}`);
+        summary.push(`${id}: ${cards.map(c => c.name + (key ? `(${c[key] ?? '—'})` : '')).join(' ')}`);
+        if (id === 'rating') assert.equal(await following(), false, 'Sorting by rating left Follow newest on');
+    }
+    await page.locator('.gallery-toolbar .follow fluent-switch').click();
+    await page.waitForFunction(() => document.querySelector('.gallery-toolbar .follow fluent-switch')?.checked === true &&
+        document.querySelector('.gallery-toolbar .sort [role=combobox]')?.textContent.trim() === 'Acquisition', null, { timeout: 5000 });
+    assert.deepEqual(await galleryNames(), expected(await readings(), null));
+    console.log(`PASS: ${label} sorts\n    ${summary.join('\n    ')}`);
+}
+
+// While running: keys on a focused image rate it, in the card, the Series tab and its Unrated count; the image opens
+// the series. At 400 px, light and dark, nothing in the Gallery is cut off.
+async function galleryRating() {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await tab('Gallery');
+    await page.locator('.gallery-card').first().waitFor();
+    const rateable = await page.locator('.gallery-card').evaluateAll(cs => cs.filter(c => {
+        const stars = c.querySelector('.star-rating');
+        return stars.getAttribute('aria-readonly') !== 'true' && stars.getAttribute('aria-valuenow') === '0';
+    }).map(c => c.dataset.series));
+    assert.ok(rateable.length >= 2, `Only ${rateable.length} unrated series have a tomogram`);
+    const [a, b] = rateable.slice(-2);
+    const unrated = await unratedChip();
+    const rate = async (name, key) => {
+        await galleryCard(name).locator('.card-image').focus();
+        await page.keyboard.press(key);
+        await page.waitForFunction(([n, v]) => document.querySelector(`.gallery-card[data-series="${n}"] .star-rating`)?.getAttribute('aria-valuenow') === v, [name, key]);
+    };
+    await rate(a, '5');
+    await rate(b, '3');
+    await page.waitForFunction(n => Number(document.querySelector('.status-chips [data-filter="unrated"] b')?.textContent ?? 0) === n, unrated - 2);
+    await shot('gallery-rated');
+    await gallerySorts('running, rated');
+    await tab('Series');
+    await page.locator('.series-table').waitFor();
+    const rowRating = name => page.locator('.series-table tbody tr').filter({ hasText: name }).locator('.star-rating').getAttribute('aria-valuenow');
+    await page.waitForFunction(() => document.querySelectorAll('.series-table tbody tr .star-rating').length > 0);
+    assert.deepEqual([await rowRating(a), await rowRating(b)], ['5', '3']);
+    assert.equal(await unratedChip(), unrated - 2);
+    console.log(`PASS: keys 5 and 3 on the focused images rate ${a} and ${b}, in the Series tab too; Unrated ${unrated} → ${unrated - 2}`);
+    await tab('Gallery');
+    await rate(a, '0');
+    await rate(b, '0');
+    await page.waitForFunction(n => Number(document.querySelector('.status-chips [data-filter="unrated"] b')?.textContent ?? 0) === n, unrated);
+    console.log(`PASS: key 0 clears both; Unrated ${unrated} again`);
+
+    await galleryCard(b).locator('.card-image').click();
+    await page.waitForFunction(n => document.querySelector('.series-detail .series-title')?.textContent.trim() === n, b);
+    assert.match(await page.locator('.workspace-nav .tab.selected').innerText(), /^Series/);
+    console.log(`PASS: ${b}'s image opens it in the Series tab`);
+    await page.locator('.series-detail fluent-button[title="Close the series"]').click();
+
+    const rightPanel = title => page.locator(`fluent-button[title="${title} right panel"]`);
+    if (await rightPanel('Collapse').count()) await rightPanel('Collapse').click();
+    for (const mode of ['', 'dark']) {
+        if (mode) { await page.locator('#Theme').click(); await page.waitForTimeout(400); }
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await tab('Gallery');
+        await page.locator('.gallery-card').first().waitFor();
+        await shot(`gallery-wide${mode ? '-' + mode : ''}`);
+        await page.setViewportSize({ width: 400, height: 900 });
+        await page.waitForTimeout(500);
+        await fitsNarrow(`gallery ${mode}`, ['.gallery-toolbar .sort', '.gallery-toolbar .status-chips', '.gallery-toolbar .follow', '.gallery-card']);
+        const cut = await cutIn('.gallery-tab');
+        assert.deepEqual(cut, [], `gallery 400 px ${mode}: ${cut.join('; ')}`);
+        const bannersCut = await cutIn('.session-banner');
+        assert.deepEqual(bannersCut, [], `banners 400 px ${mode}: ${bannersCut.join('; ')}`);
+        // Paused, a failed series leaves Follow newest off: turned on, it shows the newest end.
+        if (!await following()) {
+            await page.locator('.gallery-toolbar .follow fluent-switch').click();
+            await page.waitForFunction(() => document.querySelector('.gallery-toolbar .follow fluent-switch')?.checked === true);
+        }
+        await followedToEnd(true);
+        // The header is taller than the window: the page scrolls down to the Gallery, which leaves following on.
+        await page.locator('.gallery-toolbar').evaluate(t => t.scrollIntoView({ block: 'start' }));
+        await page.waitForTimeout(300);
+        assert.ok(await following(), 'Scrolling the page to the Gallery turned following off');
+        assert.ok(await page.locator('.gallery-grid').evaluate(g => g.scrollHeight > g.clientHeight + 8 && g.scrollHeight - g.scrollTop - g.clientHeight <= 2
+            && g.getBoundingClientRect().bottom <= window.innerHeight + 1), 'At 400 px the grid is not scrolled to its end within the window');
+        await page.screenshot({ path: join(artifacts, `gallery-400-end${mode ? '-' + mode : ''}.png`) });
+        // Following keeps the newest end in view: the toolbar's end is shown by scrolling up, which stops following.
+        await wheelGrid(-6000);
+        await page.waitForFunction(() => document.querySelector('.gallery-toolbar .follow fluent-switch')?.checked === false, null, { timeout: 5000 });
+        await page.waitForTimeout(300);
+        await shot(`gallery-400${mode ? '-' + mode : ''}`);
+        await page.locator('.gallery-toolbar .follow fluent-switch').click();
+        await page.waitForFunction(() => document.querySelector('.gallery-toolbar .follow fluent-switch')?.checked === true);
+        await page.locator('.session-header').evaluate(h => h.scrollIntoView({ block: 'start' }));
+        console.log(`PASS: the Gallery fits 400 px ${mode || 'light'}, nothing cut off; following, its grid is at the end with the page scrolled to it`);
+    }
+    await page.locator('#Theme').click();
+    await page.setViewportSize({ width: 1440, height: 900 });
+    assert.equal(await page.locator('.action-error').count(), 0, 'A Gallery command failed');
+}
+
+// Stopped, so the totals hold: unticking a card excludes its series: a red frame, the "excluded" label and its struck
+// name; the header's particles drop by its own and the Series tab counts it excluded. Ticked again, all is restored.
+async function galleryExclude() {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await tab('Gallery');
+    await page.locator('.gallery-card').first().waitFor();
+    const candidates = await page.locator('.gallery-card:not(.excluded)').evaluateAll(cs => cs.map(c => ({
+        name: c.dataset.series, particles: Number(c.querySelector('.card-image').title.match(/([\d,]+) particles/)?.[1].replace(/,/g, '') ?? 0)
+    })).filter(c => c.particles > 0));
+    assert.ok(candidates.length > 0, 'No included series with particles');
+    const { name, particles } = candidates[0];
+    const total = () => page.evaluate(() => Number(document.querySelector('#particle-count')?.textContent.replace(/[^\d]/g, '') || 0));
+    const before = await total();
+    const excludedCount = () => page.evaluate(() => Number(document.querySelector('.status-chips [data-filter="excluded"] b')?.textContent ?? 0));
+    const excludedBefore = await excludedCount();
+    await galleryCard(name).locator('.include').click();
+    await page.waitForFunction(n => document.querySelector(`.gallery-card[data-series="${n}"]`)?.classList.contains('excluded'), name);
+    await page.waitForFunction(n => Number(document.querySelector('#particle-count')?.textContent.replace(/[^\d]/g, '') || 0) === n, before - particles, { timeout: 15000 });
+    const card = galleryCard(name);
+    assert.equal((await card.locator('.badge.excluded').innerText()).trim(), 'excluded');
+    assert.equal(await card.locator('.include').isChecked(), false);
+    assert.equal(await card.locator('.card-title .name').evaluate(e => getComputedStyle(e).textDecorationLine), 'line-through');
+    const frame = await card.locator('.card-image').evaluate(e => getComputedStyle(e).boxShadow.match(/rgba?\((\d+), (\d+), (\d+)/).slice(1).map(Number));
+    assert.ok(frame[0] > 150 && frame[1] < 110 && frame[2] < 110, `The excluded frame is rgb(${frame})`);
+    const included = await page.locator('.gallery-card:not(.excluded) .card-image').first().evaluate(e => getComputedStyle(e).boxShadow.match(/rgba?\((\d+), (\d+), (\d+)/).slice(1).map(Number));
+    assert.ok(included[2] > included[0], `The included border is rgb(${included})`);
+    assert.equal(await card.locator('.card-image img').evaluate(e => getComputedStyle(e).opacity), '1');
+    assert.equal(await excludedCount(), excludedBefore + 1);
+    await card.screenshot({ path: join(artifacts, 'gallery-excluded-card.png') });
+    await shot('gallery-excluded');
+    console.log(`PASS: unticking ${name} excludes it: red frame rgb(${frame}), label, struck name; the header's particles ${before} → ${before - particles}`);
+    await card.locator('.include').click();
+    await page.waitForFunction(n => !document.querySelector(`.gallery-card[data-series="${n}"]`)?.classList.contains('excluded'), name);
+    await page.waitForFunction(n => Number(document.querySelector('#particle-count')?.textContent.replace(/[^\d]/g, '') || 0) === n, before, { timeout: 15000 });
+    assert.equal(await excludedCount(), excludedBefore);
+    console.log(`PASS: ticked again, ${name} is included and the header's particles read ${before}`);
+}
+
+// The banners under the tabs, recorded as they change from the first page: each set is in severity order (danger,
+// warning, info), then pipeline order with the session as a whole first.
+const recordBanners = () => page.evaluate(() => {
+    window.__banners = [];
+    const record = () => {
+        const now = [...document.querySelectorAll('.session-banner')].map(b =>
+            `${[...b.classList].find(c => c.endsWith('-banner') && c !== 'session-banner')}:${['danger', 'warning', 'info'].find(t => b.classList.contains(t))}:${b.dataset.step ?? ''}`).join(' ');
+        if (window.__banners.at(-1) !== now) window.__banners.push(now);
+    };
+    record();
+    new MutationObserver(record).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['class'] });
+});
+// As processing starts, the checkpoint collects: an info banner with its progress, whose action opens Setup › Checkpoint.
+async function checkpointBanner() {
+    const banner = page.locator('.session-banner.checkpoint-banner');
+    await banner.waitFor({ timeout: 30000 });
+    assert.match(await banner.locator('.banner-title').innerText(), /^(Collecting series for|Held at) the tilt axis & defocus handedness checkpoint$/);
+    assert.match(await banner.locator('.banner-figure').innerText(), /^\d+ of \d+ aligned$/);
+    assert.equal(await banner.getAttribute('data-step'), 'align');
+    console.log(`PASS: the checkpoint banner reads: ${(await banner.innerText()).replace(/\s+/g, ' ')}`);
+    await button(banner, 'Review checkpoint').click();
+    await page.locator('#rail-Checkpoint.selected').waitFor();
+    assert.match(await page.locator('.workspace-nav .tab.selected').innerText(), /^Setup/);
+    console.log('PASS: Review checkpoint opens Setup › Checkpoint');
+}
+const pipeline = ['tilts', 'import', 'align', 'miss', 'ctf', 'reconstruct', 'denoise', 'match', 'export'];
+async function bannersInOrder() {
+    const seen = (await page.evaluate(() => window.__banners)).filter(Boolean);
+    for (const set of seen) {
+        const keys = set.split(' ').map(b => { const [, tone, step] = b.split(':'); return [['danger', 'warning', 'info'].indexOf(tone), step ? pipeline.indexOf(step) : -1]; });
+        for (let i = 1; i < keys.length; i++)
+            assert.ok(keys[i - 1][0] < keys[i][0] || keys[i - 1][0] === keys[i][0] && keys[i - 1][1] <= keys[i][1], `Banners out of order: ${set}`);
+    }
+    console.log(`PASS: ${seen.length} banner sets, each in order:\n    ${seen.join('\n    ')}`);
+    return seen;
+}
+
+// With a failed series: its card has the failure placard with its attempts and says the later stages wait, the failed
+// banner names it, its step and its attempts, in order among the banners, and its action shows the failed series in the Series tab, where the banner gives way to the filter.
+async function galleryFailed(name) {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await tab('Gallery');
+    const card = galleryCard(name);
+    await card.locator('.failure').waitFor({ timeout: 60000 });
+    assert.equal((await card.locator('.failure').innerText()).trim(), 'Alignment failed · 1 attempt');
+    assert.ok(await card.evaluate(c => c.classList.contains('failed')));
+    assert.match(await card.innerText(), /later stages wait/);
+    const banner = page.locator('.session-banner.failed-banner');
+    await banner.waitFor();
+    assert.equal((await banner.locator('.banner-title').innerText()).trim(), '1 series failed');
+    assert.match(await banner.locator('.banner-text').innerText(), new RegExp(`^#\\d+ ${name}: Alignment, .+ \\(1 attempt\\)\\.$`));
+    assert.ok(await banner.evaluate(b => b.classList.contains('warning')));
+    await card.screenshot({ path: join(artifacts, 'gallery-failed-card.png') });
+    await shot('gallery-failed');
+    await bannersInOrder();
+    console.log(`PASS: ${name}'s card reads "Alignment failed · 1 attempt"; the banner: ${(await banner.innerText()).replace(/\s+/g, ' ')}`);
+    await button(banner, 'Show failed series').click();
+    await page.locator('.status-chips [data-filter="failed"][aria-pressed="true"]').waitFor();
+    assert.match(await page.locator('.workspace-nav .tab.selected').innerText(), /^Series/);
+    assert.equal(await page.locator('.session-banner.failed-banner').count(), 0, 'The failed banner stays over the failed series');
+    console.log('PASS: Show failed series opens the Series tab on them, and the banner gives way');
+    await page.locator('.status-chips [data-filter="all"]').click();
+    await page.locator('.session-banner.failed-banner').waitFor();
+}
+
 try {
     const login = await context.request.post(new URL('/process-login', url).href,
         { form: { Username: config.username, Password: config.password } });
     assert.ok(login.ok(), 'Login failed');
     await page.goto(new URL(config.route ?? '/P1/S1/V1/J1', url).href);
     await page.locator('.study-page .session-header').waitFor();
+    await recordBanners();
     assert.deepEqual(await page.locator('.workspace-nav .tab').allInnerTexts().then(t => t.map(x => x.replace(/\s*\d[\d,]*$/, '').trim())),
         ['Setup', 'Overview', 'Series', 'Gallery', 'Inspect picking', 'Exports']);
     // Until a tomogram has template-matching scores, Inspect picking is the one disabled tab, and says why.
@@ -968,6 +1334,8 @@ try {
     } else {
         await page.locator('#processing-toggle').click();
         await page.waitForFunction(() => document.querySelector('.run-label')?.textContent.trim() === 'Processing', null, { timeout: 90000 });
+        await checkpointBanner();
+        await galleryArrivals(seriesTotal);
         // Workers start per lane: the Live count reads running/target.
         await page.waitForFunction(() => Number(document.querySelector('.lanes [aria-label="Live workers"] .lane-figure b')?.textContent ?? 0) >= 1, null, { timeout: 90000 });
         await page.waitForFunction(n => Number(document.querySelector('#tomogram-count')?.textContent.replace(/[^\d]/g, '') || 0) >= n,
@@ -1001,6 +1369,7 @@ try {
         // Wide enough for the table beside the selected series' detail (narrower, the detail replaces the table).
         await page.setViewportSize({ width: 1920, height: 1000 });
         if (failing) {
+            await galleryFailed(failing);
             await openFailed(failing);
             assert.equal(await retryButtons().count(), 1, 'One Retry for the failed alignment');
             assert.match(await retryButtons().innerText(), /^Retry Alignment/);
@@ -1115,6 +1484,8 @@ try {
         await page.setViewportSize({ width: 1920, height: 1000 });
         await page.locator('#Theme').click();
 
+        await galleryRating();
+
         // With tomograms matched, Inspect picking opens.
         await page.waitForFunction(() => !document.querySelector('.workspace-nav .tab.disabled'), null, { timeout: 120000 });
         console.log('PASS: Inspect picking is enabled once tomograms have scores');
@@ -1125,9 +1496,12 @@ try {
         await page.locator('#processing-toggle').click();
         await waitPaused();
         console.log('PASS: stopped through the normal Relay lifecycle');
+        await gallerySorts('stopped');
+        await galleryExclude();
         await exportsStopped();
         await pickingStopped();
         await exactRedo();
+        await bannersInOrder();
         assert.deepEqual(errors, []);
     }
 } catch (error) {

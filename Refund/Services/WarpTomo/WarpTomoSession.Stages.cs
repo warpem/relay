@@ -609,7 +609,11 @@ public sealed partial class WarpTomoSession
                 // A denoising left out names none of its version's files.
                 if (task is SeriesTask { Model: > 0 } stale && Array.FindIndex(stale.Stages, x => x.Stage == "denoise") >= taken) DeleteDenoised(stale);
                 if (task is HandTask hand && error == null)
-                    try { estimate = DefocusHandEstimate.Load(hand.Output) ?? throw new InvalidDataException("The estimate is empty."); }
+                    try
+                    {
+                        estimate = DefocusHandEstimate.Load(hand.Output) ?? throw new InvalidDataException("The estimate is empty.");
+                        if (estimate.Members?.Count != hand.Members.Count) throw new InvalidDataException($"The estimate does not list its {hand.Members.Count:N0} members.");
+                    }
                     catch (Exception ex) when (ex is not OperationCanceledException) { error = "The defocus handedness estimate cannot be read: " + ex.Message; }
                 bool transient = false;
                 if (task is TrainTask train)
@@ -749,30 +753,6 @@ public sealed partial class WarpTomoSession
         float defocus = grid.FlatValues.Length > untilted ? grid.FlatValues[untilted] : float.NaN;
         return (resolution, float.IsFinite(defocus) && defocus != 0 ? defocus : null);
     }
-    /// <summary>
-    /// While restoring: the CTF readings of series whose state has a fitted CTF without them, as states saved before the
-    /// session kept them (with an unknown defocus saved as 0), read from the series' metadata; a series whose metadata
-    /// cannot be read keeps none.
-    /// </summary>
-    private void BackfillCtfReadings()
-    {
-        foreach (var s in _series.Where(s => s.Completed.ContainsKey("ctf") && s.CtfResolutionAngstrom == null && s.DefocusMicrometer is null or 0))
-        {
-            var saved = (s.CtfResolutionAngstrom, s.DefocusMicrometer);
-            s.DefocusMicrometer = null;
-            try
-            {
-                var series = new TiltSeries(SeriesPath(s.Name)); series.ThrowIfMetaUnreadable();
-                (s.CtfResolutionAngstrom, s.DefocusMicrometer) = CtfReadings(series);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or System.Xml.XmlException)
-            {
-                _logger.Warning(ex, "Warp Tomo could not read the CTF of series {Series}", s.Name);
-            }
-            if ((s.CtfResolutionAngstrom, s.DefocusMicrometer) != saved) _stateFile.MarkChanged();
-        }
-    }
-
     /// <summary>Under the lock: the series is still the session's, imported under <paramref name="importKey"/>.</summary>
     private bool ImportCurrent(WarpTomoSeries s, ulong importKey) => _series.Contains(s) && s.Completed.TryGetValue("import", out ulong import) && import == importKey;
     /// <summary>

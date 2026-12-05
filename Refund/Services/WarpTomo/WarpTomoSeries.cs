@@ -232,6 +232,8 @@ public sealed record WarpTomoSeries
 
     /// <summary>The series' place among the session's series, from 1 in the order they were found.</summary>
     [JsonIgnore] public int Number { get; set; }
+    /// <summary>The series' place in acquisition order, from 0 (see <see cref="WarpTomoOverview.InAcquisitionOrder"/>).</summary>
+    [JsonIgnore] public int AcquisitionRank { get; set; }
     /// <summary>When its first tilt was acquired, on the acquisition computer's clock; null without a time stamp.</summary>
     [JsonIgnore] public DateTime? FirstAcquiredAt => Tilts.Where(t => t.AcquiredAt != default).Select(t => (DateTime?)t.AcquiredAt).Min();
     /// <summary>The tilts its last import used.</summary>

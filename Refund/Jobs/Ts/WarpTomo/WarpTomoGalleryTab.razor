@@ -1,0 +1,173 @@
+@using Refund.Services.WarpTomo
+@using Microsoft.AspNetCore.Components.Web.Virtualization
+@using Microsoft.JSInterop
+@inject IJSRuntime Js
+@implements IAsyncDisposable
+@* The Gallery: a card per series from its discovery. Toolbar: sort, the Series tab's named filters, card size and
+   Follow newest. The grid scrolls on its own, so following never scrolls the session header away; only the rows on
+   screen are rendered, so hundreds of series stay responsive. *@
+
+@if (Session.Series.Count == 0)
+{
+    <div class="empty-session">
+        <h2>No series yet</h2>
+        <p>@(Running ? "No mdoc found yet." : "Processing has not started.")</p>
+    </div>
+}
+else
+{
+    var cards = WarpTomoGalleryModel.Order(Session.Series, State.Sort, ActiveFilter);
+    var newest = WarpTomoGalleryModel.Newest(Session.Series);
+    var denoiser = Session.DenoiserStatus;
+    int columns = Columns;
+    var rows = cards.Chunk(columns).ToList();
+    <section class="gallery-tab" aria-label="Gallery">
+        <div class="gallery-toolbar">
+            <label class="sort"><span>Sort</span>
+                <FluentSelect TOption="WarpTomoGalleryModel.SortOrder" TValue="string" Items="WarpTomoGalleryModel.Sorts" OptionText="@(o => o.Label)" OptionValue="@(o => o.Id)"
+                              Value="@State.Sort" ValueChanged="SetSort" Width="168px" aria-label="Sort series" Id="gallery-sort" />
+            </label>
+            <WarpTomoFilterChips Chips="@WarpTomoText.NamedChips(Session.Series, ActiveFilter)" Active="@ActiveFilter" ActiveCount="cards.Count" OnSelect="FilterChanged" />
+            <span class="spacer"></span>
+            <label class="size"><span>Size</span>
+                <FluentSlider TValue="int" Min="0" Max="@(CardSizes.Length - 1)" Step="1" Value="@State.Size" ValueChanged="@(v => State.Size = v)" Style="width:120px" aria-label="Card size" />
+                <span class="size-name">@SizeNames[State.Size]</span>
+            </label>
+            <FluentSwitch Class="follow" Value="Following" ValueChanged="@((bool v) => SetFollow(v))" Label="Follow newest" />
+        </div>
+        @if (cards.Count == 0)
+        {
+            <p class="no-match">No series match. <button class="link" @onclick="@(() => FilterChanged.InvokeAsync(null))">Show all @Session.Series.Count.ToString("N0")</button></p>
+        }
+        <div class="gallery-grid" role="list" id="@_gridId" style="--columns:@columns">
+            <Virtualize Items="rows" ItemSize="RowHeight" OverscanCount="2" Context="row">
+                <div class="gallery-row" role="presentation">
+                    @foreach (var s in row)
+                    {
+                        <div @key="s.Name" role="listitem" class="card-slot">
+                            <WarpTomoGalleryCard Series="s" Session="Session" Denoiser="denoiser" Busy="Busy" StarSize="@(State.Size >= 3 ? 16 : 14)"
+                                                 Newest="@(Following && Running && ReferenceEquals(s, newest))"
+                                                 OnOpen="OpenSeries" OnRate="@(v => Run(() => Commands.Rate(s, v)))" OnExclude="@(x => Run(() => Commands.Exclude(s, x)))" />
+                        </div>
+                    }
+                </div>
+            </Virtualize>
+        </div>
+    </section>
+}
+
+@code {
+    /// <summary>What the tab shows, kept by the view across tab changes; the filter is the Series tab's.</summary>
+    public sealed class ViewState
+    {
+        public string Sort { get; set; } = "acquisition";
+        public int Size { get; set; } = 2;
+        /// <summary>Scrolls to each new series as it arrives; scrolling away turns it off. Null until set: on while processing runs.</summary>
+        public bool? Follow { get; set; }
+    }
+
+    /// <summary>The grid as the browser lays it out: its width, the gap between cards, and a row's height beyond its card's square slot, once a row is there.</summary>
+    public sealed record GridLayout(int Width, int Height, double Gap, double? Extra);
+
+    [Parameter, EditorRequired] public WarpTomoSession Session { get; set; }
+    [Parameter, EditorRequired] public ViewState State { get; set; }
+    [Parameter, EditorRequired] public WarpTomoSeriesDetail.SeriesCommands Commands { get; set; }
+    [Parameter, EditorRequired] public Func<Func<Task>, Task> Run { get; set; }
+    /// <summary>The Series tab's filter; the Gallery shows its named filters only.</summary>
+    [Parameter] public string Filter { get; set; }
+    [Parameter] public EventCallback<string> FilterChanged { get; set; }
+    [Parameter] public EventCallback<int> OpenSeries { get; set; }
+    [Parameter] public bool Busy { get; set; }
+    [Parameter] public bool Running { get; set; }
+
+    /// <summary>Minimum card widths: the grid fits as many as the width allows (5 at 1440 px with the default).</summary>
+    private static readonly int[] CardSizes = [150, 190, 230, 290, 370];
+    private static readonly string[] SizeNames = ["XS", "S", "M", "L", "XL"];
+    /// <summary>Below this grid width every size shows the smallest cards.</summary>
+    private const int NarrowWidth = 760;
+
+    private readonly string _gridId = "gallery-" + Guid.NewGuid().ToString("N");
+    private IJSObjectReference _module;
+    private DotNetObjectReference<WarpTomoGalleryTab> _self;
+    private GridLayout _layout = new(1200, 800, 0, null);
+    private (int Size, int Columns)? _measuredFor;
+    private string _followed;
+    private bool _disposed;
+
+    private string ActiveFilter => WarpTomoText.NamedFilters.Any(f => f.Id == Filter) ? Filter : null;
+    private bool Following => State.Follow ?? Running;
+
+    private int CardMin => _layout.Width < NarrowWidth ? CardSizes[0] : CardSizes[State.Size];
+    // As many cards of the size as the width holds, and enough that a row fits the grid's height.
+    private int Columns => Math.Max(Math.Max(1, (int)((_layout.Width + _layout.Gap) / (CardMin + _layout.Gap))),
+        (int)Math.Ceiling((_layout.Width + _layout.Gap) / Math.Max(1, _layout.Height - (_layout.Extra ?? 0) + _layout.Gap)));
+    private float RowHeight => (float)Math.Max(1, (_layout.Width - (Columns - 1) * _layout.Gap) / Columns + (_layout.Extra ?? 0));
+
+    private void SetSort(string sort)
+    {
+        State.Sort = sort ?? "acquisition";
+        // Following shows the newest series at an end of the order: acquisition and newest first keep it there.
+        if (State.Sort is not ("acquisition" or "newest")) State.Follow = false;
+    }
+
+    private void SetFollow(bool on)
+    {
+        State.Follow = on;
+        if (on && State.Sort is not ("acquisition" or "newest")) State.Sort = "acquisition";
+        _followed = null;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_disposed || Session.Series.Count == 0) return;
+        try
+        {
+            if (_module == null)
+            {
+                var module = await Js.InvokeAsync<IJSObjectReference>("import", "./_content/Refund/Jobs/Ts/WarpTomo/WarpTomoGalleryTab.razor.js");
+                if (_disposed) { await module.DisposeAsync(); return; }
+                _module = module; _self = DotNetObjectReference.Create(this);
+                if (await _module.InvokeAsync<GridLayout>("observe", _gridId, _self) is { } observed) { _layout = observed; StateHasChanged(); return; }
+            }
+            // A row's height beyond its slot is measured on the first row of each card size and column count.
+            if (_measuredFor != (State.Size, Columns) && await _module.InvokeAsync<GridLayout>("measure", _gridId) is { Extra: not null } measured)
+            {
+                _measuredFor = (State.Size, Columns);
+                if (measured != _layout) { _layout = measured; StateHasChanged(); return; }
+            }
+            // While following, a new newest series, or turning it on, scrolls to the end of the order where it is.
+            string followed = Following ? $"{WarpTomoGalleryModel.Newest(Session.Series)?.Name}:{State.Sort}:{Columns}" : "off";
+            if (followed == _followed) return;
+            _followed = followed;
+            await _module.InvokeVoidAsync("follow", _gridId, Following, State.Sort == "newest" ? "top" : "bottom");
+        }
+        catch (JSDisconnectedException) { }
+    }
+
+    [JSInvokable]
+    public Task SizeChanged(int width, int height)
+    {
+        if (_disposed || width <= 0 || (width, height) == (_layout.Width, _layout.Height)) return Task.CompletedTask;
+        _layout = _layout with { Width = width, Height = height }; _followed = null;
+        return InvokeAsync(StateHasChanged);
+    }
+
+    /// <summary>The user scrolled away from the newest end.</summary>
+    [JSInvokable]
+    public Task FollowLeft()
+    {
+        if (_disposed || !Following) return Task.CompletedTask;
+        State.Follow = false; _followed = "off";
+        return InvokeAsync(StateHasChanged);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _disposed = true;
+        if (_module != null)
+            try { await _module.InvokeVoidAsync("dispose", _gridId); await _module.DisposeAsync(); }
+            catch (JSDisconnectedException) { }
+            catch (ObjectDisposedException) { }
+        _self?.Dispose();
+    }
+}

@@ -1,0 +1,56 @@
+/* A gallery card: a square image well, then the include checkbox, number, name, stars and stage dots. */
+.gallery-card { display: flex; flex-direction: column; min-width: 0; padding: 4px; border-radius: var(--borderRadiusLarge, 6px); }
+/* Only the image opens the series, so only the image takes the pointer; hovering it lights the card. */
+.gallery-card:has(.card-image:hover) { background: var(--colorSubtleBackgroundHover); }
+
+/* An included series' image has a border in the tilts' "used" colour, an excluded one a red frame; the slab is never
+   dimmed. The newest card adds a halo while it is followed. */
+.card-image {
+    position: relative; aspect-ratio: 1; border-radius: var(--borderRadiusMedium); overflow: hidden; background: #16181b; cursor: pointer;
+    box-shadow: 0 0 0 2px var(--colorCompoundBrandStroke);
+}
+.card-image:focus-visible { outline: 2px solid var(--colorStrokeFocus2); outline-offset: 4px; }
+.card-image img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.newest .card-image { box-shadow: 0 0 0 2px var(--colorCompoundBrandStroke), 0 0 0 6px color-mix(in srgb, var(--colorCompoundBrandStroke) 35%, transparent); }
+.excluded .card-image { box-shadow: 0 0 0 2px var(--w-bad); }
+.excluded .card-title .name { text-decoration: line-through; color: var(--w-muted); }
+
+.badge {
+    position: absolute; left: 6px; bottom: 6px; max-width: calc(100% - 12px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    padding: 1px 6px; border-radius: 3px; background: rgba(0, 0, 0, .62); color: #fff; font-size: var(--w-text-s); line-height: 18px;
+}
+.badge.stale { background: rgba(120, 90, 0, .88); }
+.badge.excluded { left: auto; right: 6px; top: 6px; bottom: auto; }
+.failed .badge.excluded { top: 30px; }
+.failure {
+    position: absolute; left: 0; right: 0; top: 0; padding: 3px 8px; background: rgba(170, 30, 30, .92); color: #fff;
+    font-size: var(--w-text-s); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+
+/* The tilts in Fourier space, one central slice per tilt, over the count and the quiet timer. Deselected and left-out
+   tilts keep the tilt legend's colours (red: a filter or its movie, grey: by hand), dashed. */
+.glyph { position: absolute; left: 10%; top: 8%; width: 80%; height: auto; overflow: visible; }
+.glyph line { stroke-linecap: round; stroke-width: 1.2; }
+.glyph .done { stroke: #c9d1db; }
+.glyph .processing { stroke: #7f8a96; }
+.glyph .latest { stroke: #6cb8ff; stroke-width: 2.6; }
+.glyph .missing { stroke: #e0b84a; stroke-dasharray: 3 3; }
+.glyph .auto { stroke: #e06c6c; stroke-dasharray: 4 2; }
+.glyph .manual { stroke: #8a9096; stroke-dasharray: 4 2; }
+.placeholder-text {
+    position: absolute; left: 0; right: 0; bottom: 10%; display: flex; flex-direction: column; align-items: center; gap: 3px;
+    padding: 0 10px; color: #d0d0d0; font-size: var(--w-text-s); text-align: center;
+}
+.placeholder-text b { font-size: var(--w-text-l); font-weight: 600; color: #f0f0f0; }
+.placeholder-text b span { font-size: var(--w-text-s); font-weight: 400; color: #b8b8b8; }
+.quiet { display: block; width: 60%; height: 4px; border-radius: 2px; background: rgba(255, 255, 255, .18); overflow: hidden; }
+.quiet i { display: block; height: 100%; width: 0; background: #6cb8ff; animation-name: quiet-fill; animation-timing-function: linear; animation-fill-mode: both; }
+@keyframes quiet-fill { from { width: 0; } to { width: 100%; } }
+
+.card-meta { display: flex; flex-direction: column; gap: 2px; padding: 6px 2px 2px; min-width: 0; }
+.card-title { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.card-title b { font-weight: 600; }
+.card-title .include { flex: none; align-self: center; width: 14px; height: 14px; margin: 0; accent-color: var(--colorBrandBackground); cursor: pointer; }
+.card-title .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--colorNeutralForeground2); }
+.card-row { display: flex; align-items: center; gap: var(--w-space-s); min-height: 22px; min-width: 0; }
+.spacer { flex: 1; min-width: 0; }

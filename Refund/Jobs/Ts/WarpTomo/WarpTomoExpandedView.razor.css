@@ -52,15 +52,15 @@
 
 /* ---------- Message bars ---------- */
 
-/* The checkpoint bar: one row of fixed parts (title, progress, action) around a text that wraps in place, so the action
+/* A banner: one row of fixed parts (title, progress, action) around a text that wraps in place, so the action
    stays at the right end of the first row; narrow, the text takes its own row. */
-.message-bar.checkpoint-banner { flex-wrap: nowrap; align-items: flex-start; }
+.message-bar.session-banner { flex-wrap: nowrap; align-items: flex-start; }
 .banner-title { flex: none; white-space: nowrap; line-height: 32px; }
 .message-bar > .banner-figure { flex: none; display: inline-flex; align-items: center; gap: var(--w-space-s); min-height: 32px; white-space: nowrap; }
-.message-bar > .banner-text { flex: 1 1 auto; min-width: 0; padding-block: 6px; line-height: 20px; }
+.message-bar > .banner-text { flex: 1 1 auto; min-width: 0; padding-block: 6px; line-height: 20px; overflow-wrap: anywhere; }
 .banner-actions { flex: none; display: inline-flex; align-items: center; gap: var(--w-space-xs); margin-left: auto; }
 @container (max-width: 1240px) {
-    .message-bar.checkpoint-banner { flex-wrap: wrap; row-gap: 0; }
+    .message-bar.session-banner { flex-wrap: wrap; row-gap: 0; }
     .banner-title { white-space: normal; }
     .banner-actions { order: 2; }
     .message-bar > .banner-text { order: 3; flex-basis: 100%; padding-block: 0 4px; }

@@ -19,9 +19,9 @@ public sealed partial class WarpTomoSession
     private long _publishVersion, _overviewVersion = -1;
     private WarpTomoOverview _overview = WarpTomoOverview.Empty;
 
-    /// <summary>Processing has started at least once: an event says so, or it found tilts or series (a state saved before events were recorded).</summary>
+    /// <summary>Processing has started at least once.</summary>
     public bool EverStarted { get { lock (_sync) return EverStartedLocked; } }
-    private bool EverStartedLocked => _events.Any(e => e.Kind == WarpTomoEventKind.Started) || _tilts.Count > 0 || _series.Count > 0;
+    private bool EverStartedLocked => _events.Any(e => e.Kind == WarpTomoEventKind.Started);
 
     /// <summary>The Overview's projection as of the latest publish, made on the first look after it.</summary>
     public WarpTomoOverview Overview
@@ -50,7 +50,7 @@ public sealed partial class WarpTomoSession
                 WarpTomoOverview.Track("motion", part.Select(t => (t.Label, (double?)t.Tilt.MotionAngstrom, TiltStatus(t.Tilt, "motion"), false, t.Series)).ToArray()),
                 WarpTomoOverview.Track("ctf", part.Select(t => (t.Label, (double?)t.Tilt.CtfAngstrom, TiltStatus(t.Tilt, "ctf"), false, t.Series)).ToArray()));
         }).ToArray();
-        var acquired = WarpTomoOverview.InAcquisitionOrder(series, s => s.FirstAcquiredAt);
+        var acquired = series.OrderBy(s => s.AcquisitionRank).ToList();
         return new(EverStartedLocked, now, WarpTomoOverview.MapNodes(series, Settings, _picking.Applied != null), WarpTomoOverview.TracksOf(acquired, Settings), windows, LaneLoads(series, now),
             series.Select(s => WarpTomoOverview.TimelineRow(s, now, tilt => MovieWrittenAt(s, tilt))).ToArray(), WarpTomoOverview.MarksOf(_events, _history));
     }
@@ -200,7 +200,7 @@ public sealed partial class WarpTomoSession
                 s.Runs = s.Runs.Select(r => r.Outcome == WarpTomoRunOutcome.Open ? r with { FinishedAt = savedAt, Outcome = WarpTomoRunOutcome.Interrupted } : r).ToArray();
                 repaired = true;
             }
-        _events.AddRange(events ?? []);
+        _events.AddRange(events);
         if (_events.LastOrDefault(e => e.Kind is WarpTomoEventKind.Started or WarpTomoEventKind.Stopped) is { Kind: WarpTomoEventKind.Started })
         {
             _events.Add(new(savedAt, WarpTomoEventKind.Stopped));

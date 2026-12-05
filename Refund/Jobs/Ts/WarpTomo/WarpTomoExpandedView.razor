@@ -96,27 +96,25 @@ var pickingGate = PickingGate(Session, picking);
             </span>
         }
     </nav>
-    @if (CheckpointBarShows(checkpoint, summary))
+    @foreach (var banner in WarpTomoBanners.Of(Session, DenoiserWorkers, !string.IsNullOrEmpty(Session.Problem) ? Session.Problem : FailureProblem(),
+                  ExecutionActive ? Job.ExecutionWarning : null, CurrentView == "Series" ? _seriesState.Filter : null))
     {
-        <div class="message-bar @(checkpoint.Phase == WarpTomoCheckpointPhase.Failed ? "danger" : "warning") session-banner checkpoint-banner" role="status">
-            <strong class="banner-title">@CheckpointBarTitle(checkpoint)</strong>
-            @if (checkpoint.Phase is WarpTomoCheckpointPhase.Collecting or WarpTomoCheckpointPhase.Estimating)
+        <div class="message-bar @Tone(banner.Tone) session-banner @(banner.Kind)-banner" data-step="@banner.Step" role="@(banner.Tone == WarpTomoBannerTone.Danger ? "alert" : "status")">
+            @if (banner.Title != null) { <strong class="banner-title">@banner.Title</strong> }
+            @if (banner.Progress is { } progress)
             {
                 <span class="banner-figure">
-                    <progress max="@checkpoint.Needed" value="@checkpoint.Collected" aria-label="Series aligned for the checkpoint"></progress>
-                    <span>@($"{checkpoint.Collected:N0} of {checkpoint.Needed:N0} aligned")</span>
+                    <progress max="@progress.Max" value="@progress.Value" aria-label="@banner.Title"></progress>
+                    <span>@progress.Figure</span>
                 </span>
             }
-            <span class="banner-text">@CheckpointBarText(checkpoint, summary)</span>
-            @if (checkpoint.Phase == WarpTomoCheckpointPhase.Failed)
+            <span class="banner-text">@banner.Text@if (banner.Extra != null) { <span class="banner-extra">@(" " + banner.Extra)</span> }</span>
+            @if (banner.Action != WarpTomoBannerAction.None)
             {
-                <span class="banner-actions"><FluentButton Appearance="ButtonAppearance.Subtle" Disabled="_busy" OnClick="@(() => Run(() => DataManager.RetryWarpTomoDefocusHandedness(RelaySession.User, Job)))">Retry defocus handedness</FluentButton></span>
+                <span class="banner-actions"><FluentButton Appearance="ButtonAppearance.Subtle" Disabled="_busy" OnClick="@(() => BannerAction(banner))">@banner.ActionLabel</FluentButton></span>
             }
         </div>
     }
-    @if (!string.IsNullOrEmpty(Session.Problem)) { <div class="message-bar danger session-problem" role="alert"><span>@Session.Problem</span></div> }
-    else if (FailureProblem() is { } failure) { <div class="message-bar danger session-problem" role="alert"><span>@failure</span></div> }
-    @if (ExecutionActive && !string.IsNullOrWhiteSpace(Job.ExecutionWarning)) { <div class="message-bar warning execution-warning" role="status"><span>@Job.ExecutionWarning</span></div> }
     @if (!string.IsNullOrEmpty(_actionError)) { <div class="message-bar danger action-error" role="alert"><span>@_actionError</span><span class="spacer"></span><FluentButton Appearance="ButtonAppearance.Subtle" OnClick="@(() => _actionError = null)">Dismiss</FluentButton></div> }
     <main class="workspace @CurrentView.ToLowerInvariant()">
         @if (CurrentView == "Series")
@@ -146,9 +144,10 @@ var pickingGate = PickingGate(Session, picking);
         {
             <WarpTomoExportsTab Session="Session" Job="Job" State="_exportsState" Busy="_busy" Run="Run" />
         }
-        else
+        else if (CurrentView == "Gallery")
         {
-            <div class="empty-session"><h2>@ViewLabel(CurrentView)</h2><p>Not available yet.</p></div>
+            <WarpTomoGalleryTab Session="Session" State="_galleryState" Commands="_commands" Run="Run" Busy="_busy" Running="Session.Running"
+                                Filter="@_seriesState.Filter" FilterChanged="@(f => _seriesState.Filter = f)" OpenSeries="OpenSeries" />
         }
     </main>
 </div>

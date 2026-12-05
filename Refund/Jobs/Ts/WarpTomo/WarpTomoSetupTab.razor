@@ -261,7 +261,7 @@
             <span class="setting-revert">
                 @if (isChanged)
                 {
-                    <button class="revert" title="@($"Revert to {WarpTomoSetupCatalog.Format(f, setup.Impact.Changes.First(c => c.Setting == f.Setting).Before)}")" aria-label='@($"Revert {f.Label}")' @onclick="@(() => RevertSetting(f.Setting))">↺</button>
+                    <button class="revert" title="@($"Revert to {WarpTomoSetupCatalog.Format(f, WarpTomoSettingPaths.Text(setup.Impact.Changes.First(c => c.Setting == f.Setting).Before))}")" aria-label='@($"Revert {f.Label}")' @onclick="@(() => RevertSetting(f.Setting))">↺</button>
                 }
             </span>
             @if (conflict != null)

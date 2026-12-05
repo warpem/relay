@@ -86,16 +86,17 @@
     }
 
     /// <summary>
-    /// The rows sorted by a column; a key without a column under this stage sorts by number. Empty readings sort last
-    /// either way; ties keep discovery order.
+    /// The rows sorted by a column, the Gallery's sorts among them; a key without a column under this stage sorts by number.
+    /// Empty readings sort last either way; ties keep acquisition order.
     /// </summary>
     public static List<WarpTomoSeries> Order(IEnumerable<WarpTomoSeries> rows, string sort, bool descending, string stage)
     {
         if (SortKey(sort, stage) is not { } key) return rows.OrderBy(s => s.Number).ToList();
         var keyed = rows.Select(s => (Series: s, Key: key(s))).ToList();
         var withKey = keyed.Where(x => x.Key != null);
-        var ordered = descending ? withKey.OrderByDescending(x => x.Key).ThenBy(x => x.Series.Number) : withKey.OrderBy(x => x.Key).ThenBy(x => x.Series.Number);
-        return ordered.Select(x => x.Series).Concat(keyed.Where(x => x.Key == null).Select(x => x.Series)).ToList();
+        var ordered = descending ? withKey.OrderByDescending(x => x.Key) : withKey.OrderBy(x => x.Key);
+        return ordered.ThenBy(x => x.Series.AcquisitionRank).Select(x => x.Series)
+            .Concat(keyed.Where(x => x.Key == null).Select(x => x.Series).OrderBy(s => s.AcquisitionRank)).ToList();
     }
 
     private static Func<WarpTomoSeries, IComparable> SortKey(string key, string stage) => key switch
@@ -103,7 +104,7 @@
         "number" => s => s.Number,
         "name" => s => s.Name,
         "tilts" => s => WarpTomoText.Tilts(s).Count,
-        "acquired" => s => s.FirstAcquiredAt,
+        "acquired" => s => s.AcquisitionRank,
         "state" when stage != null => s => (int)WarpTomoText.Status(s, stage),
         "particles" => s => s.PicksWithinBounds,
         "rating" => s => s.Rating,

@@ -85,25 +85,17 @@ public sealed record WarpTomoCounts(int Processed, int Pending, int Outdated, in
 /// <param name="TiltRate">Tilt movies found per hour over the last 10 minutes of the run; null while stopped or without an estimate.</param>
 public sealed record WarpTomoSessionSummary(int Tilts, int Processed, int Pending, int Outdated, int Failed, int Series, int Imported,
     DateTime? LastInputAt, bool Running, int Tomograms, DateTime? LastTomogramAt, int Held, int Growing, int AwaitingMovies,
-    IReadOnlyList<WarpTomoSeriesFailure> FailedSeries, long? Particles, double? TiltRate)
-{
-    /// <summary>A summary saved before series failures were counted has none.</summary>
-    public IReadOnlyList<WarpTomoSeriesFailure> FailedSeries { get; init; } = FailedSeries ?? [];
-}
+    IReadOnlyList<WarpTomoSeriesFailure> FailedSeries, long? Particles, double? TiltRate);
 
 /// <summary>A series with a failed step: its number and name, and the first step that failed (a <see cref="WarpTomoStep.Key"/>).</summary>
 public sealed record WarpTomoSeriesFailure(int Number, string Series, string Step);
 
-/// <remarks>
-/// A state saved before the draft was kept as edits has its settings in <see cref="Draft"/>; they are read as edits. One
-/// saved before runs and events were recorded has neither: its series have no runs and the session no events.
-/// </remarks>
 internal sealed record WarpTomoState(int Schema, WarpTomoSettings Settings, IReadOnlyList<WarpTomoTilt> Tilts,
     IReadOnlyList<WarpTomoMdoc> Mdocs, ReferenceRevision GainRevision, ReferenceRevision DefectsRevision,
     DateTime? LastInputAt, DateTime? LastResultAt, string ModelPath, int Model, int ModelRedoFloor, PendingTraining PendingTraining,
     ulong ModelKey, int LastTrainingCount, int ModelDroppedBelow, IReadOnlyList<WarpTomoSeries> Series, WarpTomoCheckpointState Checkpoint,
-    WarpTomoTemplate Template = null, WarpTomoPickingState Picking = null, IReadOnlyList<WarpTomoAppliedChange> History = null, WarpTomoSettings Draft = null,
-    IReadOnlyList<WarpTomoDraftEdit> DraftEdits = null, IReadOnlyList<WarpTomoSessionEvent> Events = null);
+    WarpTomoTemplate Template, WarpTomoPickingState Picking, IReadOnlyList<WarpTomoAppliedChange> History, IReadOnlyList<WarpTomoDraftEdit> DraftEdits,
+    IReadOnlyList<WarpTomoSessionEvent> Events);
 
 /// <summary>
 /// The denoiser as published: its newest version (0 before the first) and whether its model file is there to denoise
@@ -124,14 +116,20 @@ public sealed record WarpTomoDenoiserStatus(bool Enabled, int Version, bool HasM
 /// </summary>
 public sealed record WarpTomoCheckpointState
 {
-    /// <summary>How the estimates' <see cref="WarpTomoHandednessEstimate.Inputs"/> fingerprint the members (<see cref="WarpTomoSession"/>'s CheckpointVersion).</summary>
-    public int Version { get; set; }
     public int Generation { get; set; }
     public ulong? Basis { get; set; }
     /// <summary>The series the estimates are made from, by name, in the order they joined.</summary>
     public IReadOnlyList<string> Members { get; set; } = [];
     /// <summary>The members before Re-estimate, which this restart takes only after every other imported series.</summary>
     public IReadOnlyList<string> Previous { get; set; } = [];
+    /// <summary>The restart whose estimates are being made anew; null once they are in.</summary>
+    public WarpTomoCheckpointRestart Restart { get; set; }
+    /// <summary>
+    /// The <see cref="WarpTomoAppliedChange.At"/> of the applied change or series action that made the estimates stale:
+    /// it restarted the checkpoint or has its defocus handedness estimated again. Null while they are not stale, and for
+    /// a Re-estimate on its own.
+    /// </summary>
+    public DateTime? StaleBy { get; set; }
     /// <summary>The members' consensus tilt axis, °; null until estimated, or with <see cref="AxisProblem"/>.</summary>
     public double? AxisDegrees { get; set; }
     public IReadOnlyList<WarpTomoAxisMember> AxisMembers { get; set; } = [];
@@ -153,22 +151,25 @@ public sealed record WarpTomoCheckpointState
     public IReadOnlyList<string> ChangedMembers { get; set; } = [];
 }
 
+/// <summary>When the checkpoint restarted, on Relay's clock, and the tilt axis, °, and defocus handedness it had then (null for one it had not).</summary>
+public sealed record WarpTomoCheckpointRestart(DateTime At, double? AxisDegrees, bool? Flipped);
+
 /// <summary>One member's tilt axis, °, and its signed difference from the consensus; or why it has none.</summary>
 public sealed record WarpTomoAxisMember(string Series, double? AxisDegrees, double? DeviationDegrees, string MissingReason);
 
 /// <summary>
 /// A defocus handedness estimate: <see cref="Flipped"/> null when undecided; the pooled slope k with its standard error
 /// and how many usable members agree with its sign. <see cref="Inputs"/> is the fingerprint of the members' data it was
-/// made from. <see cref="Members"/> holds each member's own slope; an estimate saved before they were kept has none.
+/// made from. <see cref="Members"/> holds each member's own slope.
 /// </summary>
 public sealed record WarpTomoHandednessEstimate(bool? Flipped, double? Slope, double? SlopeStandardError, int? AgreeingMembers, int UsableMembers, ulong Inputs,
-    IReadOnlyList<WarpTomoHandMember> Members = null)
+    IReadOnlyList<WarpTomoHandMember> Members)
 {
     // The members compare by value, so an estimate equals itself reloaded.
     public bool Equals(WarpTomoHandednessEstimate other) => other is not null && (Flipped, Slope, SlopeStandardError, AgreeingMembers, UsableMembers, Inputs)
         == (other.Flipped, other.Slope, other.SlopeStandardError, other.AgreeingMembers, other.UsableMembers, other.Inputs)
-        && (Members ?? []).SequenceEqual(other.Members ?? []);
-    public override int GetHashCode() => HashCode.Combine(Flipped, Slope, SlopeStandardError, AgreeingMembers, UsableMembers, Inputs, Members?.Count ?? 0);
+        && Members.SequenceEqual(other.Members);
+    public override int GetHashCode() => HashCode.Combine(Flipped, Slope, SlopeStandardError, AgreeingMembers, UsableMembers, Inputs, Members.Count);
 }
 
 /// <summary>A member's part of the defocus handedness estimate: its own slope k, null with why it has none ("" otherwise).</summary>
@@ -206,6 +207,6 @@ public sealed record WarpTomoCheckpointStatus(WarpTomoCheckpointPhase Phase, int
 
 /// <summary>
 /// A setting changed since something was made under it, such as the checkpoint's estimates or the applied score
-/// bounds: its value then, its value now, and when it was last applied (null when the history no longer has it).
+/// bounds: its value then and now, as JSON, and when it was last applied (null when the history no longer has it).
 /// </summary>
 public sealed record WarpTomoNetChange(string Setting, string Before, string After, DateTime? LastAppliedAt);

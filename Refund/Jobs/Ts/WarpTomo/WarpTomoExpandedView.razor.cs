@@ -21,6 +21,7 @@ public partial class WarpTomoExpandedView
     private readonly WarpTomoSetupTab.ViewState _setupState = new();
     private readonly WarpTomoPickingTab.ViewState _pickingState = new();
     private readonly WarpTomoExportsTab.ViewState _exportsState = new();
+    private WarpTomoGalleryTab.ViewState _galleryState = new();
     private WarpTomoSeriesDetail.SeriesCommands _commands;
 
     // Also what disables Start, so the button and its tooltip agree.
@@ -83,26 +84,29 @@ public partial class WarpTomoExpandedView
         WarpTomoCheckpointPhase.Settled when !c.HandednessStale => "settled",
         _ => "collecting"
     };
-    /// <summary>The checkpoint bar shows under the tabs while the checkpoint holds series or its defocus handedness is stale.</summary>
-    private static bool CheckpointBarShows(WarpTomoCheckpointStatus c, WarpTomoSessionSummary s) =>
-        c.Phase != WarpTomoCheckpointPhase.Manual && (c.HandednessStale || (c.Holds && s.Held > 0));
-    private static string CheckpointBarTitle(WarpTomoCheckpointStatus c) => c.Phase switch
+    /// <summary>The Denoiser lane's target: the running group's, else the lane's.</summary>
+    private int DenoiserWorkers => (ExecutionActive ? Job.PoolGroups.FirstOrDefault(g => g.Name == WarpTomoSession.Denoiser)?.Desired : null)
+        ?? Job.WorkerLanes.FirstOrDefault(l => l.Name == WarpTomoSession.Denoiser)?.Workers ?? 1;
+    private static string Tone(WarpTomoBannerTone tone) => tone switch { WarpTomoBannerTone.Danger => "danger", WarpTomoBannerTone.Warning => "warning", _ => "info" };
+    private Task BannerAction(WarpTomoBanner banner) => banner.Action switch
     {
-        WarpTomoCheckpointPhase.Estimating => "Estimating the tilt axis and defocus handedness",
-        WarpTomoCheckpointPhase.NeedsInput => "Tilt axis & defocus handedness need a value",
-        WarpTomoCheckpointPhase.Failed => "Defocus handedness estimate failed",
-        _ when c.HandednessStale => "Defocus handedness stale",
-        _ => "Held at the tilt axis & defocus handedness checkpoint"
+        WarpTomoBannerAction.RetryHandedness => Run(() => DataManager.RetryWarpTomoDefocusHandedness(RelaySession.User, Job)),
+        WarpTomoBannerAction.RetryTraining => Run(async () =>
+        {
+            if (!await DataManager.RetryWarpTomoDenoiserTraining(RelaySession.User, Job)) _actionError = "The denoiser training is no longer failed.";
+        }),
+        WarpTomoBannerAction.ReviewCheckpoint => OpenSetup(WarpTomoSetupPage.Checkpoint),
+        WarpTomoBannerAction.DenoisingSettings => OpenSetup(WarpTomoSetupPage.Denoising),
+        WarpTomoBannerAction.ShowFailed => ShowFailures("failed"),
+        // Drafts the values before the change on the first setting's page; the changes bar in Setup applies them.
+        WarpTomoBannerAction.RevertSetting => Run(async () =>
+        {
+            var patches = banner.Revert.Select(c => new WarpTomoDraftPatch(c.Setting, WarpTomoSettingPaths.FromJson(c.Setting, c.Before))).ToArray();
+            await DataManager.UpdateLiveSession<WarpTomoSession, int>(RelaySession.User, Job, s => s.EditDraft(patches));
+            await OpenSetup(WarpTomoSetupCatalog.PageOf(banner.Revert[0].Setting));
+        }),
+        _ => Task.CompletedTask
     };
-    private static string CheckpointBarText(WarpTomoCheckpointStatus c, WarpTomoSessionSummary s)
-    {
-        var parts = new List<string>();
-        if (c.Problem is { Length: > 0 } problem) parts.Add(problem.TrimEnd('.'));
-        if (c.HandednessStale && c.AxisDegrees is { } axis) parts.Add($"the tilt axis is kept ({axis:0.0}°)");
-        if (s.Held > 0) parts.Add($"{s.Held:N0} series wait after alignment");
-        var text = string.Join("; ", parts);
-        return text.Length == 0 ? "" : char.ToUpperInvariant(text[0]) + text[1..] + ".";
-    }
     private static string CheckpointTitle(WarpTomoCheckpointStatus c) => "Tilt axis & defocus handedness" + (c.Problem is { Length: > 0 } problem ? $": {problem}" : "");
 
     private static string TiltMovies(int n) => $"{n:N0} tilt {(n == 1 ? "movie" : "movies")}";
@@ -155,7 +159,7 @@ public partial class WarpTomoExpandedView
     protected override bool IsCurrent(WarpTomoSession session) => DataManager.WarpTomoSessions.IsCurrent(session);
     protected override void SessionLeased(bool opening)
     {
-        if (!opening) _seriesState = new();
+        if (!opening) { _seriesState = new(); _galleryState = new(); }
         var user = RelaySession.User;
         _commands = new(
             Rate: (s, rating) => DataManager.RateWarpTomoSeries(user, Job, s.Name, rating),
@@ -180,7 +184,7 @@ public partial class WarpTomoExpandedView
     }
     private Task ShowFailures(string filter) { _seriesState.Filter = filter; _seriesState.Query = ""; return ChangeView("Series"); }
     private Task OpenStep((string Step, string Filter) open) { _seriesState.Stage = open.Step; _seriesState.Filter = open.Filter; _seriesState.Query = ""; return ChangeView("Series"); }
-    private Task OpenSeries(int number) { _seriesState.Selected = number; _seriesState.Filter = null; _seriesState.Query = ""; return ChangeView("Series"); }
+    private Task OpenSeries(int number) { _seriesState.Selected = number; return ChangeView("Series"); }
     private Task OpenSetup(WarpTomoSetupPage page) { _setupState.Page = page; return ChangeView("Setup"); }
 
     /// <summary>Runs a command, one at a time, showing its error under the tabs.</summary>

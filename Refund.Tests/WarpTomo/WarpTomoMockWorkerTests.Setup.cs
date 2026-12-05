@@ -40,7 +40,7 @@ public sealed partial class WarpTomoMockWorkerTests
 
         // Another box redoes only the exports, without asking.
         var setup = Drafted(f, settings with { ParticleExport = settings.ParticleExport with { BoxPx = 48 } });
-        Assert.Equal([new WarpTomoSettingChange("ParticleExport.BoxPx", "", "48")], setup.Impact.Changes);
+        Assert.Equal([new WarpTomoSettingChange("ParticleExport.BoxPx", "null", "48")], setup.Impact.Changes);
         Assert.Equal([new WarpTomoStageImpact("export", false, "Live", 2)], setup.Impact.Redo);
         Assert.Equal((0, 2, 0, false, false, WarpTomoCheckpointEffect.None),
             (setup.Impact.ReplacedSeries, setup.Impact.ReexportedSeries, setup.Impact.RedoneTilts, setup.Impact.AsksFirst, setup.Impact.KeepsScoreBounds, setup.Impact.Checkpoint));
@@ -302,8 +302,8 @@ public sealed partial class WarpTomoMockWorkerTests
 
     // On two estimated series: what each kind of change does to the checkpoint. Applied, the motion keeps the estimates
     // and offers a re-estimate; the tilts' CTF gives the members other data, so the handedness is estimated again, and
-    // Re-estimate restarts the checkpoint. Each makes anew what its preview said. A state saved before the hand
-    // fingerprints were the members' own is taken up without estimating again; the draft and history reload with it.
+    // Re-estimate restarts the checkpoint. Each makes anew what its preview said. Reloaded, the settled checkpoint holds
+    // without estimating again, and the draft and history come back.
     [Fact]
     public async Task EachChangeSaysWhatHappensToTheCheckpoint()
     {
@@ -347,83 +347,64 @@ public sealed partial class WarpTomoMockWorkerTests
 
         tilts = f.Session.Tilts.ToDictionary(t => t.Id, t => t.Completed);
         series = f.Session.Series.ToDictionary(s => s.Name, s => s.Completed);
-        applied = f.Session.Apply(ctfDraft with { MotionAndCtf = ctfDraft.MotionAndCtf with { MotionBfactorA2 = -400 } }, appliedBy: "tester");
+        // With a setting that leaves the estimates alone: only the CTF change made them stale, and only it is reverted.
+        applied = f.Session.Apply(ctfDraft with { MotionAndCtf = ctfDraft.MotionAndCtf with { MotionBfactorA2 = -400 }, Completion = settings.Completion with { MissingMovieTimeoutMinutes = 17 } },
+            appliedBy: "tester");
         Assert.Equal((WarpTomoCheckpointEffect.HandednessReestimated, true), (applied.Checkpoint, f.Session.Checkpoint.Holds));
+        var cause = f.Session.Setup.History[^1];
+        Assert.Equal(2, cause.Impact.Changes.Count);
+        Assert.Equal(["MotionAndCtf.CtfHighResolutionAngstrom"], cause.CheckpointSettings);
+        Assert.Equal(cause.At, f.Session.Checkpoint.State.StaleBy);
+        var staleBanner = WarpTomoBanners.Of(f.Session, 1, null, null, null).Single(b => b.Kind == "checkpoint");
+        Assert.Equal(("Defocus handedness stale", WarpTomoBannerAction.RevertSetting, "Revert setting"), (staleBanner.Title, staleBanner.Action, staleBanner.ActionLabel));
+        Assert.Equal(["MotionAndCtf.CtfHighResolutionAngstrom"], staleBanner.Revert.Select(c => c.Setting));
+        Assert.StartsWith("Setup › Motion & CTF › ", staleBanner.Text);
         await f.UntilAsync(() => f.Session.Series.All(Finished) && RedoneSeries() == 2 && f.Session.Checkpoint.Phase == WarpTomoCheckpointPhase.Settled, 120);
         Assert.Equal((applied.RedoneTilts, applied.ReplacedSeries, 0), (RedoneTilts("ctf"), RedoneSeries(), RedoneTilts("motion")));
         var again = f.Session.Checkpoint;
         Assert.Equal((state.Generation, false, 0), (again.State.Generation, again.Flipped, again.SinceEstimate.Count));
         Assert.NotEqual(state.Handedness!.Inputs, again.State.Handedness!.Inputs);
+        // Settled again, the estimates are no longer stale.
+        Assert.Null(again.State.StaleBy);
+        Assert.Null(again.State.Restart);
 
+        // Re-estimate: the restart keeps the values the settled checkpoint had and links its history entry; restarted
+        // again before the estimates are in, it keeps this generation's values, and the plain Re-estimate has no entry.
         var reestimated = f.Session.Apply(f.Session.Settings, appliedBy: "tester", reestimate: true);
         Assert.Equal(WarpTomoCheckpointEffect.Restarts, reestimated.Checkpoint);
         Assert.True(f.Session.Setup.History[^1].Reestimated);
+        var first = f.Session.Checkpoint.State;
+        Assert.Equal((again.AxisDegrees, (bool?)false, f.Session.Setup.History[^1].At), (first.Restart?.AxisDegrees, first.Restart?.Flipped, first.StaleBy));
+        Assert.Empty(f.Session.Setup.History[^1].CheckpointSettings);
+        var before = f.Session.Checkpoint;
+        f.Session.ReEstimateCheckpoint();
+        var second = f.Session.Checkpoint.State;
+        Assert.Equal((before.State.Generation + 1, before.AxisDegrees, before.Flipped, (DateTime?)null), (second.Generation, second.Restart?.AxisDegrees, second.Restart?.Flipped, second.StaleBy));
         await f.UntilAsync(() => f.Session.Checkpoint.Phase == WarpTomoCheckpointPhase.Settled && f.Session.Series.All(Finished), 120);
-        Assert.Equal(state.Generation + 1, f.Session.Checkpoint.State.Generation);
+        var resolved = f.Session.Checkpoint.State;
+        Assert.Equal(state.Generation + 2, resolved.Generation);
+        Assert.Null(resolved.Restart);
+        Assert.Null(resolved.StaleBy);
+        Assert.DoesNotContain(WarpTomoBanners.Of(f.Session, 1, null, null, null), b => b.Kind == "checkpoint");
         await f.StopAsync();
 
-        // The state as it was saved before version 2: each member's hand was its import's key without the tilt edits.
         var draft = f.Session.Settings with { Completion = f.Session.Settings.Completion with { MissingMovieTimeoutMinutes = 20 } };
         Drafted(f, draft);
         var history = f.Session.Setup.History;
         var settled = f.Session.Checkpoint;
         series = f.Session.Series.ToDictionary(s => s.Name, s => s.Completed);
-        ulong old = OldHandInputs(f);
-        Assert.NotEqual(settled.State.Handedness!.Inputs, old);
         await f.Session.FlushAsync();
         f.Manager.Remove(f.Identity);
-        string path = Path.Combine(f.Identity.SessionDirectory, "warp-tomo.json");
-        var saved = JsonNode.Parse(File.ReadAllText(path))!;
-        var checkpoint = saved["Checkpoint"]!.AsObject();
-        Assert.Equal(2, (int)checkpoint["Version"]!);
-        checkpoint["Version"] = 0; checkpoint.Remove("KeptFlipped"); checkpoint.Remove("EstimatedUnder");
-        checkpoint["Handedness"]!["Inputs"] = old;
-        // A state saved before the draft was kept as edits holds the draft's settings.
-        saved.AsObject().Remove("DraftEdits");
-        saved["Draft"] = saved["Settings"]!.DeepClone();
-        saved["Draft"]!["Completion"]!["MissingMovieTimeoutMinutes"] = 20;
-        File.WriteAllText(path, saved.ToJsonString());
         f.Reload();
 
-        var migrated = f.Session.Checkpoint;
-        Assert.Equal((WarpTomoCheckpointPhase.Settled, false, false, false), (migrated.Phase, migrated.Flipped, migrated.HandednessStale, migrated.Holds));
-        Assert.Equal((2, settled.State.Handedness, false), (migrated.State.Version, migrated.State.Handedness, migrated.State.KeptFlipped));
-        Assert.Equal((f.Session.Settings, 0), (migrated.State.EstimatedUnder, migrated.SinceEstimate.Count));
+        var reloaded = f.Session.Checkpoint;
+        Assert.Equal((WarpTomoCheckpointPhase.Settled, false, false, false), (reloaded.Phase, reloaded.Flipped, reloaded.HandednessStale, reloaded.Holds));
+        Assert.Equal((settled.State.Handedness, false), (reloaded.State.Handedness, reloaded.State.KeptFlipped));
+        Assert.Equal((f.Session.Settings, 0), (reloaded.State.EstimatedUnder, reloaded.SinceEstimate.Count));
         Assert.All(f.Session.Series, s => { Assert.Equal(series[s.Name], s.Completed); Assert.True(Finished(s)); });
         Assert.Equal(draft, f.Session.Setup.Draft);
         Assert.Equal(history.Select(h => (h.At, h.By, h.Reestimated, h.SeriesAction, h.Impact.Checkpoint, h.Impact.ReplacedSeries, h.Impact.RedoneTilts)),
             f.Session.Setup.History.Select(h => (h.At, h.By, h.Reestimated, h.SeriesAction, h.Impact.Checkpoint, h.Impact.ReplacedSeries, h.Impact.RedoneTilts)));
-    }
-
-    /// <summary>
-    /// The defocus handedness's inputs as checkpoint states before version 2 fingerprinted them: each member by its import's
-    /// key without the tilt edits, from the import settings, the dose, and each tilt's mdoc entry and results.
-    /// </summary>
-    static ulong OldHandInputs(Fixture f)
-    {
-        var settings = f.Session.Settings; var import = settings.Import; var c = f.Session.Checkpoint.State;
-        var rows = f.Session.Tilts.ToDictionary(t => Path.GetFileNameWithoutExtension(t.Name));
-        var importSettings = new
-        {
-            import.InvertTiltAngles, import.TiltZeroing, Offset = import.TiltZeroing == WarpTomoTiltZeroing.ManualOffset ? import.TiltOffsetDegrees : null,
-            import.MaxTiltDegrees, import.MinIntensityPercent, import.MaxTiltMotionAngstrom, import.WorstTiltCtfAngstrom, import.MinUsableTilts,
-            import.TomogramXAngstrom, import.TomogramYAngstrom, import.TomogramZAngstrom
-        };
-        ulong? Data(WarpTomoSeries s)
-        {
-            Assert.Empty(s.Completion.Dropped);
-            var tilts = s.Tilts.OrderBy(t => t.Identity.Stem, StringComparer.Ordinal).ThenBy(t => t.Identity.AngleHundredths).Select(t =>
-            {
-                var row = rows[t.Identity.Stem];
-                return new
-                {
-                    t.MovieName, t.AngleDegrees, t.AxisAngleDegrees, t.AcquiredAt, Dropped = "",
-                    Tilt = new { row.Id, Keys = new[] { "motion", "average", "ctf" }.Select(stage => row.Completed[stage]).ToArray(), row.AverageRevision, row.CtfRevision }
-                };
-            }).ToArray();
-            return StageKey.Fingerprint(new { s.Name, Import = importSettings, DosePerTiltElectronsPerA2 = settings.Microscope.DosePerTiltElectronsPerA2, Tilts = tilts });
-        }
-        return StageKey.Fingerprint(new { c.Generation, Members = c.Members.Select(name => new { Name = name, Data = Data(f.Session.Series.Single(s => s.Name == name)) }).ToArray() });
     }
 
     // On series with both checkpoint values known: what a CTF change, denoising, a cleared import setting and an estimated

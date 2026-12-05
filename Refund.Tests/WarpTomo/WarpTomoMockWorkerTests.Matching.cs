@@ -167,21 +167,10 @@ public sealed partial class WarpTomoMockWorkerTests
         await f.StartAsync(heavy: true);
         await f.PassesAsync();
         Assert.All(f.Session.Series.Where(Matched), s => Assert.Equal(written[s.Name], File.GetLastWriteTimeUtc(s.MatchTablePath)));
-
-        // Saved without the fingerprint of their picks within the bounds, the tomograms are not counted under them until
-        // they are counted again, to the same counts, from the same matching.
-        await f.StopAsync();
-        f.Manager.Remove(f.Identity);
-        string state = Path.Combine(f.Identity.SessionDirectory, "warp-tomo.json");
-        var json = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(state))!;
-        Assert.Equal(2, json["Picking"]!["Members"]!.AsArray().Count(m => m!.AsObject().Remove("WithinKey")));
-        File.WriteAllText(state, json.ToJsonString());
-        f.Reload();
-        Assert.Null(f.Session.Picking.PicksWithinBounds);
-        await f.StartAsync(heavy: true);
-        await CountedAsync(f);
-        Assert.Equal(saved.PicksWithinBounds, f.Session.Picking.PicksWithinBounds);
-        Assert.All(f.Session.Series.Where(Matched), s => Assert.Equal((series[s.Name].PicksWithinBounds, written[s.Name]), (s.PicksWithinBounds, File.GetLastWriteTimeUtc(s.MatchTablePath))));
+        // Their picks are read again when the Picking tab asks for them.
+        f.Session.RequestPicks();
+        await f.UntilAsync(() => f.Session.Series.Where(Matched).All(s => f.Session.PicksWithinBounds(s.Name) != null));
+        AssertWithinBoundsAreARecount(f);
 
         // C comes back and is counted, in the histograms and under the bounds still applied.
         f.Session.Trim("C", null);

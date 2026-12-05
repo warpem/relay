@@ -24,14 +24,8 @@
     /// <summary>Why the rating can't be set, while read-only.</summary>
     [Parameter] public string Title { get; set; }
 
-    private Task KeyDown(KeyboardEventArgs e) => ReadOnly ? Task.CompletedTask : e.Key switch
-    {
-        "1" or "2" or "3" or "4" or "5" => Set(e.Key[0] - '0'),
-        "0" or "Delete" or "Backspace" => Set(null),
-        "ArrowRight" or "ArrowUp" => Set(Math.Min(5, (Value ?? 0) + 1)),
-        "ArrowLeft" or "ArrowDown" => Set(Value is > 1 ? Value - 1 : null),
-        _ => Task.CompletedTask
-    };
+    private Task KeyDown(KeyboardEventArgs e) =>
+        !ReadOnly && WarpTomoText.RatingKey(e.Key, Value, steps: true, out var rating) ? Set(rating) : Task.CompletedTask;
 
     private async Task Set(int? value)
     {

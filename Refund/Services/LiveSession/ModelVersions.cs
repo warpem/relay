@@ -36,15 +36,17 @@ internal sealed class ModelVersions(string folder,SessionStateFile stateFile,Fun
     public ulong Key{get;set;}
     /// <summary>The prepared-item count the current version's training was issued at; the next fine-tune counts from here.</summary>
     public int LastTrainingCount{get;set;}
-    /// <summary>Why the last training failed; "" when it did not.</summary>
-    public string TrainingProblem{get;private set;}="";
+    /// <summary>Why the last training failed, as the session's problem says it; "" when it did not.</summary>
+    public string TrainingProblem=>TrainingError.Length>0?"Denoiser training failed: "+TrainingError:"";
+    /// <summary>The last training's error; "" when it did not fail.</summary>
+    public string TrainingError{get;private set;}="";
     private bool _trainingFailed;
     private DateTime? _trainingRetryAt;
     /// <summary>A failed training holds the next one: until <see cref="ClearTrainingFailure"/>, or until its retry time.</summary>
     public bool TrainingHeld(DateTime now)=>_trainingFailed&&!(_trainingRetryAt<=now);
     /// <summary>Records a failed training; with <paramref name="retryAt"/>, training is due again from then.</summary>
-    public void FailTraining(string error,DateTime? retryAt=null){Pending=null;_trainingFailed=true;_trainingRetryAt=retryAt;TrainingProblem="Denoiser training failed: "+error;}
-    public void ClearTrainingFailure(){_trainingFailed=false;_trainingRetryAt=null;TrainingProblem="";}
+    public void FailTraining(string error,DateTime? retryAt=null){Pending=null;_trainingFailed=true;_trainingRetryAt=retryAt;TrainingError=error;}
+    public void ClearTrainingFailure(){_trainingFailed=false;_trainingRetryAt=null;TrainingError="";}
     /// <summary>
     /// A training's runtime limit: four hours plus its per-unit cost (<paramref name="workSeconds"/>, e.g. per item and
     /// epoch), at most a week.

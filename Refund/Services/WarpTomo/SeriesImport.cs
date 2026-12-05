@@ -22,6 +22,16 @@ internal static class SeriesImport
     /// <summary>Whether a tilt is beyond the series' trim, which keeps ±<paramref name="trimDegrees"/>.</summary>
     internal static bool Trimmed(WarpTomoTiltIdentity tilt, decimal? trimDegrees) => trimDegrees is { } trim && Math.Abs(tilt.AngleDegrees) > trim;
 
+    /// <summary>A tilt's angle as the tomogram uses it, from its zeroed mdoc angle: negated with <see cref="WarpTomoImport.InvertTiltAngles"/>.</summary>
+    internal static double TomogramAngle(WarpTomoImport import, double zeroedDegrees) => import.InvertTiltAngles ? 0 - zeroedDegrees : zeroedDegrees; // 0 − x keeps 0° positive
+
+    /// <summary>
+    /// What zeroing subtracts from the mdoc angles: the fixed offset, or, zeroed automatically, the angle of the tilt nearest
+    /// 0° (the import takes the brightest of the 10 nearest, which needs their averages).
+    /// </summary>
+    internal static double ZeroingDegrees(WarpTomoImport import, IEnumerable<double> mdocDegrees) => import.TiltZeroing == WarpTomoTiltZeroing.Automatic
+        ? mdocDegrees.DefaultIfEmpty(0).MinBy(Math.Abs) : (double)(import.TiltOffsetDegrees ?? 0);
+
     /// <summary>The import settings still missing before series can be imported, as a sentence; null when none is.</summary>
     internal static string MissingSettings(WarpTomoImport import) =>
         import.TomogramXAngstrom is null || import.TomogramYAngstrom is null || import.TomogramZAngstrom is null ? "Set the tomogram dimensions." : null;
@@ -107,13 +117,12 @@ internal static class SeriesImport
         series.DataDirectoryName = dataDirectoryName;
         series.SaveMeta();
 
-        float sign = import.InvertTiltAngles ? -1 : 1;
         var written = used.ToDictionary(row => byName[row.MdocName]);
         return r.Tilts.OrderBy(t => t.AngleDegrees).Select(t =>
         {
             string id = r.Sources.TryGetValue(t.Identity, out var source) ? source.TiltId : "";
             return written.TryGetValue(t.Identity, out var row)
-                ? new WarpTomoImportedTilt { Identity = t.Identity, TiltId = id, AngleDegrees = row.TiltAngle * sign, DoseElectronsPerA2 = row.Dose, AverageIntensity = row.AverageIntensity }
+                ? new WarpTomoImportedTilt { Identity = t.Identity, TiltId = id, AngleDegrees = (float)TomogramAngle(import, row.TiltAngle), DoseElectronsPerA2 = row.Dose, AverageIntensity = row.AverageIntensity }
                 : new WarpTomoImportedTilt { Identity = t.Identity, TiltId = id, Excluded = excluded[t.Identity] };
         }).ToArray();
     }

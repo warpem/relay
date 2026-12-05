@@ -274,13 +274,7 @@ public sealed partial class WarpTomoSession
     private static (ulong Key, ulong Hand) ImportKey(WarpTomoSettings settings, WarpTomoSeries s, WarpTomoTilt[] rows,
         IReadOnlyList<(WarpTomoTiltIdentity Tilt, WarpTomoTiltExclusion Reason)> dropped, Func<WarpTomoTilt, string, ulong> tiltKeys = null)
     {
-        var (key, hand, _) = ImportKeys(settings, s, rows, dropped, tiltKeys ?? ((t, stage) => t.Completed[stage]));
-        return (key, hand);
-    }
-    /// <summary><see cref="ImportKey"/>, with the import's key without the tilt edits, which checkpoint states of version 1 fingerprinted members by.</summary>
-    private static (ulong Key, ulong Hand, ulong DataV1) ImportKeys(WarpTomoSettings settings, WarpTomoSeries s, WarpTomoTilt[] rows,
-        IReadOnlyList<(WarpTomoTiltIdentity Tilt, WarpTomoTiltExclusion Reason)> dropped, Func<WarpTomoTilt, string, ulong> tiltKeys)
-    {
+        tiltKeys ??= (t, stage) => t.Completed[stage];
         var import = settings.Import;
         var droppedBy = dropped.ToDictionary(d => d.Tilt, d => d.Reason);
         ulong ctf = TiltCtfFingerprint(settings);
@@ -314,7 +308,7 @@ public sealed partial class WarpTomoSession
                 Tilt = x.Dropped != null ? null : new { x.Row.Id, Ctf = ctf }
             }).ToArray()
         });
-        return (key, hand, StageKey.Fingerprint(new { s.Name, Import = importSettings, DosePerTiltElectronsPerA2 = dose, Tilts = tilts }));
+        return (key, hand);
     }
 
     /// <summary>Imports the series that are ready and not imported with their current inputs, outside the lock.</summary>
@@ -438,7 +432,9 @@ public sealed partial class WarpTomoSession
     private void PublishSeries()
     {
         if (!_seriesViewDirty) return;
-        _seriesView = _series.Select((s, i) => s with { Number = i + 1 }).ToImmutableList(); _seriesViewDirty = false;
+        var view = _series.Select((s, i) => s with { Number = i + 1 }).ToList();
+        WarpTomoOverview.RankByAcquisition(view);
+        _seriesView = view.ToImmutableList(); _seriesViewDirty = false;
     }
 
     /// <summary>The steps of a series' progress as shown, in order.</summary>

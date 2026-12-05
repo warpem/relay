@@ -68,20 +68,6 @@ public sealed class WarpTomoCardTests
         Assert.Contains("<dt>Tomograms</dt><dd>—</dd>", html);
     }
 
-    [Fact]
-    public async Task ASummarySavedBeforeSeriesFailuresWereCountedShowsNoFailures()
-    {
-        await using var h = await Harness.CreateAsync();
-
-        string html = Unscoped(await h.RenderAsync("""
-            {"Tilts":12,"Processed":12,"Pending":0,"Outdated":0,"Failed":0,"Series":2,"Imported":2,"LastInputAt":null,
-             "Running":false,"Tomograms":2,"LastTomogramAt":null,"Held":0,"Collecting":0,"AwaitingMovies":0,"Particles":null}
-            """));
-
-        Assert.Contains("<dt>Series</dt><dd>2 imported</dd>", html);
-        Assert.DoesNotContain("<dt>Failed</dt>", html);
-    }
-
     // The markup without the attributes that scope isolated CSS, its entities decoded.
     private static string Unscoped(string html) => WebUtility.HtmlDecode(Regex.Replace(html, " b-[a-z0-9]{10}", ""));
 
@@ -123,13 +109,10 @@ public sealed class WarpTomoCardTests
         }
 
         /// <summary>Renders the card with <paramref name="summary"/> saved where the session keeps it.</summary>
-        public Task<string> RenderAsync(WarpTomoSessionSummary summary) => RenderAsync(JsonSerializer.Serialize(summary));
-
-        /// <summary>Renders the card with the summary file's text <paramref name="saved"/>.</summary>
-        public async Task<string> RenderAsync(string saved)
+        public async Task<string> RenderAsync(WarpTomoSessionSummary summary)
         {
             Directory.CreateDirectory(_job.Identity.SessionDirectory);
-            await File.WriteAllTextAsync(Path.Combine(_job.Identity.SessionDirectory, WarpTomoSession.SummaryFile), saved);
+            await File.WriteAllTextAsync(Path.Combine(_job.Identity.SessionDirectory, WarpTomoSession.SummaryFile), JsonSerializer.Serialize(summary));
             return await _renderer.Dispatcher.InvokeAsync(async () =>
             {
                 var root = await _renderer.RenderComponentAsync<WarpTomoCardContent>(

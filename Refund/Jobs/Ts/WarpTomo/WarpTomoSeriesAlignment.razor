@@ -116,7 +116,7 @@
         {
             parts.Add($"Member {c.State.Members.ToList().IndexOf(Series.Name) + 1} of {c.State.Members.Count}");
             var own = c.State.AxisMembers.FirstOrDefault(a => a.Series == Series.Name)?.AxisDegrees;
-            var k = c.State.Handedness?.Members?.FirstOrDefault(h => h.Series == Series.Name)?.Slope;
+            var k = c.State.Handedness?.Members.FirstOrDefault(h => h.Series == Series.Name)?.Slope;
             if (own != null || k != null) parts.Add(string.Join(", ", new[] { own is { } a ? $"its axis {a:0.00;−0.00}°" : null, k is { } kk ? $"k {kk:+0.000;−0.000;0.000}" : null }.Where(x => x != null)));
         }
         if (c.Phase != WarpTomoCheckpointPhase.Manual) parts.Add(WarpTomoSetupModel.PhaseText(c));

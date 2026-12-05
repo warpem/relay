@@ -1,0 +1,28 @@
+@using Refund.Services.WarpTomo
+@* Filter chips with their counts: a click selects a chip's filter, or clears it when it is selected. A filter with no chip
+   here (set from another view) shows as its own chip with a clear button. *@
+
+<div class="status-chips" role="group" aria-label="Filter">
+    @foreach (var chip in Chips)
+    {
+        bool on = chip.Filter == Active;
+        <button class="chip @(on ? "selected" : null) @(chip.Count == 0 ? "empty" : null)" aria-pressed="@(on ? "true" : "false")" data-filter="@(chip.Filter ?? "all")"
+                title="@chip.Title" @onclick="@(() => OnSelect.InvokeAsync(on && chip.Filter != null ? null : chip.Filter))">
+            @if (chip.Color != null) { <i style="background:@chip.Color"></i> }
+            @chip.Label <b>@chip.Count.ToString("N0")</b>
+        </button>
+    }
+    @if (Active != null && Chips.All(c => c.Filter != Active))
+    {
+        <span class="chip selected external">@WarpTomoText.FilterLabel(Active) <b>@ActiveCount.ToString("N0")</b>
+            <button class="chip-clear" title="Clear the filter" aria-label="Clear the filter" @onclick="@(() => OnSelect.InvokeAsync(null))">×</button></span>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<WarpTomoText.FilterChip> Chips { get; set; }
+    [Parameter] public string Active { get; set; }
+    /// <summary>The series the active filter keeps, for its own chip.</summary>
+    [Parameter] public int ActiveCount { get; set; }
+    [Parameter] public EventCallback<string> OnSelect { get; set; }
+}
