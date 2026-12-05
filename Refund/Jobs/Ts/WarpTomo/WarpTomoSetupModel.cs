@@ -110,16 +110,18 @@ public static class WarpTomoSetupModel
         var parts = new List<string>();
         if (changes.Count > 0)
         {
-            string Line(WarpTomoEstimateChange c)
-            {
-                var i = Item(new(c.Setting, c.Before, c.After));
-                return $"{i.Label} {i.Before} → {i.After}" + (c.LastAppliedAt is { } at ? $" ({WarpTomoText.Clock(at, zone)})" : "");
-            }
-            var listed = changes.Take(3).Select(Line);
+            var listed = changes.Take(3).Select(c => NetChangeLine(c, zone));
             parts.Add($"Estimated before {Count(changes.Count, "applied change")}: " + string.Join("; ", listed) + (changes.Count > 3 ? "; …" : ""));
         }
         if (members > 0) parts.Add($"{Count(members, "member")} changed since" + (changes.Count == 0 ? " the estimate" : ""));
         return string.Join(" · ", parts);
+    }
+
+    /// <summary>"Patch size 500 Å → 700 Å (03:38)": a setting from its value then to its value now, at the time it was last applied.</summary>
+    public static string NetChangeLine(WarpTomoNetChange c, TimeZoneInfo zone = null)
+    {
+        var i = Item(new(c.Setting, c.Before, c.After));
+        return $"{i.Label} {i.Before} → {i.After}" + (c.LastAppliedAt is { } at ? $" ({WarpTomoText.Clock(at, zone)})" : "");
     }
 
     public static string Count(int n, string one, string many = null) => $"{n:N0} {(n == 1 ? one : many ?? one + "s")}";
@@ -306,30 +308,10 @@ public static class WarpTomoSetupModel
         WarpTomoTemplateSource.JobOutput when tm.TemplateJobId is { } job => WarpTomoSession.TemplateJobOutputName(job, tm.TemplatePort, tm.TemplateMapIndex),
         _ => "no template"
     };
-    /// <summary>Score bounds in one line: "score ≥ 7.5 · depth 10–80 voxels"; "no bounds" when every limit is open.</summary>
-    public static string BoundsText(WarpTomoScoreBounds b)
-    {
-        static string Range(double? min, double? max, string unit) => (min, max) switch
-        {
-            ({ } lo, { } hi) => $"{lo:0.##}–{hi:0.##}{unit}",
-            ({ } lo, null) => $"≥ {lo:0.##}{unit}",
-            (null, { } hi) => $"≤ {hi:0.##}{unit}",
-            _ => null
-        };
-        var parts = new[]
-        {
-            Range(b.MinScore, b.MaxScore, "") is { } score ? $"score {score}" : null,
-            Range(b.MinDepthVoxels, b.MaxDepthVoxels, " voxels") is { } depth ? $"depth {depth}" : null,
-            Range(b.MinAmplitude, b.MaxAmplitude, "") is { } amplitude ? $"amplitude {amplitude}" : null,
-            b.TomogramMinimumScores.Count > 0 ? $"own minimum score for {Count(b.TomogramMinimumScores.Count, "tomogram")}" : null
-        }.Where(p => p != null).ToArray();
-        return parts.Length == 0 ? "no bounds" : string.Join(" · ", parts);
-    }
-
     /// <summary>The score bounds particle export uses, as Setup shows them: applied, kept until they are applied again, or none yet.</summary>
     public static (string Label, string Text, bool Attention) Bounds(WarpTomoPickingStatus picking) =>
-        picking.Applied is { } applied ? ("Applied", BoundsText(applied), false)
-        : picking.Kept is { } kept ? ("Kept, not applied", BoundsText(kept), true)
+        picking.Applied is { } applied ? ("Applied", applied.Text, false)
+        : picking.Kept is { } kept ? ("Kept, not applied", kept.Text, true)
         : ("None", "particle export waits until they are applied", true);
 
     /// <summary>A redone step as the impact details list it: the step's title, how many tilts or series, and the lane.</summary>

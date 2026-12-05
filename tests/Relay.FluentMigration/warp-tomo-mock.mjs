@@ -4,8 +4,8 @@
 // the check finds that series' failed alignment through the header. With WARP_TOMO_RETRY=<series>, the launcher was
 // restarted without the failure: the check retries the alignment and sees the series recover.
 import assert from 'node:assert/strict';
-import { readFile, mkdir } from 'node:fs/promises';
-import { resolve, join } from 'node:path';
+import { readFile, mkdir, readdir } from 'node:fs/promises';
+import { resolve, join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 const state = process.argv[2] ?? process.env.WARP_DEV_STATE;
 if (!state) throw new Error('Usage: node warp-tomo-mock.mjs <local dev state directory>');
@@ -33,6 +33,14 @@ const waitPaused = () => page.waitForFunction(() =>
     document.querySelector('.run-label')?.textContent.trim() === 'Paused' &&
     !document.querySelector('#processing-toggle')?.hasAttribute('disabled'), null, { timeout: 90000 });
 const shot = name => page.screenshot({ path: join(artifacts, name + '.png'), fullPage: true });
+// The job toasts the export cards raise stay until closed; they would cover a narrow screenshot.
+const dismissToasts = () => page.evaluate(() => {
+    for (const text of [...document.querySelectorAll('body *')].filter(e => e.childElementCount === 0 && /^(Queued|Finished) Job /.test(e.textContent.trim()))) {
+        let box = text;
+        while (box && !box.querySelector('button, fluent-button')) box = box.parentElement;
+        box?.querySelector('button, fluent-button')?.click();
+    }
+});
 const laneFigure = lane => page.locator(`.lanes [aria-label="${lane} workers"] .lane-figure`).innerText();
 // The header's count of a series filter, the filter chip's, and the table's rows under it agree, read in one frame.
 const countsAgree = filter => page.waitForFunction(f => {
@@ -216,10 +224,12 @@ async function setupWhileRunning() {
     assert.equal(await page.locator('.action-error').count(), 0, 'A Setup command failed');
 }
 
-// Nothing in the Overview is cut off or off screen: no element clips its own text, and none leaves the window.
-const overviewCut = () => page.evaluate(() => {
+// Nothing under root is cut off or off screen: no element clips its own text, and none leaves the window.
+// Elements under skip scroll or draw on their own, by design.
+const cutIn = (root, skip = null) => page.evaluate(([root, skip]) => {
     const bad = [];
-    for (const el of document.querySelectorAll('.overview *')) {
+    for (const el of document.querySelectorAll(`${root} *`)) {
+        if (skip && el.closest(skip)) continue;
         if (el.closest('svg')) continue;
         const s = getComputedStyle(el), r = el.getBoundingClientRect();
         if (s.display === 'none' || s.visibility === 'hidden' || r.width === 0 && r.height === 0) continue;
@@ -228,7 +238,8 @@ const overviewCut = () => page.evaluate(() => {
         if (r.right > window.innerWidth + 0.5 || r.left < -0.5) bad.push(`${name} spans ${Math.round(r.left)}–${Math.round(r.right)} px`);
     }
     return bad;
-});
+}, [root, skip]);
+const overviewCut = () => cutIn('.overview');
 // The Overview while processing: the map's counts are the Series tab's, the lanes panel reads as the header, the timeline
 // has a row per series and, with a failing alignment, the residual trend has a red mark and no point for it.
 async function overviewRunning() {
@@ -568,14 +579,327 @@ async function exactRedo() {
     assert.equal((await page.locator('#setup-confirm').innerText()).trim(), `Apply and redo ${replaced} series`);
     assert.match(await barText(), new RegExp(`^Redoes ${replaced} series from TS CTF`));
     const details = page.locator('.changes-bar .details');
-    if (exported > 0) assert.equal((await details.locator('#impact-reexported').innerText()).trim(), `${exported} series`);
-    else assert.equal(await details.locator('#impact-reexported').count(), 0);
+    // Particle exports were made under the applied score bounds (see pickingRunning).
+    assert.ok(exported > 0, 'No series has a particle export');
+    assert.equal((await details.locator('#impact-reexported').innerText()).trim(), `${exported} series`);
     await shot('setup-exact-confirm');
     console.log(`PASS: the confirm reads "Apply and redo ${replaced} series" for ${replaced} series with a TS CTF; ${exported} exported anew`);
     await page.locator('#setup-confirm').click();
     await waitText('#changes-clean', /^All settings applied · last change just now/);
     assert.equal(await page.locator('.action-error').count(), 0, 'The confirmed Apply failed');
     console.log('PASS: the confirmed draft applied');
+}
+
+// Inspect picking while processing runs. With TS_04 excluded and TS_02 rated 3: the tab counts the picks; a draft
+// changes the counts and the picks drawn; Apply writes the bounds, the header's particles are the within total without
+// TS_04, whose own picks stay drawn; a tomogram's own minimum redoes its export alone; a template-matching change keeps
+// the bounds, with a notice naming it, until they are applied as they are.
+const digits = text => Number(String(text).replace(/[^\d]/g, '') || 0);
+const textOf = selector => page.locator(selector).first().innerText().then(t => t.trim());
+// "41,463 picks → 8,459 particles (applied: 7,701)" → [41463, 8459]; the second is null before any bounds.
+const countsOf = async selector => {
+    const m = (await textOf(selector)).match(/^([\d,]+) picks?(?: · no score bounds yet| → ([\d,]+))/);
+    assert.ok(m, `${selector} reads "${await textOf(selector)}"`);
+    return [digits(m[1]), m[2] === undefined ? null : digits(m[2])];
+};
+const metricCell = (metric, column) => page.locator(`.metrics-grid .cell[data-metric="${metric}"]`).nth(column);
+const setLimit = async (metric, column, which, value) => {
+    const input = metricCell(metric, column).locator('.histogram-range-inputs input').nth(which);
+    await input.fill(String(value));
+    await input.press('Tab');
+};
+// The picks drawn: those within the draft and the bounds in effect, and those only the draft keeps.
+const drawn = () => page.locator('.viewer-key > span').allInnerTexts().then(t => t.map(digits));
+const viewerDraws = n => page.waitForFunction(n => {
+    const spans = [...document.querySelectorAll('.viewer-key > span')];
+    return document.querySelector('.viewer canvas') && spans.reduce((a, s) => a + Number(s.textContent.replace(/[^\d]/g, '') || 0), 0) === n;
+}, n, { timeout: 60000 });
+const headerParticles = () => textOf('#particle-count');
+const particleLine = () => textOf('.stat[title^="Picks within"] .stat-rate');
+const thumbnail = name => page.locator('.thumbnail').filter({ has: page.locator(`img[alt="${name}"]`) });
+// Each tomogram's count in the strip, by series: "2,842 picks" before any bounds, then within the draft; once every
+// thumbnail shows its series and count.
+const stripCounts = () => page.waitForFunction(() => {
+    const ts = [...document.querySelectorAll('.thumbnail')];
+    return ts.length > 0 && ts.every(t => t.querySelector('img')?.alt && t.querySelector('.label1')?.textContent.trim());
+}, null, { timeout: 30000 }).then(() => page.locator('.thumbnail').evaluateAll(ts => Object.fromEntries(ts.map(t => [t.querySelector('img')?.alt, t.querySelector('.label1')?.textContent.trim() ?? ''])
+    .filter(([name]) => name))));
+const shown = name => page.waitForFunction(n => document.querySelectorAll('.metrics-grid .col-head b')[1]?.getAttribute('title') === n, name);
+const shownTomogram = () => page.locator('.metrics-grid .col-head b').nth(1).getAttribute('title');
+const applyBounds = async () => {
+    await button(page.locator('.bounds-bar'), 'Apply').click();
+    await waitText('.bounds-bar .bar-impact', /^All score bounds applied$/, 30000);
+};
+async function pickingRunning() {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await tab('Series');
+    const detail = page.locator('.series-detail'), rows = page.locator('.series-table tbody tr');
+    await page.locator('.status-chips [data-filter="all"]').click();
+    if (await detail.isVisible()) await detail.locator('fluent-button[title="Close the series"]').click();
+    await rows.filter({ hasText: 'TS_04' }).click();
+    await page.waitForFunction(() => document.querySelector('.series-detail .series-title')?.textContent.trim() === 'TS_04');
+    await button(detail, 'Exclude series').click();
+    await button(detail, 'Include series').waitFor();
+    // With a series open, the table is hidden.
+    await detail.locator('fluent-button[title="Close the series"]').click();
+    await rows.filter({ hasText: 'TS_02' }).click();
+    await page.waitForFunction(() => document.querySelector('.series-detail .series-title')?.textContent.trim() === 'TS_02' &&
+        document.querySelector('.series-detail .star-rating')?.getAttribute('aria-readonly') !== 'true', null, { timeout: 120000 });
+    await detail.locator('.star-rating button[title="3 stars"]').click();
+    await page.waitForFunction(() => document.querySelector('.series-detail .star-rating')?.getAttribute('aria-valuenow') === '3');
+
+    await tab('Inspect picking');
+    await page.locator('div.picking').waitFor();
+    await waitText('.match-line', /1 excluded, not counted/, 300000);
+    await waitText('#picking-total', /^[\d,]+ picks? · no score bounds yet$/, 60000);
+    assert.equal(await headerParticles(), '—');
+    assert.equal(await particleLine(), 'waiting for score bounds');
+    assert.equal(await textOf('#bounds-reference'), 'No score bounds applied');
+    assert.match(await textOf('#bounds-impact'), /^(Start particle export for [\d,]+ series|Particle export starts as series are matched)/);
+    const [picks] = await countsOf('#picking-total');
+    const [tomogramPicks] = await countsOf('#picking-tomogram');
+    await viewerDraws(tomogramPicks);
+    const open = await stripCounts();
+    await shot('picking-open');
+    console.log(`PASS: Inspect picking counts ${picks} picks with no bounds; ${await shownTomogram()} draws all ${tomogramPicks}`);
+
+    // The draft: counts and picks drawn follow it; nothing is applied.
+    await setLimit('Score', 0, 0, 0.5);
+    await waitText('#bounds-draft', /^score ≥ 0\.5$/);
+    await waitText('#picking-total', /→/);
+    const [, within] = await countsOf('#picking-total');
+    assert.ok(within > 0 && within < picks, `${within} of ${picks} within the draft`);
+    // A tomogram whose picks the draft drops draws only those it keeps.
+    await page.waitForFunction(() => [...document.querySelectorAll('.thumbnail .label1')].every(l => !/picks?$/.test(l.textContent.trim())));
+    const drafted = await stripCounts();
+    const dropping = Object.keys(drafted).find(name => digits(drafted[name]) < digits(open[name]));
+    assert.ok(dropping, `the draft drops no tomogram's picks: ${JSON.stringify(open)} → ${JSON.stringify(drafted)}`);
+    await thumbnail(dropping).click();
+    await shown(dropping);
+    const [draftPicks, tomogramWithin] = await countsOf('#picking-tomogram');
+    assert.deepEqual([draftPicks, tomogramWithin], [digits(open[dropping]), digits(drafted[dropping])]);
+    await viewerDraws(tomogramWithin);
+    assert.match(await textOf('#bounds-impact'), /^(Start particle export for [\d,]+ series|Particle export starts as series are matched)/);
+    assert.equal(await headerParticles(), '—');
+    await shot('picking-draft');
+    console.log(`PASS: the draft score ≥ 0.5 keeps ${within} of ${picks} picks; ${dropping} draws ${tomogramWithin} of its ${draftPicks}; "${await textOf('#bounds-impact')}"`);
+
+    // TS_04, excluded, is drawn with its own picks and left out of the totals.
+    await thumbnail('TS_04').click();
+    await shown('TS_04');
+    assert.match(await textOf('#picking-tomogram'), /· excluded, not counted$/);
+    const [, excludedWithin] = await countsOf('#picking-tomogram');
+    await viewerDraws(excludedWithin);
+    assert.equal((await thumbnail('TS_04').locator('.label2').innerText()).trim(), 'excluded');
+    console.log(`PASS: excluded TS_04 draws its ${excludedWithin} picks within the draft and is not counted`);
+
+    await applyBounds();
+    await waitText('#bounds-reference', /^score ≥ 0\.5$/);
+    await page.waitForFunction(() => {
+        const m = document.querySelector('#picking-total')?.textContent.match(/→ ([\d,]+) particles/);
+        return m && document.querySelector('#particle-count')?.textContent.trim() === m[1];
+    }, null, { timeout: 60000 });
+    assert.equal(await headerParticles(), within.toLocaleString('en-US'));
+    assert.equal(await particleLine(), 'score ≥ 0.5');
+    await shot('picking-applied');
+    console.log(`PASS: applied; the header's particles read ${await headerParticles()}, the within total without TS_04`);
+    // The Overview's score bounds are set and particle export waits for none.
+    await tab('Overview');
+    await page.locator('.cell-bounds .diamond.set').waitFor({ timeout: 30000 });
+    await page.waitForFunction(() => !document.querySelector('.overview .bounds-wait'), null, { timeout: 60000 });
+    console.log(`PASS: the Overview's score bounds read "${(await textOf('.cell-bounds .diamond-button')).replace(/\s+/g, ' ')}" with no export waiting for them`);
+    await tab('Inspect picking');
+    await page.locator('div.picking').waitFor();
+
+    // A tomogram's own minimum: stricter, it draws fewer picks, takes them off the total, and redoes its export alone.
+    const applied = await stripCounts();
+    const own = Object.keys(applied).find(name => name !== 'TS_04' && digits(applied[name]) > 0);
+    await thumbnail(own).click();
+    await shown(own);
+    const [, ownBefore] = await countsOf('#picking-tomogram');
+    await waitText('.match-line', /^\d+ of \d+ matched/);
+    await page.locator('.metrics-grid .lock span svg').first().click();
+    await waitText('.metrics-grid .own-mark', /^own ≥ 0\.5$/);
+    await setLimit('Score', 1, 0, 0.8);
+    await waitText('.metrics-grid .own-mark', /^own ≥ 0\.8$/);
+    await waitText('#bounds-draft', /own minimum score for 1 tomogram/);
+    await waitText('#picking-tomogram', /\(applied: /);
+    const [, ownWithin] = await countsOf('#picking-tomogram');
+    assert.ok(ownWithin < ownBefore, `own ≥ 0.8 keeps ${ownWithin} of ${ownBefore}`);
+    await viewerDraws(ownWithin);
+    assert.equal((await drawn()).length, 1, 'A stricter own bound draws no newly kept picks');
+    assert.equal((await countsOf('#picking-total'))[1], within - (ownBefore - ownWithin));
+    await waitText('#bounds-impact', /^Redo particle export for 1 series$/, 300000);
+    assert.match(await thumbnail(own).locator('.label1').innerText(), new RegExp(`^${ownBefore.toLocaleString('en-US')} → ${ownWithin.toLocaleString('en-US')}$`));
+    await shot('picking-own');
+    await applyBounds();
+    await page.waitForFunction(n => document.querySelector('#particle-count')?.textContent.trim() === n, (within - (ownBefore - ownWithin)).toLocaleString('en-US'), { timeout: 60000 });
+    assert.equal((await thumbnail(own).locator('.label2').innerText()).trim(), 'own ≥ 0.8');
+    console.log(`PASS: ${own}'s own minimum 0.8 keeps ${ownWithin} of ${ownBefore}; Apply redid 1 export; the header reads ${await headerParticles()}`);
+
+    assert.deepEqual(errors, []);
+}
+
+// A template-matching change keeps the bounds: the notice names it, the header has no particles, export waits; once
+// matched anew, Apply as they are counts particles again.
+async function boundsKept() {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await tab('Setup');
+    await page.locator('.tomo-setup').waitFor();
+    await rail('TemplateMatching');
+    const diameter = Number(await setting('TemplateMatching.DiameterAngstrom').locator('input').inputValue());
+    await editNumber('TemplateMatching.DiameterAngstrom', diameter + 10);
+    await waitText('#changes-count', /^1 unapplied change$/);
+    await page.locator('#setup-apply').click();
+    if (await page.locator('#setup-confirm').waitFor({ timeout: 3000 }).then(() => true, () => false)) await page.locator('#setup-confirm').click();
+    await waitText('#changes-clean', /^All settings applied/);
+    assert.equal(await headerParticles(), '—');
+    assert.equal(await particleLine(), 'waiting for score bounds');
+    await tab('Overview');
+    await page.locator('.cell-bounds .diamond.waiting').waitFor({ timeout: 30000 });
+    // Inspect picking opens again once a tomogram is matched anew.
+    await page.waitForFunction(() => !document.querySelector('.workspace-nav .tab.disabled'), null, { timeout: 300000 });
+    await tab('Inspect picking');
+    await page.locator('div.picking').waitFor();
+    await page.locator('.kept-notice').waitFor();
+    const notice = (await textOf('#kept-cause')).replace(/\s+/g, ' ');
+    assert.match(notice, new RegExp(`^score ≥ 0\\.5 · own minimum score for 1 tomogram · Template matching made anew by Template diameter ${diameter} Å → ${diameter + 10} Å \\(\\d\\d:\\d\\d\\)$`));
+    assert.match(await textOf('.bounds-bar'), /Kept, not applied/);
+    await shot('picking-kept');
+    console.log(`PASS: the matching change keeps the bounds: "${notice}"; the header reads — and waiting for score bounds`);
+    // Matched anew, the kept bounds are applied as they are and particles are counted again.
+    await page.waitForFunction(() => /^[1-9][\d,]* picks? → [\d,]+ within the kept bounds$/.test(document.querySelector('#picking-total')?.textContent.trim() ?? ''), null, { timeout: 300000 });
+    // The bar says what applying them as they are does to particle export, as Apply does it.
+    const keptImpact = await textOf('#bounds-impact');
+    assert.match(keptImpact, /^(Redo particle export for [\d,]+ series|Start particle export for [\d,]+ series|Particle export stays as it is)/);
+    console.log(`PASS: the kept bounds' bar reads "${keptImpact}"`);
+    await button(page.locator('.kept-notice'), 'Apply as they are').click();
+    await page.locator('.kept-notice').waitFor({ state: 'detached' });
+    await waitText('.bounds-bar .bar-impact', /^All score bounds applied$/);
+    await page.waitForFunction(() => {
+        const m = document.querySelector('#picking-total')?.textContent.match(/→ ([\d,]+) particles/);
+        return m && document.querySelector('#particle-count')?.textContent.trim() === m[1];
+    }, null, { timeout: 120000 });
+    console.log(`PASS: applied as they are; the header's particles read ${await headerParticles()} again`);
+
+    // Particle export catches up with every counted tomogram before processing stops.
+    await tab('Exports');
+    await page.locator('.exports-workspace').waitFor();
+    await page.waitForFunction(() => !document.querySelector('#export-particles-waiting') && Number(document.querySelector('#export-particle-series')?.textContent.replace(/[^\d]/g, '') || 0) > 0,
+        null, { timeout: 300000 });
+    assert.deepEqual(errors, []);
+}
+
+// Inspect picking with processing stopped: another tomogram shows its own counts, histograms and picks; Raw or Denoised
+// shows the other volume.
+async function pickingStopped() {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await tab('Inspect picking');
+    await page.locator('div.picking').waitFor();
+    const histogram = () => metricCell('Score', 1).locator('svg.histogram-svg').innerHTML();
+    const volume = () => page.locator('div.picking .viewer').getAttribute('data-volume');
+    const counts = await stripCounts(), from = await shownTomogram();
+    // Another tomogram with another count, the most particles first.
+    const to = Object.keys(counts).filter(name => name !== from && name !== 'TS_04' && counts[name] !== counts[from])
+        .sort((a, b) => digits(counts[b]) - digits(counts[a]))[0];
+    assert.ok(to, `no tomogram counts other than ${from}: ${JSON.stringify(counts)}`);
+    const before = { total: await textOf('#picking-tomogram'), histogram: await histogram(), drawn: await drawn() };
+    await thumbnail(to).click();
+    await shown(to);
+    await page.waitForFunction(old => document.querySelectorAll('.metrics-grid .cell[data-metric="Score"]')[1]?.querySelector('svg.histogram-svg')?.innerHTML !== old, before.histogram, { timeout: 30000 });
+    const [, within] = await countsOf('#picking-tomogram');
+    assert.equal(within, digits(counts[to]));
+    assert.notEqual(await textOf('#picking-tomogram'), before.total);
+    await viewerDraws(within);
+    assert.notDeepEqual(await drawn(), before.drawn);
+    console.log(`PASS: stopped, ${to} replaces ${from}: "${await textOf('#picking-tomogram')}", its histogram and ${within} picks drawn`);
+
+    const tomogramSwitch = page.locator('div.picking .segmented[aria-label="Tomogram"]');
+    const first = await volume(), selected = (await tomogramSwitch.locator('fluent-button.selected').innerText()).trim();
+    assert.ok(selected.startsWith('Denoised'), `${to} shows "${selected}": it has no denoised tomogram`);
+    await button(tomogramSwitch, 'Raw').click();
+    await page.waitForFunction(old => { const v = document.querySelector('div.picking .viewer'); return v && v.dataset.volume !== old && v.querySelector('canvas'); }, first, { timeout: 30000 });
+    await viewerDraws(within);
+    await page.waitForFunction(() => !/Loading volume/.test(document.querySelector('div.picking .viewer')?.innerText ?? ''), null, { timeout: 30000 });
+    console.log(`PASS: Raw shows ${await volume()} in place of ${first}, with the same ${within} picks`);
+    await shot('picking-stopped');
+    assert.deepEqual(errors, []);
+}
+
+// Exports with processing stopped, so the counts hold: each card's job writes what the card counted; the rating filter
+// narrows them; TS_04, excluded, is in none. At 400 px, light and dark, Inspect picking and Exports keep everything on screen.
+async function exportsStopped() {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await tab('Exports');
+    await page.locator('.export-history, .export-empty').first().waitFor();
+    await waitText('.exports-filter', /1 excluded series not exported/);
+    const entries = page.locator('.export-entry');
+    const exportCard = async (action, expected) => {
+        const before = await entries.count();
+        await button(page.locator('.export-option'), action).click();
+        await page.waitForFunction(n => document.querySelectorAll('.export-entry').length === n, before + 1);
+        // The newest entry, once its job wrote the export.
+        await page.waitForFunction(() => document.querySelector('.export-entry')?.querySelector('.export-rows'), null, { timeout: 120000 });
+        const rows = (await entries.first().locator('.export-rows').innerText()).trim();
+        assert.equal(rows, expected, `${action} wrote ${rows}`);
+        return (await entries.first().locator('.export-provenance').innerText().catch(() => '')).trim();
+    };
+    const tilt = digits(await textOf('#export-tilt-series')), tomograms = digits(await textOf('#export-tomograms'));
+    const particles = digits(await textOf('#export-particles')), particleSeries = digits(await textOf('#export-particle-series'));
+    assert.ok(tilt > 0 && tomograms > 0 && particles > 0, `cards read ${tilt}, ${tomograms}, ${particles}`);
+    await exportCard('Export tilt series', `${tilt.toLocaleString('en-US')} series`);
+    // The tilt-series job holds every counted series' metadata, and none of excluded TS_04's.
+    const spaceRoot = join(resolve(state), 'space');
+    const written = (await readdir(spaceRoot, { recursive: true })).filter(p => p.endsWith('.tomostar') && !p.startsWith('1/'));
+    assert.ok(written.some(p => p.endsWith('TS_01.tomostar')), `no export holds TS_01: ${written.join(', ')}`);
+    assert.ok(!written.some(p => p.endsWith('TS_04.tomostar')), `an export holds excluded TS_04: ${written.join(', ')}`);
+    if (await button(page.locator('.export-option'), 'Raw only').count()) await button(page.locator('.export-option'), 'Raw only').click();
+    await waitText('#export-tomograms', /^\d/);
+    const raw = digits(await textOf('#export-tomograms'));
+    assert.match(await exportCard('Export tomograms', `${raw.toLocaleString('en-US')} series`), /, raw$/);
+    const provenance = await exportCard('Export particles', `${particles.toLocaleString('en-US')} particles`);
+    assert.match(provenance, new RegExp(`^${particleSeries} series · template [^·]+ · within score ≥ 0\\.5 (· [\\d,]+ tomograms? with (its|their) own minimum score )?· `));
+    console.log(`PASS: the Tilt series, Tomograms (raw) and Particles jobs wrote ${tilt} series, ${raw} series and ${particles} particles; "${provenance}"`);
+    // Rated 3 or more: TS_02 alone.
+    await button(page.locator('.exports-filter'), '≥ 3 ★').click();
+    await waitText('#export-tilt-series', /^1$/);
+    const rated = await exportCard('Export tilt series', '1 series');
+    assert.match(rated, /rated ≥ 3$/);
+    assert.equal(digits(await textOf('#export-particle-series')), 1);
+    await button(page.locator('.exports-filter'), 'Any').click();
+    await waitText('#export-tilt-series', new RegExp(`^${tilt}$`));
+    console.log(`PASS: ≥ 3 stars narrows every card to TS_02; its job wrote 1 series (${rated})`);
+    await shot('exports');
+    console.log(`PASS: the previous exports list ${await entries.count()} jobs, newest first: ${(await entries.locator('.export-kind').allInnerTexts()).join(', ')}`);
+
+    const collapse = page.locator('fluent-button[title="Collapse right panel"]');
+    if (await collapse.count()) await collapse.click();
+    for (const mode of ['', '-dark']) {
+        if (mode) { await page.locator('#Theme').click(); await page.waitForTimeout(400); }
+        await page.setViewportSize({ width: 400, height: 900 });
+        await page.waitForTimeout(400);
+        for (const [name, root, keep] of [['Inspect picking', 'div.picking', ['.bounds-bar', '.metrics-area', '.viewer-area']], ['Exports', '.exports-workspace', ['.export-options', '.export-history']]]) {
+            await tab(name);
+            await page.locator(root).waitFor();
+            await page.waitForTimeout(500);
+            await fitsNarrow(`${name} 400 px${mode}`, keep);
+            const cut = await cutIn(root, '.thumbnail-panel, .viewer, .histogram-chart');
+            assert.deepEqual(cut, [], `${name} at 400 px${mode} cuts off: ${cut.join('; ')}`);
+            // The whole tab, on a window tall enough to show it.
+            await dismissToasts();
+            await page.setViewportSize({ width: 400, height: 2400 });
+            await page.waitForTimeout(400);
+            await page.locator(root).screenshot({ path: join(artifacts, `${name === 'Exports' ? 'exports' : 'picking'}-400${mode}.png`) });
+            await page.setViewportSize({ width: 400, height: 900 });
+        }
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await tab('Inspect picking');
+        await page.locator('div.picking').waitFor();
+        await page.waitForTimeout(500);
+        await shot(`picking-wide${mode}`);
+        if (mode) { await page.locator('#Theme').click(); await page.waitForTimeout(400); }
+        console.log(`PASS: Inspect picking and Exports fit 400 px ${mode ? 'dark' : 'light'}, nothing cut off`);
+    }
 }
 
 try {
@@ -795,9 +1119,14 @@ try {
         await page.waitForFunction(() => !document.querySelector('.workspace-nav .tab.disabled'), null, { timeout: 120000 });
         console.log('PASS: Inspect picking is enabled once tomograms have scores');
 
+        await pickingRunning();
+        await boundsKept();
+
         await page.locator('#processing-toggle').click();
         await waitPaused();
         console.log('PASS: stopped through the normal Relay lifecycle');
+        await exportsStopped();
+        await pickingStopped();
         await exactRedo();
         assert.deepEqual(errors, []);
     }

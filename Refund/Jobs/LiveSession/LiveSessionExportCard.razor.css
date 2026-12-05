@@ -1,0 +1,6 @@
+.export-option { display: flex; flex-direction: column; align-items: flex-start; gap: var(--w-space-s); min-width: 0; padding: var(--w-space); border: 1px solid var(--w-rule); border-radius: var(--borderRadiusMedium); }
+.export-option h2 { margin: 0; }
+.export-option p { color: var(--colorNeutralForeground2); flex: 1; margin: 0 0 var(--w-space-xs); }
+.export-option p ::deep b { color: var(--colorNeutralForeground1); }
+.export-option p ::deep .export-waiting { color: var(--w-muted); }
+.export-choice { display: flex; flex-wrap: wrap; align-items: center; gap: var(--w-space-s); }

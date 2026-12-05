@@ -1,0 +1,18 @@
+@* One kind of export on a live session's Exports tab: its title, what it would take now, any choice it offers, and the
+   action that creates its export job. *@
+
+<section class="export-option">
+    <h2>@Title</h2>
+    <p>@ChildContent</p>
+    @if (Options != null) { <div class="export-choice">@Options</div> }
+    <FluentButton Appearance="ButtonAppearance.Primary" Disabled="Disabled" OnClick="OnExport">@Action</FluentButton>
+</section>
+
+@code {
+    [Parameter, EditorRequired] public string Title { get; set; }
+    [Parameter, EditorRequired] public string Action { get; set; }
+    [Parameter] public RenderFragment ChildContent { get; set; }
+    [Parameter] public RenderFragment Options { get; set; }
+    [Parameter] public bool Disabled { get; set; }
+    [Parameter] public EventCallback OnExport { get; set; }
+}

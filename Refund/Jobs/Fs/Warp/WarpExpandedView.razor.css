@@ -72,29 +72,6 @@ main.workspace.setup ::deep .warp-setup { flex: 1; }
     .table-evidence { display: block; min-width: 0; padding: var(--w-space); border-left: 1px solid var(--w-rule); }
 }
 
-/* ---------- Exports ---------- */
-
-.exports-workspace { display: flex; flex-direction: column; gap: var(--w-space); max-width: 1040px; padding: var(--w-space-l); }
-.exports-intro { color: var(--colorNeutralForeground2); max-width: 70ch; }
-.export-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--w-space); }
-.export-option { display: flex; flex-direction: column; align-items: flex-start; gap: var(--w-space-s); padding: var(--w-space); border: 1px solid var(--w-rule); border-radius: var(--borderRadiusMedium); }
-.export-option p { color: var(--colorNeutralForeground2); flex: 1; margin-bottom: var(--w-space-xs); }
-.export-option p b { color: var(--colorNeutralForeground1); }
-.export-waiting { color: var(--w-muted); }
-.export-progress { display: flex; align-items: center; gap: var(--w-space-s); color: var(--colorNeutralForeground2); }
-.export-history-title { margin-top: var(--w-space-s); }
-.export-empty { color: var(--w-muted); }
-.export-history { border-top: 1px solid var(--w-rule); }
-.export-entry { display: grid; grid-template-columns: 110px minmax(0, 1fr) 140px 120px auto; align-items: center; gap: var(--w-space); min-height: 44px; border-bottom: 1px solid var(--w-rule); }
-.export-kind { font-weight: 600; }
-.export-job { min-width: 0; overflow: hidden; }
-.export-rows { text-align: right; }
-.export-time { color: var(--w-muted); }
-/* An export that has not run, is running or failed shows its state where the numbers go. */
-.export-state { grid-column: span 3; color: var(--colorNeutralForeground2); }
-.export-entry > a { color: var(--colorBrandForegroundLink); text-decoration: none; }
-.export-entry > a:hover { text-decoration: underline; }
-
 /* ---------- Shared controls for child components ---------- */
 
 /* Compact numeric inputs used inline next to plots (filter ranges). */
@@ -126,9 +103,6 @@ main.workspace.setup ::deep .warp-setup { flex: 1; }
 @container (max-width: 1000px) {
     .monitor-grid { grid-template-columns: 1fr; }
     .trends-column { border-right: 0; border-bottom: 1px solid var(--w-rule); }
-    .export-options { grid-template-columns: 1fr; }
-    .export-entry { grid-template-columns: 100px minmax(0, 1fr) auto; }
-    .export-rows, .export-time { display: none; }
 }
 @container (max-width: 640px) {
     .collection-diagnostics { grid-template-columns: 1fr; grid-template-rows: none; --diagnostic-size: min(320px, 100%); }

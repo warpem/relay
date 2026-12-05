@@ -91,17 +91,19 @@ public sealed partial class WarpTomoSession
     /// </summary>
     internal static Dictionary<string, ulong> SeriesStageKeys(WarpTomoSettings s, SeriesKeyInputs x)
     {
-        bool miss = s.MissAlignment.Enabled;
         var keys = new Dictionary<string, ulong> { ["import"] = x.Import };
         foreach (string stage in SeriesStageNames)
         {
             if (StageOff(s, stage) || stage == "match" && x.Template is null) continue;
             if (stage == "export" && !(x.Picks is { } picks && keys.TryGetValue("match", out ulong match) && match == picks.MatchKey)) continue;
             if (x.Flipped is null && keys.ContainsKey("align")) break;
-            keys[stage] = StageKey.Fingerprint(new { Own = OwnInputs(s, stage, x), Inputs = SeriesStageInputs(stage, miss).Select(input => keys[input]).ToArray() });
+            keys[stage] = StageKeyOf(s, stage, x, keys);
         }
         return keys;
     }
+    /// <summary>A series stage's key: of its own settings and the keys of its inputs, which <paramref name="keys"/> holds.</summary>
+    internal static ulong StageKeyOf(WarpTomoSettings s, string stage, SeriesKeyInputs x, IReadOnlyDictionary<string, ulong> keys) =>
+        StageKey.Fingerprint(new { Own = OwnInputs(s, stage, x), Inputs = SeriesStageInputs(stage, s.MissAlignment.Enabled).Select(input => keys[input]).ToArray() });
     private static object OwnInputs(WarpTomoSettings s, string stage, SeriesKeyInputs x)
     {
         var a = s.Alignment; var m = s.Microscope; var r = s.Reconstruction;

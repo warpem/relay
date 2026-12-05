@@ -1,0 +1,107 @@
+@using Refund.Jobs.LiveSession
+@using Refund.Services.WarpTomo
+@using Refund.Services.Core.DataManager
+@using Refund.Services.Core.Session
+@inject DataManager DataManager
+@inject RelaySession RelaySession
+@* Exports: a card per export job, narrowed by the lowest rating; excluded series are never exported. Each job writes the
+   series it takes when it runs. *@
+
+@{
+    var counts = Session.ExportCounts; var export = Session.ParticleExport; var picking = Session.Picking;
+    var tiltSeries = new WarpTomoExportSelection(WarpTomoExportKind.TiltSeries, State.MinRating);
+    var tomograms = new WarpTomoExportSelection(WarpTomoExportKind.Tomograms, State.MinRating, State.Denoised && Session.Settings.Denoising.Enabled);
+    var particles = new WarpTomoExportSelection(WarpTomoExportKind.Particles, State.MinRating);
+    int excluded = Session.Series.Count(s => s.Excluded);
+    decimal pixel = Session.Settings.Reconstruction.PixelSizeAngstrom;
+}
+<LiveSessionExportsTab Source="Job" Describe="Describe" Exporting="Session.Exporting">
+    <Filter>
+        <span class="segmented-label" id="export-rating-label">Rating</span>
+        <div class="segmented rating" role="group" aria-labelledby="export-rating-label">
+            @foreach (int? rating in Ratings)
+            {
+                bool selected = State.MinRating == rating;
+                <FluentButton Class="@(selected ? "selected" : null)" Appearance="ButtonAppearance.Subtle" aria-pressed="@(selected ? "true" : "false")"
+                              OnClick="@(() => State.MinRating = rating)">@(rating is { } r ? $"≥ {r} ★" : "Any")</FluentButton>
+            }
+        </div>
+        @if (excluded > 0) { <span class="segmented-label">@excluded.ToString("N0") excluded series not exported</span> }
+    </Filter>
+    <Cards>
+        <LiveSessionExportCard Title="Tilt series" Action="Export tilt series" Disabled="@(Busy || Session.Exporting || counts.Series(tiltSeries) == 0)" OnExport="@(() => Export(tiltSeries))">
+            <b id="export-tilt-series">@counts.Series(tiltSeries).ToString("N0")</b> series with current CTF results, as a tilt-series set (tomostar and XML).
+        </LiveSessionExportCard>
+        <LiveSessionExportCard Title="Tomograms" Action="Export tomograms" Disabled="@(Busy || Session.Exporting || counts.Series(tomograms) == 0)" OnExport="@(() => Export(tomograms))">
+            <ChildContent>
+                <b id="export-tomograms">@counts.Series(tomograms).ToString("N0")</b> tomograms at @pixel.ToString("0.###") Å/px, @(tomograms.Denoised ? "denoised and raw" : "raw"), as a tomogram set.@if (tomograms.Denoised && counts.Series(tomograms with { Denoised = false }) - counts.Series(tomograms) is > 0 and var undenoised) { <span class="export-waiting">@($" {undenoised:N0} more without a current denoised tomogram.")</span> }
+            </ChildContent>
+            <Options>
+                @if (Session.Settings.Denoising.Enabled)
+                {
+                    <div class="segmented" role="group" aria-label="Tomograms to export">
+                        <FluentButton Class="@(State.Denoised ? "selected" : null)" Appearance="ButtonAppearance.Subtle" aria-pressed="@(State.Denoised ? "true" : "false")" OnClick="@(() => State.Denoised = true)">Denoised and raw</FluentButton>
+                        <FluentButton Class="@(!State.Denoised ? "selected" : null)" Appearance="ButtonAppearance.Subtle" aria-pressed="@(!State.Denoised ? "true" : "false")" OnClick="@(() => State.Denoised = false)">Raw only</FluentButton>
+                    </div>
+                }
+            </Options>
+        </LiveSessionExportCard>
+        @if (export.Enabled)
+        {
+            <LiveSessionExportCard Title="Particles" Action="Export particles" Disabled="@(Busy || Session.Exporting || counts.Series(particles) == 0)" OnExport="@(() => Export(particles))">
+                <ChildContent>
+                    <b id="export-particles">@counts.ParticlesOf(State.MinRating).ToString("N0")</b> particles from <b id="export-particle-series">@counts.Series(particles).ToString("N0")</b> series within @Bounds(picking), as a particle set.@if (Waiting(export) is { } waiting) { <span class="export-waiting" id="export-particles-waiting">@waiting</span> }
+                </ChildContent>
+                <Options><span class="export-settings">@WarpTomoSetupModel.Summary(WarpTomoSetupPage.ParticleExport, Session.Settings, new(Session.Checkpoint, Session.Template, [], [], DateTime.UtcNow))</span></Options>
+            </LiveSessionExportCard>
+        }
+    </Cards>
+</LiveSessionExportsTab>
+
+@code {
+    /// <summary>The tab's choices across tab switches: the lowest rating exported (null for any) and whether tomograms are exported denoised.</summary>
+    public sealed class ViewState
+    {
+        public int? MinRating { get; set; }
+        public bool Denoised { get; set; } = true;
+    }
+
+    [Parameter, EditorRequired] public WarpTomoSession Session { get; set; }
+    [Parameter, EditorRequired] public ReadOnlyWarpTomoJob Job { get; set; }
+    [Parameter, EditorRequired] public ViewState State { get; set; }
+    [Parameter] public bool Busy { get; set; }
+    [Parameter, EditorRequired] public Func<Func<Task>, Task> Run { get; set; }
+
+    private static readonly int?[] Ratings = [null, 1, 2, 3, 4, 5];
+
+    private Task Export(WarpTomoExportSelection selection) => Run(() => DataManager.ExportWarpTomoJob(RelaySession.User, Job, selection));
+
+    private static string Bounds(WarpTomoPickingStatus p) => p.Applied?.Text ?? (p.Kept is { } kept ? $"the kept {kept.Text}" : "the score bounds, once applied");
+    /// <summary>" 3 more series wait for particle export, until score bounds are applied.": what the session exports later.</summary>
+    private static string Waiting(WarpTomoParticleExportStatus e) => e.Waiting == 0 ? null
+        : $" {e.Waiting:N0} more {(e.Waiting == 1 ? "series waits" : "series wait")} for particle export" + (e.WaitingForBounds ? ", until score bounds are applied." : ".");
+
+    private static LiveSessionExportsTab.Entry Describe(ReadOnlyLiveSessionExportJob job)
+    {
+        var export = (ReadOnlyWarpTomoExportJob)job; var m = export.Manifest;
+        string kind = export.Selection.Kind switch
+        {
+            WarpTomoExportKind.TiltSeries => "Tilt series", WarpTomoExportKind.Tomograms => "Tomograms", _ => "Particles"
+        };
+        string rating = export.Selection.MinRating is { } r ? $"rated ≥ {r}" : null;
+        if (m == null) return new(kind, null, null, null, null);
+        string rows = m.Selection.Kind == WarpTomoExportKind.Particles ? $"{m.ParticleCount:N0} particles" : $"{m.Series.Count:N0} series";
+        var provenance = new List<string>();
+        if (m.Selection.Kind == WarpTomoExportKind.Particles)
+        {
+            provenance.Add($"{m.Series.Count:N0} series");
+            provenance.Add(m.ParticleOrigins());
+            provenance.Add(WarpTomoSetupModel.Summary(WarpTomoSetupPage.ParticleExport, m.Settings, null));
+        }
+        else if (m.Selection.Kind == WarpTomoExportKind.Tomograms)
+            provenance.Add($"{m.Settings.Reconstruction.PixelSizeAngstrom:0.###} Å/px, {(m.Selection.Denoised ? "denoised and raw" : "raw")}");
+        if (rating != null) provenance.Add(rating);
+        string star = m.Selection.Kind == WarpTomoExportKind.Particles && job is ReadOnlyWarpTomoParticlesExportJob p ? p.StarPath : null;
+        return new(kind, rows, m.Created, star, string.Join(" · ", provenance));
+    }
+}

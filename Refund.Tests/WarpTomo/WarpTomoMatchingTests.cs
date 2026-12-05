@@ -127,7 +127,7 @@ public sealed class WarpTomoMatchingTests
     [Fact]
     public void ScoreBoundsTakeATomogramsOwnMinimumScore()
     {
-        var b = new WarpTomoScoreBounds { MinScore = 5, MinDepthVoxels = 10, MaxDepthVoxels = 50, TomogramMinimumScores = new Dictionary<string, double> { ["A"] = 7 } };
+        var b = new WarpTomoScoreBounds { MinScore = 5, MinDepthAngstrom = 10, MaxDepthAngstrom = 50, TomogramMinimumScores = new Dictionary<string, double> { ["A"] = 7 } };
         Assert.True(b.Contains("B", 5, 10, 1));
         Assert.False(b.Contains("A", 6, 30, 1));
         Assert.True(b.Contains("A", 7, 50, 100));
@@ -143,9 +143,9 @@ public sealed class WarpTomoMatchingTests
         Assert.Equal(b.For("A"), (b with { MinScore = 1 }).For("A"));
     }
 
-    // A pick's depth is its Z fraction of the matching volume; the table's columns are Warp's.
+    // A pick's depth is its Z fraction of the tomogram's depth, Å; the table's columns are Warp's.
     [Fact]
-    public void PicksAreReadWithTheirDepthInVoxels()
+    public void PicksAreReadWithTheirDepthInAngstrom()
     {
         string dir = Path.Combine(Path.GetTempPath(), "Warp Tomo picks " + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(dir);
         try
@@ -154,9 +154,9 @@ public sealed class WarpTomoMatchingTests
             table.AddRow(["0.5", "0.5", "0.25", "0", "90", "0", "A.tomostar", "6.5", "10", "1.05"]);
             table.AddRow(["0.1", "0.9", "0.75", "0", "90", "0", "A.tomostar", "4", "10", "0.95"]);
             string path = Path.Combine(dir, "A.star"); table.Save(path);
-            var picks = WarpTomoSession.ReadPicks(path, 64);
+            var picks = WarpTomoSession.ReadPicks(path, 640);
             Assert.Equal([6.5f, 4f], picks.Score);
-            Assert.Equal([16f, 48f], picks.Depth);
+            Assert.Equal([160f, 480f], picks.Depth);
             Assert.Equal([1.05f, .95f], picks.Amplitude);
             Assert.Equal(0, picks.Rejected);
 
@@ -166,12 +166,12 @@ public sealed class WarpTomoMatchingTests
             table.AddRow(["0.5", "0.5", "1", "0", "90", "0", "A.tomostar", "5", "10", "1"]);
             table.AddRow(["0.5", "0.5", "-0.1", "0", "90", "0", "A.tomostar", "5", "10", "1"]);
             table.Save(path);
-            picks = WarpTomoSession.ReadPicks(path, 64);
+            picks = WarpTomoSession.ReadPicks(path, 640);
             Assert.Equal([6.5f, 4f], picks.Score);
             Assert.Equal(4, picks.Rejected);
 
             var bare = new Star(["rlnCoordinateZ", "rlnAutopickFigureOfMerit"]); bare.AddRow(["0.5", "3"]); bare.Save(path);
-            Assert.Contains("wrpTemplateMatchAmplitude", Assert.Throws<InvalidDataException>(() => WarpTomoSession.ReadPicks(path, 64)).Message);
+            Assert.Contains("wrpTemplateMatchAmplitude", Assert.Throws<InvalidDataException>(() => WarpTomoSession.ReadPicks(path, 640)).Message);
         }
         finally { Directory.Delete(dir, true); }
     }

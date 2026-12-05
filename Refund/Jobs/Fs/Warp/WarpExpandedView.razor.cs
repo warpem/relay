@@ -4,6 +4,7 @@ using Microsoft.FluentUI.AspNetCore.Components;
 using Refund.DataModel.ReadOnly;
 using Refund.DataModel;
 using Refund.Components;
+using Refund.Jobs.LiveSession;
 using Refund.Services.LiveSession;
 using Refund.Services.Warp;
 using Refund.Services.Core.DataManager;
@@ -21,7 +22,6 @@ public partial class WarpExpandedView
     private IJSObjectReference _layoutModule;
     private DotNetObjectReference<WarpExpandedView> _layoutSelf;
     private bool _wideScreen, _follow = true, _busy;
-    private readonly List<GroupEventSubscription> _exportSubscriptions = [];
     private bool _resourcesOpen;
     private int _perDevice, _memoryPerWorker;
     private string _resourceError;
@@ -66,18 +66,6 @@ public partial class WarpExpandedView
     protected override ILiveSessionLease<WarpSession> AcquireSession(ReadOnlyWarpJob job) => DataManager.WarpSessions.Acquire(job.Identity, job.Settings);
     protected override bool IsCurrent(WarpSession session) => DataManager.WarpSessions.IsCurrent(session);
 
-    protected override async Task InitializeViewAsync()
-    {
-        await base.InitializeViewAsync();
-        if (Job == null) return;
-        // The Exports tab lists this session's export jobs with their state.
-        string spaceJobs = GroupName.Job(Job.Space.Project.Id, Job.Space.Id, null);
-        Func<GroupEventArgs<ReadOnlyJob>, Task> exportChanged = args => args.Object is ReadOnlyWarpExportJob export && export.SourceWarpJobId == Job.Id && !Disposed
-            ? InvokeAsync(StateHasChanged) : Task.CompletedTask;
-        _exportSubscriptions.Add(DataManager.JobUpdated.Add(spaceJobs, exportChanged));
-        _exportSubscriptions.Add(DataManager.JobCreated.Add(spaceJobs, exportChanged));
-        _exportSubscriptions.Add(DataManager.JobDeleted.Add(spaceJobs, exportChanged));
-    }
     protected override void JobChanged() { if (ExecutionActive) _resourcesOpen = false; _poolSize = Math.Max(1, Job.PoolDesiredSize ?? Job.PoolSize); }
     protected override void SessionLeased(bool opening)
     {
@@ -150,18 +138,12 @@ public partial class WarpExpandedView
     }
     private async Task ToggleProcessing() { if (_busy) return; _busy = true; try { await Action(() => ExecutionActive ? DataManager.StopLiveSession(RelaySession.User, Job) : DataManager.StartLiveSession(RelaySession.User, Job, _queueId, _poolSize)); } finally { _busy = false; } }
     private async Task Resize(int size) { if (size < 1 || _busy) return; _busy = true; try { await Action(async () => { await DataManager.ResizeLiveSession(RelaySession.User, Job, size); _poolSize = size; }); } finally { _busy = false; } }
-    // Each export is its own Relay job; the session's record finds it by the captured STAR it was made from.
-    /// <summary>This session's export jobs, newest first.</summary>
-    private List<ReadOnlyWarpExportJob> ExportJobs() =>
-        Job.Space.Jobs.OfType<ReadOnlyWarpExportJob>().Where(e => e.SourceWarpJobId == Job.Id).OrderByDescending(e => e.Id).ToList();
-    private static string ExportState(ReadOnlyWarpExportJob job) => job.Status switch
+    private static LiveSessionExportsTab.Entry DescribeExport(ReadOnlyLiveSessionExportJob job)
     {
-        JobStatus.Building => "Not run",
-        JobStatus.Waiting or JobStatus.Staging => "Waiting to run",
-        JobStatus.Running or JobStatus.Finalizing => "Writing STAR file…",
-        JobStatus.Failed => "Failed; see the job's log",
-        var status => status.ToString()
-    };
+        var export = (ReadOnlyWarpExportJob)job; var m = export.Manifest;
+        return new(export.Particles ? "Particles" : "Micrographs", m == null ? null : m.Particles ? $"{m.ParticleCount:N0} particles" : $"{m.MovieCount:N0} micrographs",
+            m?.Created, export.StarPath, null);
+    }
     private Task Export(bool particles) => Action(async () => { await DataManager.ExportWarpJob(RelaySession.User, Job, particles); });
     private void WindowChanged(WarpTrends.IndexRange window) => _window = window;
     private void RangeChanged(WarpTrends.IndexRange? range) { if (range.HasValue) { _follow = false; _selected = Session.Movies.Skip(range.Value.Start).Take(range.Value.Count).FirstOrDefault(m => m.Done.HasFlag(WarpStage.Ctf))?.Index ?? range.Value.Start; } }
@@ -169,5 +151,5 @@ public partial class WarpExpandedView
     private async Task ClearRange() { if (_trends != null) await _trends.ClearRange(); }
     private Task ShowFailures() { _movieState.Query = ""; _movieState.Status = "Failed"; _movieState.PageIndex = 0; _movieState.Selected.Clear(); return ChangeView("Movies"); }
     [JSInvokable] public Task WideScreenChanged(bool wide) { if (Disposed) return Task.CompletedTask; _wideScreen = wide; return InvokeAsync(StateHasChanged); }
-    protected override async ValueTask DisposeViewAsync() { _exportSubscriptions.UnsubscribeAndClear(); if (_layoutModule != null) try { await _layoutModule.InvokeVoidAsync("dispose", _layoutId); await _layoutModule.DisposeAsync(); } catch (JSDisconnectedException) { } catch (ObjectDisposedException) { } _layoutSelf?.Dispose(); }
+    protected override async ValueTask DisposeViewAsync() { if (_layoutModule != null) try { await _layoutModule.InvokeVoidAsync("dispose", _layoutId); await _layoutModule.DisposeAsync(); } catch (JSDisconnectedException) { } catch (ObjectDisposedException) { } _layoutSelf?.Dispose(); }
 }

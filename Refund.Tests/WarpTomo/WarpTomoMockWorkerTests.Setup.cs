@@ -33,7 +33,7 @@ public sealed partial class WarpTomoMockWorkerTests
         f.WriteSeries("A"); f.WriteSeries("B");
         await f.StartAsync(heavy: true);
         await f.UntilAsync(() => AllMatched(f, 2), 120);
-        f.Session.SetScoreBounds(new() { MinScore = .5 }); f.Session.ApplyScoreBounds();
+        f.Session.SetScoreBounds(new() { MinScore = .5 }); f.Session.ApplyScoreBounds(f.Session.Picking.DraftVersion);
         await f.UntilAsync(() => f.Session.Series.All(Exported) && f.Session.Series.All(Finished), 120);
         var settings = f.Session.Settings;
         Assert.Equal(new WarpTomoStartGate(false, "Start", "Processing is running."), f.Session.Setup.Start);
@@ -73,7 +73,10 @@ public sealed partial class WarpTomoMockWorkerTests
         Assert.All(f.Session.Series, s => Assert.Equal(before[s.Name].Where(c => c.Key != "export"), s.Completed.Where(c => c.Key != "export")));
         f.Session.RevertDraft();
         Assert.Null(f.Session.Setup.Draft);
-        var change = Assert.Single(f.Session.Setup.History);
+        // The history holds the applied score bounds, then the settings change.
+        Assert.Equal(2, f.Session.Setup.History.Count);
+        Assert.Equal("Applied score bounds: score ≥ 0.5", f.Session.Setup.History[0].SeriesAction);
+        var change = f.Session.Setup.History[1];
         Assert.Equal(("tester", false), (change.By, change.Reestimated));
         Assert.Equal(impact.Changes, change.Impact.Changes);
     }
@@ -213,10 +216,10 @@ public sealed partial class WarpTomoMockWorkerTests
         string Text(decimal size) => WarpTomoSettingPaths.Json(Setting, size);
 
         Assert.Equal(WarpTomoCheckpointEffect.OffersReestimate, f.Session.Apply(Patch(patch + 100), appliedBy: "tester").Checkpoint);
-        Assert.Equal(new WarpTomoEstimateChange(Setting, Text(patch), Text(patch + 100), f.Session.Setup.History[^1].At), Assert.Single(f.Session.Checkpoint.SinceEstimate));
+        Assert.Equal(new WarpTomoNetChange(Setting, Text(patch), Text(patch + 100), f.Session.Setup.History[^1].At), Assert.Single(f.Session.Checkpoint.SinceEstimate));
         Assert.Equal(WarpTomoCheckpointEffect.None, f.Session.Apply(Patch(patch + 200), appliedBy: "tester").Checkpoint);
         var last = f.Session.Setup.History[^1].At;
-        Assert.Equal(new WarpTomoEstimateChange(Setting, Text(patch), Text(patch + 200), last), Assert.Single(f.Session.Checkpoint.SinceEstimate));
+        Assert.Equal(new WarpTomoNetChange(Setting, Text(patch), Text(patch + 200), last), Assert.Single(f.Session.Checkpoint.SinceEstimate));
         Assert.StartsWith($"Estimated before 1 applied change: Patch size {Text(patch)} Å → {Text(patch + 200)} Å (", WarpTomoSetupModel.EstimatedBefore(f.Session.Checkpoint));
 
         var ctf = f.Session.Settings with { SeriesCtf = f.Session.Settings.SeriesCtf with { HighResolutionAngstrom = f.Session.Settings.SeriesCtf.HighResolutionAngstrom + .5m } };
@@ -493,7 +496,7 @@ public sealed partial class WarpTomoMockWorkerTests
         Assert.Equal(a.StageKeys["match"], a.Completed["match"]);
 
         File.WriteAllText(holdExport, "");
-        f.Session.SetScoreBounds(new() { MinScore = .5 }); f.Session.ApplyScoreBounds();
+        f.Session.SetScoreBounds(new() { MinScore = .5 }); f.Session.ApplyScoreBounds(f.Session.Picking.DraftVersion);
         await f.UntilAsync(() => Claimed(f, "live") && Named(f, "A").ActiveStage == "", 120);
         ulong exportKey = Named(f, "A").StageKeys["export"];
         settings = f.Session.Settings;

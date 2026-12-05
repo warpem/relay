@@ -95,12 +95,12 @@ public sealed partial class WarpTomoSession
         && s.ExportOrigin is { } origin && (KeyCurrent(keys, s.Completed, "export") || applied == null && kept != null && origin.BoundsKey == kept.For(s.Name)
             && keys.TryGetValue("ctf", out ulong ctf) && s.ExportedWith == ExportBase(settings, ctf));
     /// <summary>
-    /// Under the lock: what the series' export is cut from under <paramref name="applied"/>, of <paramref name="picks"/>
-    /// picks from its current matching with the session's template.
+    /// Under the lock: what the series' export is cut from under <paramref name="applied"/>: its picks counted within
+    /// them, <paramref name="picks"/> of them, from its current matching with the session's template.
     /// </summary>
     private WarpTomoExportOrigin ExportOriginOf(WarpTomoSeries s, WarpTomoScoreBounds applied, int picks) =>
         new(applied with { TomogramMinimumScores = new Dictionary<string, double>() }, applied.TomogramMinimumScores.TryGetValue(s.Name, out double own) ? own : null,
-            applied.For(s.Name), WarpTomoTemplateIdentity.Of(_template), s.Completed["match"], picks);
+            applied.For(s.Name), WarpTomoTemplateIdentity.Of(_template), s.Completed["match"], picks, _keyInputs[s].Picks!.WithinKey);
     /// <summary>
     /// Under the lock, as the stages are decided: an export current under the applied bounds is of the picks within them,
     /// and from the current matching, however long ago it was made.
@@ -136,7 +136,7 @@ public sealed partial class WarpTomoSession
             int room = LowPriorityRoom(RunsOn("export"));
             foreach (var s in _series.Where(s => s.ExportDue && exporting.All(e => e.Series != s)).OrderBy(s => s.ImportedAt))
             {
-                ulong key = s.StageKeys["export"], ctf = s.Completed["ctf"], within = _keyInputs[s].Picks!.WithinKey, base_ = ExportBase(settings, ctf);
+                ulong key = s.StageKeys["export"], ctf = s.Completed["ctf"], base_ = ExportBase(settings, ctf);
                 var origin = ExportOriginOf(s, _picking.Applied, s.PicksWithinBounds!.Value);
                 if (origin.Picks == 0)
                 {
@@ -148,7 +148,7 @@ public sealed partial class WarpTomoSession
                 string folder = ExportFolder(s.Name, key);
                 if (room <= 0 || read && Directory.Exists(folder)) continue;
                 room--;
-                plans.Add(new(s, s.Completed["import"], ctf, key, base_, within, _picking.Applied, s.MatchTablePath, folder, origin));
+                plans.Add(new(s, s.Completed["import"], ctf, key, base_, origin.WithinKey!.Value, _picking.Applied, s.MatchTablePath, folder, origin));
                 SupersedeExport(s); _forgottenExports.Remove(folder);
                 s.ExportDue = false;
             }
@@ -158,7 +158,7 @@ public sealed partial class WarpTomoSession
         if (plans.Count == 0) return;
         var spec = ParticleExportSpec(settings);
         var options = SeriesOptions(settings); var export = ExportOptions(settings, spec);
-        int depth = MatchDepthVoxels(settings);
+        float depth = PickDepthAngstrom(settings);
         var missing = new List<ExportPlan>(); var failed = new List<(ExportPlan Plan, string Error, bool Transient)>(); var ready = new List<(ExportPlan Plan, TaskItem Item, ExportTask Task)>();
         foreach (var plan in plans)
         {
@@ -368,9 +368,10 @@ public sealed partial class WarpTomoSession
         Publish();
     }
 
-    /// <summary>Under the lock, once the stages are decided: the session's particle export totals.</summary>
+    /// <summary>Under the lock, once the stages are decided: the session's particle export totals, and what each export job would take now.</summary>
     private void PublishParticleExport(WarpTomoSettings settings)
     {
+        _exportCounts = CountExports(settings);
         if (StageOff(settings, "export")) { _particleExportStatus = WarpTomoParticleExportStatus.Empty; return; }
         var counted = _series.Where(s => s.State == WarpTomoSeriesState.Imported && !s.Excluded && s.Stages.TryGetValue("export", out _)).ToArray();
         var done = counted.Where(s => s.Stages["export"] == WarpTomoStageStatus.Done).ToArray();
@@ -378,6 +379,22 @@ public sealed partial class WarpTomoSession
         _particleExportStatus = new(true, done.Length, done.Sum(s => (long)(s.ExportedParticles ?? 0)), done.Sum(s => (long)(s.ExportDroppedByMissingTilts ?? 0)),
             counted.Length - done.Length - failed, failed, _picking.Applied == null, ParticleExportHint(settings));
     }
+}
+
+/// <summary>
+/// What each export would take now, by the lowest rating it takes (index 0: any rating, rated or not; 1 to 5): the series
+/// with current CTF results, with tomograms, with denoised tomograms, with exported particles, and those particles.
+/// </summary>
+public sealed record WarpTomoExportCounts(int[] TiltSeries, int[] Tomograms, int[] Denoised, int[] ParticleSeries, long[] Particles)
+{
+    public static readonly WarpTomoExportCounts Empty = new(new int[6], new int[6], new int[6], new int[6], new long[6]);
+    public int Series(WarpTomoExportSelection selection) => (selection.Kind switch
+    {
+        WarpTomoExportKind.TiltSeries => TiltSeries,
+        WarpTomoExportKind.Tomograms => selection.Denoised ? Denoised : Tomograms,
+        _ => ParticleSeries
+    })[selection.MinRating ?? 0];
+    public long ParticlesOf(int? minRating) => Particles[minRating ?? 0];
 }
 
 /// <summary>

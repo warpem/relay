@@ -17,8 +17,8 @@ public sealed partial class WarpTomoMockWorkerTests
 
     static WarpTomoTemplateMatching FileTemplate(string path = TemplateFile) =>
         new() { Enabled = true, TemplateSource = WarpTomoTemplateSource.File, TemplatePath = path, DiameterAngstrom = 40 };
-    /// <summary>The matching volume's depth: 640 Å at 8 Å/px.</summary>
-    const int MatchDepth = 80;
+    /// <summary>The picks' depth axis: the tomogram's 640 Å, whole unbinned 1 Å pixels.</summary>
+    const float MatchDepthAngstrom = 640;
     // The mock places a blob every 320 Å: about 50 picks per tomogram.
     static WarpTomoSettings Matching(WarpTomoSettings s, WarpTomoTemplateMatching tm, bool miss = false)
     {
@@ -49,7 +49,7 @@ public sealed partial class WarpTomoMockWorkerTests
     static bool Matched(WarpTomoSeries s) => s.State == WarpTomoSeriesState.Imported && s.Stages.GetValueOrDefault("match") == WarpTomoStageStatus.Done;
     /// <summary>Every series is matched and counted in the histograms.</summary>
     static bool AllMatched(Fixture f, int count) => f.Session.Series.Count(Matched) == count && f.Session.Picking.Tomograms == count;
-    static WarpTomoSession.PickValues Picks(WarpTomoSeries s) => WarpTomoSession.ReadPicks(s.MatchTablePath, MatchDepth);
+    static WarpTomoSession.PickValues Picks(WarpTomoSeries s) => WarpTomoSession.ReadPicks(s.MatchTablePath, MatchDepthAngstrom);
 
     /// <summary>The histograms counted from scratch: every current picks table, over the session's axes.</summary>
     static void AssertHistogramsAreARecount(Fixture f)
@@ -77,7 +77,8 @@ public sealed partial class WarpTomoMockWorkerTests
     {
         var applied = f.Session.Picking.Applied!;
         Assert.All(f.Session.Series.Where(Matched), s => Assert.Equal(Within(applied, s), s.PicksWithinBounds));
-        Assert.Equal(f.Session.Series.Where(Matched).Sum(s => (long)Within(applied, s)), f.Session.Picking.PicksWithinBounds);
+        // The session's particles leave excluded series out.
+        Assert.Equal(f.Session.Series.Where(s => Matched(s) && !s.Excluded).Sum(s => (long)Within(applied, s)), f.Session.Picking.PicksWithinBounds);
         // The picks the Picking sub-tab shows are those counted, with their positions and scores from the table.
         Assert.All(f.Session.Series.Where(Matched), s =>
         {
@@ -126,26 +127,26 @@ public sealed partial class WarpTomoMockWorkerTests
         Assert.True(Picks(Named(f, "unscoredB")).Rejected > 0);
         // The mock's scores are 0.3 to 0.8 σ and its amplitudes about 1: the axes keep their first ranges.
         var picking = f.Session.Picking;
-        Assert.Equal((8.0, (double)MatchDepth, 2.0, 3), (picking.Score.Maximum, picking.Depth.Maximum, picking.Amplitude.Maximum, picking.Tomograms));
+        Assert.Equal((8.0, (double)MatchDepthAngstrom, 2.0, 3), (picking.Score.Maximum, picking.Depth.Maximum, picking.Amplitude.Maximum, picking.Tomograms));
         Assert.Equal((null, null, null), (picking.Applied, picking.Kept, picking.PicksWithinBounds));
         AssertHistogramsAreARecount(f);
         Assert.Equal(f.Session.Picking.Score.Counts, Enumerable.Range(0, WarpTomoSession.PickBins).Select(i => f.Session.Series.Sum(s => f.Session.TomogramPicking(s.Name)!.Value.Score.Counts[i])));
 
         // The draft changes nothing counted until it is applied.
-        f.Session.SetScoreBounds(new() { MinScore = .5, MinDepthVoxels = 8, MaxDepthVoxels = 56 });
+        f.Session.SetScoreBounds(new() { MinScore = .5, MinDepthAngstrom = 64, MaxDepthAngstrom = 448 });
         f.Session.SetTomogramMinimumScore("A", .65);
         Assert.Throws<ArgumentException>(() => f.Session.SetTomogramMinimumScore("Z", .65));
         Assert.Throws<ArgumentException>(() => f.Session.SetScoreBounds(new() { MinScore = 2, MaxScore = 1 }));
         Assert.Null(f.Session.Picking.Applied);
         Assert.Equal(.65, f.Session.Picking.Draft.TomogramMinimumScores["A"]);
-        f.Session.ApplyScoreBounds();
+        f.Session.ApplyScoreBounds(f.Session.Picking.DraftVersion);
         Assert.Equal(f.Session.Picking.Draft, f.Session.Picking.Applied);
         await CountedAsync(f);
         AssertWithinBoundsAreARecount(f);
         Assert.All(f.Session.Series, s => Assert.InRange(s.PicksWithinBounds!.Value, 1, s.Picks!.Value - 1));
         // A's own minimum is stricter than the session's.
         var a = Named(f, "A");
-        Assert.True(Within(new() { MinScore = .5, MinDepthVoxels = 8, MaxDepthVoxels = 56 }, a) > a.PicksWithinBounds);
+        Assert.True(Within(new() { MinScore = .5, MinDepthAngstrom = 64, MaxDepthAngstrom = 448 }, a) > a.PicksWithinBounds);
 
         // Within ±1° only the untilted image is left: C is no longer imported, and leaves the histograms.
         f.Session.Trim("C", 1);
@@ -195,7 +196,7 @@ public sealed partial class WarpTomoMockWorkerTests
         await f.UntilAsync(() => AllMatched(f, 4), 120);
         await CountedAsync(f);
         Assert.True(f.Session.Picking.Score.Maximum >= 16, $"{f.Session.Picking.Score.Maximum}");
-        Assert.Equal((double)MatchDepth, f.Session.Picking.Depth.Maximum);
+        Assert.Equal((double)MatchDepthAngstrom, f.Session.Picking.Depth.Maximum);
         AssertHistogramsAreARecount(f); AssertWithinBoundsAreARecount(f);
         double grown = f.Session.Picking.Score.Maximum;
         f.Session.Trim("strongmatchD", 1);
@@ -218,7 +219,7 @@ public sealed partial class WarpTomoMockWorkerTests
         Assert.All(f.Session.Series, s => Assert.Null(s.PicksWithinBounds));
         Assert.Null(f.Session.Picking.PicksWithinBounds);
         AssertHistogramsAreARecount(f);
-        f.Session.ApplyScoreBounds();
+        f.Session.ApplyScoreBounds(f.Session.Picking.DraftVersion);
         Assert.Null(f.Session.Picking.Kept);
         await CountedAsync(f);
         AssertWithinBoundsAreARecount(f);
@@ -409,7 +410,7 @@ public sealed partial class WarpTomoMockWorkerTests
         await f.UntilAsync(() => AllMatched(f, 2) && f.Session.Checkpoint is { Phase: WarpTomoCheckpointPhase.Settled, Flipped: false }, 120);
         string member = f.Session.Checkpoint.State.Members.Single(), other = member == "A" ? "B" : "A";
         f.Session.SetScoreBounds(new() { MinScore = .5 });
-        f.Session.ApplyScoreBounds();
+        f.Session.ApplyScoreBounds(f.Session.Picking.DraftVersion);
         var bounds = f.Session.Picking.Applied;
         await CountedAsync(f);
 
@@ -439,7 +440,7 @@ public sealed partial class WarpTomoMockWorkerTests
         Assert.Null(f.Session.Picking.PicksWithinBounds);
 
         // Applied again, a CTF setting keeps them.
-        f.Session.ApplyScoreBounds();
+        f.Session.ApplyScoreBounds(f.Session.Picking.DraftVersion);
         await CountedAsync(f);
         await f.StopAsync();
         f.Session.Apply(f.Session.Settings with { SeriesCtf = f.Session.Settings.SeriesCtf with { HighResolutionAngstrom = 8 } });

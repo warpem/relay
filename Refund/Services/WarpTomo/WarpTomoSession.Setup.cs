@@ -392,34 +392,40 @@ public sealed partial class WarpTomoSession
     /// <summary>Under the lock: the estimates are in again, under the settings now; changes since the earlier ones no longer count.</summary>
     private void EstimateCompleted() { _checkpoint.EstimatedUnder = Settings; _checkpoint.ChangedMembers = []; }
 
-    private (WarpTomoSettings Under, WarpTomoSettings Now, IReadOnlyList<string> Members, int History, IReadOnlyList<WarpTomoEstimateChange> Changes) _sinceEstimate;
-    /// <summary>
-    /// Under the lock: the settings that differ from those the estimates were settled under and that, set back alone, give
-    /// a member another alignment input; one per setting, with its value then and now. A setting changed and changed back
-    /// is not listed.
-    /// </summary>
-    private IReadOnlyList<WarpTomoEstimateChange> SinceEstimate()
+    private (WarpTomoSettings Under, WarpTomoSettings Now, IReadOnlyList<string> Members, int History, IReadOnlyList<WarpTomoNetChange> Changes) _sinceEstimate;
+    /// <summary>Under the lock: the applied settings the estimates predate that give a member another alignment input (<see cref="NetChanges"/>).</summary>
+    private IReadOnlyList<WarpTomoNetChange> SinceEstimate()
     {
         var c = _checkpoint; var then = c.EstimatedUnder; var now = Settings;
         if (then == null) return [];
         if (ReferenceEquals(_sinceEstimate.Under, then) && ReferenceEquals(_sinceEstimate.Now, now) && ReferenceEquals(_sinceEstimate.Members, c.Members)
             && _sinceEstimate.History == _history.Count) return _sinceEstimate.Changes;
         var members = c.Members.Select(name => _series.FirstOrDefault(s => s.Name == name)).Where(s => s != null).ToArray();
-        var differ = SettingChanges(then, now);
-        IReadOnlyList<WarpTomoEstimateChange> changes = [];
-        if (members.Length > 0 && differ.Count > 0)
+        IReadOnlyList<WarpTomoNetChange> changes = [];
+        if (members.Length > 0)
         {
             double? axis = CheckpointAxis(now.Checkpoint, c);
             var inputs = AlignmentInputs(now, members, axis);
-            // A setting is a section's property; a change inside a list or nested value is set back with the whole property.
-            static string Property(string path) => string.Join('.', path.Split('.').Take(2));
-            var alters = differ.Select(d => Property(d.Setting)).Distinct().Where(p =>
-                !AlignmentInputs(WarpTomoSettingPaths.Set(now, p, WarpTomoSettingPaths.Get(then, p)), members, axis).SequenceEqual(inputs)).ToHashSet(StringComparer.Ordinal);
-            DateTime? LastApplied(string setting) => _history.LastOrDefault(h => h.SeriesAction.Length == 0 && h.Impact.Changes.Any(x => x.Setting == setting))?.At;
-            changes = differ.Where(d => alters.Contains(Property(d.Setting))).Select(d => new WarpTomoEstimateChange(d.Setting, d.Before, d.After, LastApplied(d.Setting))).ToArray();
+            changes = NetChanges(then, now, setBack => !AlignmentInputs(setBack, members, axis).SequenceEqual(inputs));
         }
         _sinceEstimate = (then, now, c.Members, _history.Count, changes);
         return changes;
+    }
+    /// <summary>
+    /// Under the lock: the settings that differ between <paramref name="then"/> and <paramref name="now"/> and that,
+    /// set back alone to their value then, make <paramref name="alters"/> true; one per setting, with its value then and
+    /// now and when it was last applied. A setting changed and changed back is not listed.
+    /// </summary>
+    private IReadOnlyList<WarpTomoNetChange> NetChanges(WarpTomoSettings then, WarpTomoSettings now, Func<WarpTomoSettings, bool> alters)
+    {
+        var differ = SettingChanges(then, now);
+        if (differ.Count == 0) return [];
+        // A setting is a section's property; a change inside a list or nested value is set back with the whole property.
+        static string Property(string path) => string.Join('.', path.Split('.').Take(2));
+        var altering = differ.Select(d => Property(d.Setting)).Distinct()
+            .Where(p => alters(WarpTomoSettingPaths.Set(now, p, WarpTomoSettingPaths.Get(then, p)))).ToHashSet(StringComparer.Ordinal);
+        DateTime? LastApplied(string setting) => _history.LastOrDefault(h => h.SeriesAction.Length == 0 && h.Impact.Changes.Any(x => x.Setting == setting))?.At;
+        return differ.Where(d => altering.Contains(Property(d.Setting))).Select(d => new WarpTomoNetChange(d.Setting, d.Before, d.After, LastApplied(d.Setting))).ToArray();
     }
     /// <summary>Under the lock: each member's alignment key under <paramref name="settings"/>, from its tilts as made under them; null without a pixel size.</summary>
     private ulong?[] AlignmentInputs(WarpTomoSettings settings, WarpTomoSeries[] members, double? axis)

@@ -14,7 +14,7 @@ public enum WarpTomoExportKind
     TiltSeries,
     /// <summary>The series' tomograms, with their metadata; denoised ones beside them when asked for.</summary>
     Tomograms,
-    /// <summary>The particles the session exported within the applied score bounds, with their series' metadata.</summary>
+    /// <summary>The particles the session exported within its score bounds, with their series' metadata.</summary>
     Particles
 }
 
@@ -27,15 +27,37 @@ public sealed record WarpTomoExportSelection(WarpTomoExportKind Kind, int? MinRa
 
 /// <summary>
 /// What a Warp Tomo export job wrote: its series, their particles, and the session settings and folders their files
-/// come from. For particles, <see cref="Particles"/> says what each series' were cut from, <see cref="BoundsApplied"/>
-/// whether the session's score bounds were applied to its current matching then (otherwise they were kept from before
-/// matching was made anew), and <see cref="Template"/> is the session's template then. The job saves it with paths
+/// come from. For particles, <see cref="Particles"/> says what each series' were cut from. The job saves it with paths
 /// relative to the space (<see cref="RelativeTo"/>).
 /// </summary>
 public sealed record WarpTomoExportManifest(WarpTomoExportSelection Selection, DateTime Created, IReadOnlyList<string> Series, long ParticleCount,
     WarpTomoSettings Settings, string SeriesDirectory, string FrameSeriesDirectory, string InputDirectory, string ParticlesStarPath,
-    IReadOnlyList<WarpTomoExportedSeries> Particles, bool BoundsApplied, WarpTomoTemplateIdentity Template)
+    IReadOnlyList<WarpTomoExportedSeries> Particles)
 {
+    /// <summary>
+    /// "template ribosome · within score ≥ 0.5 · depth 100–800 Å · 2 tomograms with their own minimum score": what the
+    /// particles were cut from, by each series' origin; a template or score bounds that differ between series are each
+    /// listed with their series.
+    /// </summary>
+    public string ParticleOrigins()
+    {
+        static string Listed<T>(IEnumerable<T> values, Func<T, string> text)
+        {
+            var groups = values.GroupBy(v => v).ToArray();
+            return groups.Length == 1 ? text(groups[0].Key) : string.Join("; ", groups.Select(g => $"{text(g.Key)} ({g.Count():N0} series)"));
+        }
+        bool templates = Particles.Select(p => p.Origin.Template).Distinct().Count() > 1;
+        string Template(WarpTomoTemplateIdentity t) => t == null ? "unknown" : t.Name + (t.Flipped ? ", flipped" : "") + (templates ? $", SHA-256 {t.Hash[..Math.Min(8, t.Hash.Length)]}" : "");
+        var parts = new List<string>
+        {
+            "template " + Listed(Particles.Select(p => p.Origin.Template), Template),
+            "within " + Listed(Particles.Select(p => p.Origin.Bounds.Text), t => t)
+        };
+        int own = Particles.Count(p => p.Origin.OwnMinimumScore != null);
+        if (own > 0) parts.Add($"{own:N0} {(own == 1 ? "tomogram with its" : "tomograms with their")} own minimum score");
+        return string.Join(" · ", parts);
+    }
+
     public WarpTomoExportManifest RelativeTo(string root) => Map(path => WarpPaths.Relative(root, path));
     public WarpTomoExportManifest ResolvedIn(string root) => Map(path => WarpPaths.Resolve(root, path));
     private WarpTomoExportManifest Map(Func<string, string> map) => this with
@@ -60,7 +82,7 @@ public sealed partial class WarpTomoSession
         WarpTomoExportKind.TiltSeries => "No series have current CTF results to export",
         WarpTomoExportKind.Tomograms when selection.Denoised => "No series have current denoised tomograms to export",
         WarpTomoExportKind.Tomograms => "No series have current tomograms to export",
-        _ => "No series have particles exported within the applied score bounds"
+        _ => "No series have exported particles"
     } + (selection.MinRating is { } rating ? $" with a rating of at least {rating}." : ".");
 
     /// <summary>Under the lock: whether <paramref name="selection"/> takes the series now.</summary>
@@ -79,6 +101,25 @@ public sealed partial class WarpTomoSession
     {
         lock (_sync) return _series.Count(s => Exportable(s, selection, Settings));
     }
+    private WarpTomoExportCounts _exportCounts = WarpTomoExportCounts.Empty;
+    /// <summary>What each export would take now, as the stages were last decided.</summary>
+    public WarpTomoExportCounts ExportCounts => _exportCounts;
+    /// <summary>Under the lock: what each export would take now, by the lowest rating it takes.</summary>
+    private WarpTomoExportCounts CountExports(WarpTomoSettings settings)
+    {
+        var c = new WarpTomoExportCounts(new int[6], new int[6], new int[6], new int[6], new long[6]);
+        foreach (var s in _series)
+            for (int rating = 0; rating <= 5; rating++)
+            {
+                int? min = rating == 0 ? null : rating;
+                if (!Exportable(s, new(WarpTomoExportKind.TiltSeries, min), settings)) break;
+                c.TiltSeries[rating]++;
+                if (Exportable(s, new(WarpTomoExportKind.Tomograms, min), settings)) c.Tomograms[rating]++;
+                if (Exportable(s, new(WarpTomoExportKind.Tomograms, min, Denoised: true), settings)) c.Denoised[rating]++;
+                if (Exportable(s, new(WarpTomoExportKind.Particles, min), settings)) { c.ParticleSeries[rating]++; c.Particles[rating] += s.ExportedParticles!.Value; }
+            }
+        return c;
+    }
 
     private sealed record ExportRow(string Name, string Tomostar, string Snapshot, string Tomogram, string Denoised, string Thumbnail, string ParticleFolder, string ParticleTable,
         WarpTomoExportedSeries Particles);
@@ -95,20 +136,19 @@ public sealed partial class WarpTomoSession
     internal async Task<WarpTomoExportManifest> ExportAsync(WarpTomoExportSelection selection, string directory, string spaceRoot,
         LiveSessionExports.Lease operation, CancellationToken token)
     {
-        ExportRow[] rows; WarpTomoSettings settings; bool applied; WarpTomoTemplateIdentity template;
+        ExportRow[] rows; WarpTomoSettings settings;
         lock (_sync)
         {
             if (_disposed) throw new ObjectDisposedException(nameof(WarpTomoSession));
             _exports.Check(operation);
-            settings = Settings; applied = _picking.Applied != null; template = WarpTomoTemplateIdentity.Of(_template);
+            settings = Settings;
             rows = _series.Where(s => Exportable(s, selection, settings)).OrderBy(s => s.ImportedAt).ThenBy(s => s.Name, StringComparer.Ordinal)
                 .Select(s => new ExportRow(s.Name, s.TomostarPath, SnapshotPath(s.Name, "ctf"), s.TomogramPath, s.DenoisedTomogramPath, s.ThumbnailPath,
                     ExportFolder(s), s.ExportTablePath, selection.Kind == WarpTomoExportKind.Particles
                         ? new(s.Name, s.ExportedParticles!.Value, s.ExportDroppedByMissingTilts!.Value, s.Completed["export"], s.ExportOrigin) : null)).ToArray();
             if (rows.Length == 0) throw new InvalidOperationException(NothingToExport(selection));
         }
-        var manifest = await Task.Run(() => WriteExport(selection, rows, settings, directory, spaceRoot, token), token);
-        return manifest with { BoundsApplied = applied, Template = template };
+        return await Task.Run(() => WriteExport(selection, rows, settings, directory, spaceRoot, token), token);
     }
 
     private WarpTomoExportManifest WriteExport(WarpTomoExportSelection selection, ExportRow[] rows, WarpTomoSettings settings, string directory, string spaceRoot, CancellationToken token)
@@ -154,7 +194,7 @@ public sealed partial class WarpTomoSession
         string star = particles ? WriteParticles(rows, settings, directory, token) : "";
         return new(selection with { Denoised = tomograms && selection.Denoised }, DateTime.UtcNow, rows.Select(r => r.Name).ToArray(),
             particles ? rows.Sum(r => (long)r.Particles.Particles) : 0, settings, Path.GetFullPath(SeriesDirectory), Path.GetFullPath(FrameSeriesDirectory),
-            Path.GetFullPath(InputLinkDirectory), star, particles ? rows.Select(r => r.Particles).ToArray() : [], false, null);
+            Path.GetFullPath(InputLinkDirectory), star, particles ? rows.Select(r => r.Particles).ToArray() : []);
 
         void Link(string target, string relative)
         {

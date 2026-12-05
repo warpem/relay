@@ -320,9 +320,17 @@ public sealed record WarpTomoStageFailure(string Stage, ulong Key, string Error,
 /// What a series' particle export was cut from: its picks within <see cref="Bounds"/>, the session's score bounds with
 /// <see cref="OwnMinimumScore"/> in place of their minimum score when the series has its own (<see cref="BoundsKey"/>:
 /// <see cref="WarpTomoScoreBounds"/>' key for the series), <see cref="Picks"/> of them, from the matching made under
-/// <see cref="MatchKey"/> with <see cref="Template"/>.
+/// <see cref="MatchKey"/> with <see cref="Template"/>; <see cref="WithinKey"/> is their fingerprint (<see cref="WarpTomoSession.WithinPicks"/>).
 /// </summary>
-public sealed record WarpTomoExportOrigin(WarpTomoScoreBounds Bounds, double? OwnMinimumScore, ulong BoundsKey, WarpTomoTemplateIdentity Template, ulong MatchKey, int Picks);
+public sealed record WarpTomoExportOrigin(WarpTomoScoreBounds Bounds, double? OwnMinimumScore, ulong BoundsKey, WarpTomoTemplateIdentity Template, ulong MatchKey, int Picks,
+    ulong? WithinKey)
+{
+    /// <summary>The bounds the series' picks were cut within, its own minimum score in place.</summary>
+    internal WarpTomoScoreBounds BoundsFor(string series) => Bounds with
+    {
+        TomogramMinimumScores = OwnMinimumScore is { } own ? new Dictionary<string, double> { [series] = own } : new Dictionary<string, double>()
+    };
+}
 
 /// <summary>A template as matching used it: its source, the name of its files, its contents' SHA-256, its pixel size and whether it was mirrored.</summary>
 public sealed record WarpTomoTemplateIdentity(string Source, string Name, string Hash, decimal PixelSizeAngstrom, bool Flipped)

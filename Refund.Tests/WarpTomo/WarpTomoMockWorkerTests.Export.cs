@@ -56,7 +56,7 @@ public sealed partial class WarpTomoMockWorkerTests
             Assert.Equal((applied.For(name), s.Completed["match"], within.Length, WarpTomoTemplateIdentity.Of(f.Session.Template.Template!)),
                 (origin.BoundsKey, origin.MatchKey, origin.Picks, origin.Template));
             Assert.Equal(applied.TomogramMinimumScores.TryGetValue(name, out double own) ? own : (double?)null, origin.OwnMinimumScore);
-            Assert.Equal((applied.MinScore, applied.MaxScore, applied.MinDepthVoxels, applied.MaxDepthVoxels), (origin.Bounds.MinScore, origin.Bounds.MaxScore, origin.Bounds.MinDepthVoxels, origin.Bounds.MaxDepthVoxels));
+            Assert.Equal((applied.MinScore, applied.MaxScore, applied.MinDepthAngstrom, applied.MaxDepthAngstrom), (origin.Bounds.MinScore, origin.Bounds.MaxScore, origin.Bounds.MinDepthAngstrom, origin.Bounds.MaxDepthAngstrom));
             Assert.Equal(s.PicksWithinBounds, within.Length);
             Assert.Equal(within.Length - s.ExportedParticles, s.ExportDroppedByMissingTilts);
             if (name.Contains("narrowview")) Assert.InRange(s.ExportedParticles!.Value, 1, within.Length - 1);
@@ -100,9 +100,9 @@ public sealed partial class WarpTomoMockWorkerTests
         // What the job saved is what it publishes, whatever was in memory.
         var restored = new T(); restored.ReadFromJson(job.ToJson()); restored.Id = id; restored.Space = job.Space;
         Assert.Equal(job.Manifest.Series, restored.Manifest.Series);
-        Assert.Equal((job.Manifest.BoundsApplied, job.Manifest.Template), (restored.Manifest.BoundsApplied, restored.Manifest.Template));
-        Assert.Equal(job.Manifest.Particles.Select(p => (p.Series, p.Particles, p.DroppedByMissingTilts, p.ExportKey, p.Origin.BoundsKey, p.Origin.OwnMinimumScore, p.Origin.Template, p.Origin.MatchKey, p.Origin.Picks)),
-            restored.Manifest.Particles.Select(p => (p.Series, p.Particles, p.DroppedByMissingTilts, p.ExportKey, p.Origin.BoundsKey, p.Origin.OwnMinimumScore, p.Origin.Template, p.Origin.MatchKey, p.Origin.Picks)));
+        Assert.Equal(job.Manifest.Particles.Select(p => (p.Series, p.Particles, p.DroppedByMissingTilts, p.ExportKey, p.Origin.BoundsKey, p.Origin.OwnMinimumScore, p.Origin.Template, p.Origin.MatchKey, p.Origin.Picks, p.Origin.WithinKey)),
+            restored.Manifest.Particles.Select(p => (p.Series, p.Particles, p.DroppedByMissingTilts, p.ExportKey, p.Origin.BoundsKey, p.Origin.OwnMinimumScore, p.Origin.Template, p.Origin.MatchKey, p.Origin.Picks, p.Origin.WithinKey)));
+        Assert.Equal(job.Manifest.ParticleOrigins(), restored.Manifest.ParticleOrigins());
         Assert.Contains("Exported from Warp Tomo session J1", File.ReadAllText(job.LifecycleFilePath));
         return restored;
     }
@@ -168,7 +168,7 @@ public sealed partial class WarpTomoMockWorkerTests
         await f.PassesAsync();
         Assert.Equal([WarpTomoStageStatus.Waiting, WarpTomoStageStatus.Waiting], ExportStages(f, "A", "B"));
 
-        f.Session.ApplyScoreBounds();
+        f.Session.ApplyScoreBounds(f.Session.Picking.DraftVersion);
         await f.UntilAsync(() => f.Session.Series.All(Exported), 120);
         AssertExportsAreThePicksWithinTheBounds(f, "A", "B");
         Assert.All(f.Session.Series, s => Assert.Equal("", s.ExportReason));
@@ -177,7 +177,7 @@ public sealed partial class WarpTomoMockWorkerTests
         // A's own minimum: only A is exported again, from the same matching and CTF, into a folder of its new key.
         var before = f.Session.Series.ToDictionary(s => s.Name, s => (Completed: s.Completed, Particles: s.ExportedParticles!.Value, Written: File.GetLastWriteTimeUtc(s.ExportTablePath)));
         f.Session.SetTomogramMinimumScore("A", .65);
-        f.Session.ApplyScoreBounds();
+        f.Session.ApplyScoreBounds(f.Session.Picking.DraftVersion);
         await f.UntilAsync(() => Named(f, "A").Completed.GetValueOrDefault("export") is { } k && k != before["A"].Completed["export"] && Exported(Named(f, "A")), 120);
         await f.PassesAsync();
         AssertExportsAreThePicksWithinTheBounds(f, "A", "B");
@@ -204,21 +204,26 @@ public sealed partial class WarpTomoMockWorkerTests
         var waiting = f.Session.ParticleExport;
         Assert.Equal((2, 1, 0, true), (waiting.Series, waiting.Waiting, waiting.Failed, waiting.WaitingForBounds));
 
-        // The particles job then takes A's and B's particles, cut from the matching before under the bounds kept from it,
-        // and its log says so.
+        // The particles job then takes A's and B's particles, cut from the matching before under the bounds kept from it.
+        // The new matching has the same picks within those bounds, so the particles are of it, and the log says so.
         var kept = await RunExportJob<WarpTomoParticlesExportJob>(f, 6);
         Assert.Equal(["A", "B"], kept.Manifest.Series);
-        Assert.False(kept.Manifest.BoundsApplied);
         Assert.All(kept.Manifest.Particles, p =>
         {
-            Assert.Equal((exports[p.Series].Key, exports[p.Series].Match, f.Session.Picking.Kept!.For(p.Series), p.Origin.Template), (p.ExportKey, p.Origin.MatchKey, p.Origin.BoundsKey, kept.Manifest.Template));
-            Assert.NotEqual(Named(f, p.Series).Completed["match"], p.Origin.MatchKey);
+            var s = Named(f, p.Series);
+            Assert.NotEqual(exports[p.Series].Match, s.Completed["match"]);
+            Assert.Equal((exports[p.Series].Key, s.Completed["match"], f.Session.Picking.Kept!.For(p.Series), WarpTomoTemplateIdentity.Of(f.Session.Template.Template!)),
+                (p.ExportKey, p.Origin.MatchKey, p.Origin.BoundsKey, p.Origin.Template));
+            Assert.Equal(WarpTomoSession.WithinPicks(p.Origin.BoundsFor(p.Series), p.Series, Picks(s)).Key, p.Origin.WithinKey);
         });
         Assert.Equal(.65, kept.Manifest.Particles.Single(p => p.Series == "A").Origin.OwnMinimumScore);
         string keptLog = File.ReadAllText(kept.LifecycleFilePath);
-        Assert.DoesNotContain("within the applied score bounds", keptLog);
-        Assert.Contains("cut before template matching was made anew: they are within the score bounds kept from then, which are not applied to the current matching.", keptLog);
-        Assert.Contains($"; matching {exports["A"].Match:x16}, export {exports["A"].Key:x16}.", keptLog);
+        // The provenance is the series' origins: one template, the kept bounds' values, and A's own minimum.
+        string origins = kept.Manifest.ParticleOrigins();
+        var sessionBounds = f.Session.Picking.Kept! with { TomogramMinimumScores = new Dictionary<string, double>() };
+        Assert.Equal($"template {f.Session.Template.Template!.Name} · within {sessionBounds.Text} · 1 tomogram with its own minimum score", origins);
+        Assert.Contains($"particles from 2 series, {origins}.", keptLog);
+        Assert.Contains($"; matching {Named(f, "A").Completed["match"]:x16}, export {exports["A"].Key:x16}.", keptLog);
         Assert.Contains("score ≥ 0.65 σ (its own minimum)", keptLog);
         Assert.DoesNotContain("not the session's template now", keptLog);
 
@@ -242,7 +247,7 @@ public sealed partial class WarpTomoMockWorkerTests
         // C's picks are not in every tilt, and are left out.
         Assert.Equal((WarpTomoStageStatus.Off, "excluded"), (Named(f, "B").Stages["export"], Named(f, "B").ExportReason));
         DateTime excludedWritten = File.GetLastWriteTimeUtc(Named(f, "B").ExportTablePath);
-        f.Session.ApplyScoreBounds();
+        f.Session.ApplyScoreBounds(f.Session.Picking.DraftVersion);
         await CountedAsync(f);
         await f.UntilAsync(() => Exported(Named(f, "A")) && Exported(Named(f, C)) && Named(f, "A").ExportedParticles == Named(f, "A").PicksWithinBounds, 120);
         await f.PassesAsync();
@@ -257,11 +262,10 @@ public sealed partial class WarpTomoMockWorkerTests
         var job = await RunExportJob<WarpTomoParticlesExportJob>(f, 7);
         string[] selected = ["A", C];
         Assert.Equal(selected, job.Manifest.Series);
-        Assert.True(job.Manifest.BoundsApplied);
         Assert.Equal([0, dropped], job.Manifest.Particles.Select(p => p.DroppedByMissingTilts));
         Assert.Equal(selected.Select(name => Named(f, name).Completed["export"]), job.Manifest.Particles.Select(p => p.ExportKey));
         string log = File.ReadAllText(job.LifecycleFilePath);
-        Assert.Contains("particles from 2 series within the applied score bounds.", log);
+        Assert.Contains($"particles from 2 series, {job.Manifest.ParticleOrigins()}.", log);
         Assert.Contains($"{dropped:N0} picks within the bounds are left out as missing from more than 0 tilts.", log);
         Assert.Contains($"{C}: {Named(f, C).ExportedParticles:N0} of {Named(f, C).PicksWithinBounds:N0} picks within score ≥ 0.5 σ ({dropped:N0} missing from more than 0 tilts); template ", log);
         var particles = Assert.IsType<ParticleSet>(job.PortsOut["Particles"].GetResourceDescription());
@@ -290,7 +294,7 @@ public sealed partial class WarpTomoMockWorkerTests
         string taken = f.Session.ExportFolder("A", Named(f, "A").Completed["export"]), written = File.ReadAllText(job.StarPath);
         var lease = f.Session.BeginExportOperation();
         f.Session.SetTomogramMinimumScore("A", .6);
-        f.Session.ApplyScoreBounds();
+        f.Session.ApplyScoreBounds(f.Session.Picking.DraftVersion);
         await f.UntilAsync(() => Named(f, "A").Completed.GetValueOrDefault("export") is { } k && f.Session.ExportFolder("A", k) != taken && Exported(Named(f, "A")), 120);
         await f.PassesAsync();
         AssertExportsAreThePicksWithinTheBounds(f, "A", C);
@@ -314,7 +318,7 @@ public sealed partial class WarpTomoMockWorkerTests
         await f.StartAsync(heavy: true);
         await f.UntilAsync(() => AllMatched(f, 1), 120);
         f.Session.SetScoreBounds(new() { MinScore = .5 });
-        f.Session.ApplyScoreBounds();
+        f.Session.ApplyScoreBounds(f.Session.Picking.DraftVersion);
         await f.UntilAsync(() => Named(f, name).ExportFailure is { RetryAt: not null }, 120);
         var first = Named(f, name).ExportFailure!;
         Assert.Equal((missing, Named(f, name).StageKeys["export"]), (first.Error, first.Key));
@@ -336,7 +340,7 @@ public sealed partial class WarpTomoMockWorkerTests
         await f.StartAsync(heavy: true);
         await f.UntilAsync(() => AllMatched(f, 2), 120);
         f.Session.SetScoreBounds(new() { MinScore = .5 });
-        f.Session.ApplyScoreBounds();
+        f.Session.ApplyScoreBounds(f.Session.Picking.DraftVersion);
         await f.UntilAsync(() => f.Session.Series.All(Exported), 120);
         AssertExportsAreThePicksWithinTheBounds(f, "A", "B");
         Assert.All(f.Session.Series, s => Assert.Equal(Path.Combine(f.Session.ExportFolder(s.Name, s.Completed["export"]), s.Name + "_subtomograms.star"), s.ExportTablePath));
@@ -344,6 +348,11 @@ public sealed partial class WarpTomoMockWorkerTests
         f.Session.SetSeriesRating("A", 4); f.Session.SetSeriesRating("B", 2);
         Assert.Throws<ArgumentOutOfRangeException>(() => f.Session.SetSeriesRating("A", 6));
         Assert.Equal((4, 2), (Named(f, "A").Rating, Named(f, "B").Rating));
+        // The Exports cards count what each job takes, by the lowest rating.
+        var counts = f.Session.ExportCounts;
+        Assert.Equal([2, 2, 2, 1, 1, 0], Enumerable.Range(0, 6).Select(r => counts.Series(new(WarpTomoExportKind.TiltSeries, r == 0 ? null : r))));
+        Assert.Equal((2, 0, 1), (counts.Series(new(WarpTomoExportKind.Tomograms)), counts.Series(new(WarpTomoExportKind.Tomograms, Denoised: true)), counts.Series(new(WarpTomoExportKind.Particles, 3))));
+        Assert.Equal((f.Session.Series.Sum(s => (long)s.ExportedParticles!.Value), Named(f, "A").ExportedParticles!.Value), (counts.ParticlesOf(null), counts.ParticlesOf(3)));
 
         // Tilt series: both, then those rated 3 or more, in the same folder.
         var tiltSeries = await RunExportJob<WarpTomoTiltSeriesExportJob>(f, 7);
@@ -373,5 +382,16 @@ public sealed partial class WarpTomoMockWorkerTests
         Assert.Equal(f.Session.Series.Sum(s => s.ExportedParticles!.Value), star.RowCount);
         Assert.Equal(["A", "B"], star.GetColumn("rlnMicrographName").Select(TomoName).Distinct());
         AssertImagesAreUnder(f, OwnParticles(job), star.GetColumn("rlnImageName").Concat(star.GetColumn("rlnCtfImage")));
+        Assert.Equal(counts.ParticlesOf(null), job.Manifest.ParticleCount);
+
+        // Excluded, A is in no count and no export, rated as it is.
+        f.Session.SetSeriesExcluded("A", true);
+        counts = f.Session.ExportCounts;
+        Assert.Equal([1, 1, 1, 0, 0, 0], Enumerable.Range(0, 6).Select(r => counts.Series(new(WarpTomoExportKind.TiltSeries, r == 0 ? null : r))));
+        Assert.Equal((1, 1, Named(f, "B").ExportedParticles!.Value), (counts.Series(new(WarpTomoExportKind.Tomograms)), counts.Series(new(WarpTomoExportKind.Particles)), counts.ParticlesOf(null)));
+        Assert.Equal(["B"], (await RunExportJob<WarpTomoTiltSeriesExportJob>(f, 11)).Manifest.Series);
+        var withoutA = await RunExportJob<WarpTomoParticlesExportJob>(f, 12);
+        Assert.Equal(["B"], withoutA.Manifest.Series);
+        Assert.Equal(counts.ParticlesOf(null), withoutA.Manifest.ParticleCount);
     }
 }

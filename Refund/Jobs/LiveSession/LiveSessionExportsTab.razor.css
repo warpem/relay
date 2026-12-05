@@ -1,0 +1,30 @@
+.exports-workspace { container-type: inline-size; display: flex; flex-direction: column; gap: var(--w-space); max-width: 1040px; padding: var(--w-space-l); }
+.exports-intro { color: var(--colorNeutralForeground2); max-width: 70ch; }
+.exports-filter { display: flex; flex-wrap: wrap; align-items: center; gap: var(--w-space-s); }
+.export-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: var(--w-space); }
+.export-progress { display: flex; align-items: center; gap: var(--w-space-s); color: var(--colorNeutralForeground2); }
+.export-history-title { margin-top: var(--w-space-s); }
+.export-empty { color: var(--w-muted); }
+.export-history { border-top: 1px solid var(--w-rule); }
+.export-entry { display: grid; grid-template-columns: 110px minmax(0, 1fr) 140px 120px auto; align-items: center; gap: 2px var(--w-space); min-height: 44px; padding: 4px 0; border-bottom: 1px solid var(--w-rule); }
+.export-kind { font-weight: 600; }
+.export-job { min-width: 0; overflow: hidden; }
+.export-rows { text-align: right; }
+.export-time { color: var(--w-muted); }
+/* An export that has not run, is running or failed shows its state where the numbers go. */
+.export-state { grid-column: span 3; color: var(--colorNeutralForeground2); }
+.export-provenance { grid-column: 2 / -1; font-size: var(--w-text-s); color: var(--w-muted); overflow-wrap: anywhere; }
+.export-entry > a { color: var(--colorBrandForegroundLink); text-decoration: none; }
+.export-entry > a:hover { text-decoration: underline; }
+
+/* A container query cannot style its own container: the workspace's padding follows the session view's. */
+@container (max-width: 640px) {
+    .exports-workspace { padding: var(--w-space); }
+}
+/* Narrow: the kind and what it wrote, the job below, then when and the download. */
+@container (max-width: 760px) {
+    .export-entry { grid-template-columns: minmax(0, 1fr) auto; padding: 6px 0; }
+    .export-job { grid-column: 1 / -1; grid-row: 2; }
+    .export-state { grid-column: span 1; text-align: right; }
+    .export-provenance { grid-column: 1 / -1; }
+}

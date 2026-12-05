@@ -227,10 +227,10 @@ public sealed class WarpTomoSetupModelTests
     [Fact]
     public void ScoreBoundsReadAsOneLine()
     {
-        Assert.Equal("no bounds", BoundsText(new()));
-        Assert.Equal("score ≥ 7.5 · depth 10–80 voxels", BoundsText(new() { MinScore = 7.5, MinDepthVoxels = 10, MaxDepthVoxels = 80 }));
+        Assert.Equal("no bounds", new WarpTomoScoreBounds().Text);
+        Assert.Equal("score ≥ 7.5 · depth 100–800 Å", new WarpTomoScoreBounds { MinScore = 7.5, MinDepthAngstrom = 100, MaxDepthAngstrom = 800 }.Text);
         Assert.Equal("amplitude ≤ 3 · own minimum score for 2 tomograms",
-            BoundsText(new() { MaxAmplitude = 3, TomogramMinimumScores = new Dictionary<string, double> { ["a"] = 6, ["b"] = 7 } }));
+            new WarpTomoScoreBounds { MaxAmplitude = 3, TomogramMinimumScores = new Dictionary<string, double> { ["a"] = 6, ["b"] = 7 } }.Text);
 
         var picking = WarpTomoPickingStatus.Empty;
         Assert.Equal(("None", "particle export waits until they are applied", true), Bounds(picking));
@@ -245,10 +245,10 @@ public sealed class WarpTomoSetupModelTests
     {
         var zone = TimeZoneInfo.CreateCustomTimeZone("plus-two", TimeSpan.FromHours(2), "plus-two", "plus-two");
         var at = new DateTime(2026, 3, 2, 1, 38, 0, DateTimeKind.Utc);
-        WarpTomoCheckpointStatus Status(IReadOnlyList<WarpTomoEstimateChange> since, params string[] members) =>
+        WarpTomoCheckpointStatus Status(IReadOnlyList<WarpTomoNetChange> since, params string[] members) =>
             WarpTomoCheckpointStatus.Unknown with { State = new() { ChangedMembers = members }, SinceEstimate = since };
-        var patch = new WarpTomoEstimateChange("Alignment.PatchSizeAngstrom", "500", "700", at);
-        var pixel = new WarpTomoEstimateChange("Alignment.AlignmentPixelSizeAngstrom", "4", "5", at.AddMinutes(-30));
+        var patch = new WarpTomoNetChange("Alignment.PatchSizeAngstrom", "500", "700", at);
+        var pixel = new WarpTomoNetChange("Alignment.AlignmentPixelSizeAngstrom", "4", "5", at.AddMinutes(-30));
         Assert.Null(EstimatedBefore(Status([]), zone));
         Assert.Equal("Estimated before 1 applied change: Patch size 500 Å → 700 Å (03:38)", EstimatedBefore(Status([patch]), zone));
         var pixelItem = Item(new(pixel.Setting, "4", "5"));

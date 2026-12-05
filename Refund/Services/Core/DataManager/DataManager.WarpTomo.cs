@@ -93,6 +93,19 @@ public partial class DataManager
     public Task RetryWarpTomoDefocusHandedness(ReadOnlyUser user, ReadOnlyWarpTomoJob job) =>
         WarpTomoSeriesAction(user, job, (session, by) => { session.RetryDefocusHandedness(by); return WarpTomoImpact.None; });
 
+    /// <summary>Sets one metric's limits in the session's draft score bounds, null for an open one; returns the draft's new version.</summary>
+    public Task<int> SetWarpTomoScoreRange(ReadOnlyUser user, ReadOnlyWarpTomoJob job, WarpTomoPickMetric metric, double? min, double? max) =>
+        UpdateLiveSession<WarpTomoSession, int>(user, job, session => session.SetScoreRange(metric, min, max));
+    /// <summary>Sets a tomogram's own minimum score in the draft score bounds, null for the session's; returns the draft's new version.</summary>
+    public Task<int> SetWarpTomoTomogramMinimumScore(ReadOnlyUser user, ReadOnlyWarpTomoJob job, string series, double? minimum) =>
+        UpdateLiveSession<WarpTomoSession, int>(user, job, session => session.SetTomogramMinimumScore(series, minimum));
+    /// <summary>Takes the draft score bounds back to the bounds in effect; returns the draft's new version.</summary>
+    public Task<int> RevertWarpTomoScoreBounds(ReadOnlyUser user, ReadOnlyWarpTomoJob job) =>
+        UpdateLiveSession<WarpTomoSession, int>(user, job, session => session.RevertScoreBounds());
+    /// <summary>Applies the draft score bounds of <paramref name="draftVersion"/> (see <see cref="WarpTomoSession.ApplyScoreBounds"/>); an edited draft is refused.</summary>
+    public Task<WarpTomoImpact> ApplyWarpTomoScoreBounds(ReadOnlyUser user, ReadOnlyWarpTomoJob job, int draftVersion) =>
+        WarpTomoSeriesAction(user, job, (session, by) => session.ApplyScoreBounds(draftVersion, by));
+
     /// <summary>
     /// A series action on the job's session, by the user, who must be able to change it: the lease is taken under the lock
     /// and the action runs after it (see <see cref="UpdateLiveSession{TSession, T}"/>); the session keeps it in its history.

@@ -260,6 +260,7 @@ public sealed partial class WarpTomoSession
             s.HeldSince = s.HeldAtCheckpoint ? now : null; _seriesChanged = true;
         }
         if (boundsKept) ReconcilePicks();
+        PublishPicking();
         PublishParticleExport(settings);
         _checkpointStatus = new(phase, Math.Min(collected, needed), needed, Axis(), flipped ?? (handStale ? c.Handedness.Flipped : null), handStale, holds, problem, c with { })
             { SinceEstimate = phase == WarpTomoCheckpointPhase.Settled ? SinceEstimate() : [] };

@@ -89,7 +89,8 @@ var pickingGate = PickingGate(Session, picking);
                 @if (disabled)
                 {
                     <RelayPopover AnchorId="@_pickingAnchor" @bind-Opened="_pickingPopover" Style="width:280px">
-                        @if (_pickingPopover) { <div class="tab-popover" role="dialog" aria-label="Inspect picking"><p>@pickingGate</p></div> }
+                        @if (_pickingPopover) { <div class="tab-popover" role="dialog" aria-label="Inspect picking"><p>@pickingGate</p>
+                            <FluentButton Appearance="ButtonAppearance.Subtle" OnClick="@(() => { _pickingPopover = false; return OpenSetup(WarpTomoSetupPage.TemplateMatching); })">Setup › Template matching ›</FluentButton></div> }
                     </RelayPopover>
                 }
             </span>
@@ -131,6 +132,19 @@ var pickingGate = PickingGate(Session, picking);
         {
             <WarpTomoOverviewTab Session="Session" Job="Job" Busy="_busy" Run="Run" Lanes="@Lanes(Session.LaneTasks).ToArray()" Resize="Resize"
                                  OpenStep="OpenStep" OpenSeries="OpenSeries" OpenSetup="OpenSetup" OpenPicking="@(() => ChangeView("Picking"))" />
+        }
+        else if (CurrentView == "Picking" && pickingGate == null)
+        {
+            <WarpTomoPickingTab Session="Session" Job="Job" State="_pickingState" Busy="_busy" Run="Run" OpenSetup="OpenSetup" />
+        }
+        else if (CurrentView == "Picking")
+        {
+            <div class="empty-session"><h2>@ViewLabel(CurrentView)</h2><p>@pickingGate</p>
+                <FluentButton Appearance="ButtonAppearance.Subtle" OnClick="@(() => OpenSetup(WarpTomoSetupPage.TemplateMatching))">Setup › Template matching ›</FluentButton></div>
+        }
+        else if (CurrentView == "Exports")
+        {
+            <WarpTomoExportsTab Session="Session" Job="Job" State="_exportsState" Busy="_busy" Run="Run" />
         }
         else
         {

@@ -19,6 +19,8 @@ public partial class WarpTomoExpandedView
     private string _actionError;
     private WarpTomoSeriesTab.ViewState _seriesState = new();
     private readonly WarpTomoSetupTab.ViewState _setupState = new();
+    private readonly WarpTomoPickingTab.ViewState _pickingState = new();
+    private readonly WarpTomoExportsTab.ViewState _exportsState = new();
     private WarpTomoSeriesDetail.SeriesCommands _commands;
 
     // Also what disables Start, so the button and its tooltip agree.

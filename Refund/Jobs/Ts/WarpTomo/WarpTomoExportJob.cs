@@ -57,9 +57,7 @@ public abstract class WarpTomoExportJob : LiveSessionExportJob
             WarpTomoExportKind.TiltSeries => $"Exported from Warp Tomo session J{sourceJobId} on {when}: {series} with current CTF results.",
             WarpTomoExportKind.Tomograms => $"Exported from Warp Tomo session J{sourceJobId} on {when}: the tomograms of {series} at {s.Reconstruction.PixelSizeAngstrom:0.###} Å/px" +
                 (m.Selection.Denoised ? ", with their denoised tomograms." : "."),
-            _ when m.BoundsApplied => $"Exported from Warp Tomo session J{sourceJobId} on {when}: {m.ParticleCount:N0} particles from {series} within the applied score bounds.",
-            _ => $"Exported from Warp Tomo session J{sourceJobId} on {when}: {m.ParticleCount:N0} particles from {series}, cut before template matching was made anew: " +
-                "they are within the score bounds kept from then, which are not applied to the current matching."
+            _ => $"Exported from Warp Tomo session J{sourceJobId} on {when}: {m.ParticleCount:N0} particles from {series}, {m.ParticleOrigins()}."
         };
         yield return "Selected: imported series not excluded" + (m.Selection.MinRating is { } rating ? $", rated {rating} or higher." : ".");
         if (m.Selection.Kind != WarpTomoExportKind.Particles) yield break;
@@ -75,7 +73,7 @@ public abstract class WarpTomoExportJob : LiveSessionExportJob
             var o = p.Origin;
             yield return $"{p.Series}: {p.Particles:N0} of {o.Picks:N0} picks within {Bounds(o)}" +
                 (p.DroppedByMissingTilts > 0 ? $" ({p.DroppedByMissingTilts:N0} missing from more than {spec.MaxMissingTilts} tilts)" : "") +
-                $"; template {Template(o.Template)}" + (o.Template != m.Template ? ", not the session's template now" : "") +
+                $"; template {Template(o.Template)}" +
                 $"; matching {o.MatchKey:x16}, export {p.ExportKey:x16}.";
         }
     }
@@ -92,7 +90,7 @@ public abstract class WarpTomoExportJob : LiveSessionExportJob
         string[] limits = new[]
         {
             Range("score", o.OwnMinimumScore ?? b.MinScore, b.MaxScore, " σ") is { } score && o.OwnMinimumScore != null ? score + " (its own minimum)" : Range("score", b.MinScore, b.MaxScore, " σ"),
-            Range("depth", b.MinDepthVoxels, b.MaxDepthVoxels, " voxels"), Range("amplitude", b.MinAmplitude, b.MaxAmplitude, "")
+            Range("depth", b.MinDepthAngstrom, b.MaxDepthAngstrom, " Å"), Range("amplitude", b.MinAmplitude, b.MaxAmplitude, "")
         }.Where(l => l != null).ToArray();
         return limits.Length == 0 ? "open score bounds" : string.Join(", ", limits);
     }

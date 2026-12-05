@@ -23,14 +23,14 @@ namespace Refund.Services.WarpTomo;
 public sealed partial class WarpTomoSession
 {
     /// <summary>A series' template matching, issued for its import and CTF under <see cref="Key"/>, with the template at <see cref="TemplatePath"/>.</summary>
-    internal sealed record MatchTask(WarpTomoSeries Series, ulong ImportKey, ulong CtfKey, ulong Key, MatchOutputs Outputs, int DepthVoxels, string TemplatePath) : LaneTask;
+    internal sealed record MatchTask(WarpTomoSeries Series, ulong ImportKey, ulong CtfKey, ulong Key, MatchOutputs Outputs, float DepthAngstrom, string TemplatePath) : LaneTask;
     /// <summary>The picks table and the score and orientation volumes a matching writes.</summary>
     internal sealed record MatchOutputs(string Table, string Scores, string Angles)
     {
         public string[] All => [Table, Scores, Angles];
     }
     /// <summary>
-    /// Each pick's score (σ), depth along Z (voxels of the matching volume), amplitude, position (fractions of the volume
+    /// Each pick's score (σ), depth along Z in the tomogram (Å), amplitude, position (fractions of the volume
     /// along X, Y and Z), angles (rot, tilt, psi, °) and row in the picks table; <see cref="Rejected"/> counts the table's
     /// rows that are no picks: without a finite score or amplitude, or outside the volume.
     /// </summary>
@@ -329,8 +329,11 @@ public sealed partial class WarpTomoSession
         match.TemplateName = template.Name;
         return match;
     }
-    /// <summary>The matching volume's depth, voxels, which a pick's Z fraction is a fraction of.</summary>
-    private static int MatchDepthVoxels(WarpTomoSettings s) => SeriesOptions(s).GetProcessingTomoFullMatch().BinnedVolumeDimensions().Z;
+    /// <summary>
+    /// The tomogram's depth along Z, Å, which a pick's Z fraction is a fraction of, as Warp converts a pick's position
+    /// (<see cref="OptionsWarp.NormalizedTomoPositionAngstrom"/>).
+    /// </summary>
+    internal static float PickDepthAngstrom(WarpTomoSettings s) => SeriesOptions(s).NormalizedTomoPositionAngstrom(new float3(0, 0, 1)).Z;
     /// <summary>The matching volume's pixel size, Å, as Warp bins the tilts for it from the reconstruction's.</summary>
     private static decimal MatchPixel(WarpTomoSettings s)
     {
@@ -374,7 +377,7 @@ public sealed partial class WarpTomoSession
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { _logger.Warning(ex, "Warp Tomo could not delete the matching files of {Series}", name); }
         if (plans.Count == 0) return;
         var missing = new List<MatchPlan>(); var failed = new List<(MatchPlan Plan, string Error, bool Transient)>(); var ready = new List<(MatchPlan Plan, TaskItem Item, MatchTask Task)>();
-        var options = MatchOptions(settings, template); int depth = MatchDepthVoxels(settings);
+        var options = MatchOptions(settings, template); float depth = PickDepthAngstrom(settings);
         foreach (var plan in plans)
         {
             token.ThrowIfCancellationRequested();
@@ -434,17 +437,17 @@ public sealed partial class WarpTomoSession
         {
             if (task.Outputs.All.FirstOrDefault(file => !File.Exists(file)) is { } absent)
                 return new(null, "The worker did not write " + Path.GetFileName(absent) + ".", true, Missing: true);
-            return new(ReadPicks(task.Outputs.Table, task.DepthVoxels), null, false);
+            return new(ReadPicks(task.Outputs.Table, task.DepthAngstrom), null, false);
         }
         catch (Exception ex) when (ex is IOException and not FileNotFoundException and not DirectoryNotFoundException or UnauthorizedAccessException) { return new(null, ex.Message, true); }
         catch (Exception ex) when (ex is not OperationCanceledException) { return new(null, ex.Message, false); }
     }
     /// <summary>
-    /// A picks table's picks: scores, depths in voxels of a matching volume <paramref name="depthVoxels"/> deep,
+    /// A picks table's picks: scores, depths (Å) in a tomogram <paramref name="depthAngstrom"/> deep (<see cref="PickDepthAngstrom"/>),
     /// amplitudes, positions and angles; rows without a finite score or amplitude, or outside the volume, are counted, not taken.
     /// </summary>
-    internal static PickValues ReadPicks(string table, int depthVoxels) => ReadPicks(new Star(table), depthVoxels);
-    internal static PickValues ReadPicks(Star star, int depthVoxels)
+    internal static PickValues ReadPicks(string table, float depthAngstrom) => ReadPicks(new Star(table), depthAngstrom);
+    internal static PickValues ReadPicks(Star star, float depthAngstrom)
     {
         float[] Column(string name) => star.HasColumn(name)
             ? star.GetColumn(name).Select(v => float.Parse(v, NumberStyles.Float, CultureInfo.InvariantCulture)).ToArray()
@@ -453,7 +456,7 @@ public sealed partial class WarpTomoSession
         float[] x = Column("rlnCoordinateX"), y = Column("rlnCoordinateY"), rot = Column("rlnAngleRot"), tilt = Column("rlnAngleTilt"), psi = Column("rlnAnglePsi");
         int[] picks = Enumerable.Range(0, score.Length).Where(i => float.IsFinite(score[i]) && float.IsFinite(amplitude[i]) && z[i] >= 0 && z[i] < 1).ToArray();
         float[] Take(float[] column) => [.. picks.Select(i => column[i])];
-        return new(Take(score), [.. picks.Select(i => z[i] * depthVoxels)], Take(amplitude), Take(x), Take(y), Take(z), Take(rot), Take(tilt), Take(psi),
+        return new(Take(score), [.. picks.Select(i => z[i] * depthAngstrom)], Take(amplitude), Take(x), Take(y), Take(z), Take(rot), Take(tilt), Take(psi),
             picks, score.Length - picks.Length);
     }
 

@@ -28,7 +28,7 @@
         {
             <div class="slab-controls">
                 <WarpTomoTomogramSwitch Series="Series" Denoised="Denoised" DenoisedChanged="DenoisedChanged" />
-                <span class="pick-count">@_species[0].Particles.Count.ToString("N0") picks within @WarpTomoSetupModel.BoundsText(applied)</span>
+                <span class="pick-count">@_species[0].Particles.Count.ToString("N0") picks within @applied.Text</span>
             </div>
             <div class="slab-viewer">
                 <TomogramViewerJs @key="path" TomogramPath="@path" Species="_species" MinWidth="320" MinHeight="420" />

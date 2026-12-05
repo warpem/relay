@@ -201,11 +201,11 @@ public sealed record WarpTomoCheckpointStatus(WarpTomoCheckpointPhase Phase, int
 {
     public static readonly WarpTomoCheckpointStatus Unknown = new(WarpTomoCheckpointPhase.Collecting, 0, 0, null, null, false, true, "", new());
     /// <summary>The applied settings the estimates predate that change a member's alignment input, in the settings' order.</summary>
-    public IReadOnlyList<WarpTomoEstimateChange> SinceEstimate { get; init; } = [];
+    public IReadOnlyList<WarpTomoNetChange> SinceEstimate { get; init; } = [];
 }
 
 /// <summary>
-/// A setting the checkpoint's estimates predate: its value they were made under, its value now, and when it was last
-/// applied (null when the history no longer has it).
+/// A setting changed since something was made under it, such as the checkpoint's estimates or the applied score
+/// bounds: its value then, its value now, and when it was last applied (null when the history no longer has it).
 /// </summary>
-public sealed record WarpTomoEstimateChange(string Setting, string Before, string After, DateTime? LastAppliedAt);
+public sealed record WarpTomoNetChange(string Setting, string Before, string After, DateTime? LastAppliedAt);

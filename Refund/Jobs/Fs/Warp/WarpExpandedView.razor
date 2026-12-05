@@ -8,7 +8,6 @@
 @using Icons = Microsoft.FluentUI.AspNetCore.Components.Icons
 @inject DataManager DataManager
 @inject RelaySession RelaySession
-@inject FileService Files
 
 @if (!IsInitializing && Session == null && LeaseError != null) { <div class="study-page"><div class="warp"><div class="message-bar danger session-problem" role="alert"><span>@LeaseError</span></div></div></div> }
 else if (IsInitializing || Session == null) { <Refund.Components.Jobs.ExpandedView.ExpandedViewLoading /> }
@@ -139,47 +138,19 @@ var summary = Session.Summary; int awaiting = Session.AwaitingDenoiser;
         }
         else if (CurrentView == "Exports")
         {
-            <div class="exports-workspace">
-                <p class="exports-intro">Each export is a Relay job you can connect downstream. It writes the accepted selection when it runs, so clearing and running it again exports the session as it is then. Processing can keep running.</p>
-                @* The last refresh's counts: ExportCounts walks every movie under the session's lock. Without picking, nothing awaits it. *@
-                @{ var counts = Session.Counts; var micrographExport = counts.MicrographExport; var particleExport = counts.ParticleExport; int awaitingExtraction = Session.Settings.PickingEnabled ? micrographExport.Movies - particleExport.Movies : 0; }
-                <div class="export-options">
-                    <section class="export-option">
-                        <h2>Micrographs</h2>
-                        <p><b>@micrographExport.Movies.ToString("N0")</b> accepted micrographs with current motion and CTF, as a micrograph set.</p>
-                        <FluentButton Appearance="ButtonAppearance.Primary" Disabled="@(Session.Exporting || micrographExport.Movies == 0)" OnClick="@(() => Export(false))">Export micrographs</FluentButton>
-                    </section>
-                    <section class="export-option">
-                        <h2>Particles</h2>
-                        <p>The <b>@particleExport.Particles.ToString("N0")</b> particles extracted from <b>@particleExport.Movies.ToString("N0")</b> accepted micrographs, as a particle set.@if (awaitingExtraction > 0) { <span class="export-waiting">@($" {awaitingExtraction:N0} more {(awaitingExtraction == 1 ? "awaits" : "await")} picking or extraction.")</span> }</p>
-                        <FluentButton Appearance="ButtonAppearance.Primary" Disabled="@(Session.Exporting || particleExport.Movies == 0)" OnClick="@(() => Export(true))">Export particles</FluentButton>
-                    </section>
-                </div>
-                @if (Session.Exporting) { <p class="export-progress"><FluentSpinner Size="SpinnerSize.Tiny" /> Writing STAR file…</p> }
-                <h2 class="export-history-title">Previous exports</h2>
-                @{ var exportJobs = ExportJobs(); }
-                @if (exportJobs.Count == 0) { <p class="export-empty">Nothing exported yet.</p> }
-                else
-                {
-                    <div class="export-history">
-                        @foreach (var exportJob in exportJobs)
-                        {
-                            var m = exportJob.Manifest;
-                            <div class="export-entry">
-                                <span class="export-kind">@(exportJob.Particles ? "Particles" : "Micrographs")</span>
-                                <span class="export-job"><Refund.Components.Jobs.JobLine Job="exportJob" FontSize="var(--w-text)" ShowStatus="false" /></span>
-                                @if (m != null && exportJob.Status is not (Refund.DataModel.JobStatus.Failed or Refund.DataModel.JobStatus.Aborted or Refund.DataModel.JobStatus.Interrupted))
-                                {
-                                    <span class="export-rows">@(m.Particles ? $"{m.ParticleCount:N0} particles" : $"{m.MovieCount:N0} micrographs")</span>
-                                    <span class="export-time">@m.Created.ToLocalTime().ToString("MMM d, HH:mm")</span>
-                                    <a href="@Files.GetUrl(exportJob.StarPath)" download>Download STAR</a>
-                                }
-                                else { <span class="export-state">@ExportState(exportJob)</span> }
-                            </div>
-                        }
-                    </div>
-                }
-            </div>
+            @* The last refresh's counts: ExportCounts walks every movie under the session's lock. Without picking, nothing awaits it. *@
+            var counts = Session.Counts; var micrographExport = counts.MicrographExport; var particleExport = counts.ParticleExport; int awaitingExtraction = Session.Settings.PickingEnabled ? micrographExport.Movies - particleExport.Movies : 0;
+            <LiveSessionExportsTab Source="Job" Describe="DescribeExport" Exporting="Session.Exporting" RunningText="Writing STAR file…"
+                                Intro="Each export is a Relay job you can connect downstream. It writes the accepted selection when it runs, so clearing and running it again exports the session as it is then. Processing can keep running.">
+                <Cards>
+                    <LiveSessionExportCard Title="Micrographs" Action="Export micrographs" Disabled="@(Session.Exporting || micrographExport.Movies == 0)" OnExport="@(() => Export(false))">
+                        <b>@micrographExport.Movies.ToString("N0")</b> accepted micrographs with current motion and CTF, as a micrograph set.
+                    </LiveSessionExportCard>
+                    <LiveSessionExportCard Title="Particles" Action="Export particles" Disabled="@(Session.Exporting || particleExport.Movies == 0)" OnExport="@(() => Export(true))">
+                        The <b>@particleExport.Particles.ToString("N0")</b> particles extracted from <b>@particleExport.Movies.ToString("N0")</b> accepted micrographs, as a particle set.@if (awaitingExtraction > 0) { <span class="export-waiting">@($" {awaitingExtraction:N0} more {(awaitingExtraction == 1 ? "awaits" : "await")} picking or extraction.")</span> }
+                    </LiveSessionExportCard>
+                </Cards>
+            </LiveSessionExportsTab>
         }
     </main>
 </div>

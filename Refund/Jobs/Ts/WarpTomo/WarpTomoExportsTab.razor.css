@@ -1,0 +1,5 @@
+.export-settings { font-size: var(--w-text-s); color: var(--w-muted); }
+/* Narrow, the ratings wrap onto a second row. */
+@container (max-width: 480px) {
+    .study-page .warp .segmented.rating { flex: 0 1 auto; flex-wrap: wrap; }
+}

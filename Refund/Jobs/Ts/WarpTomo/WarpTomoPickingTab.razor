@@ -1,0 +1,169 @@
+@using Refund.Services.WarpTomo
+@using Refund.Components
+@using Refund.Components.ThumbnailPanel
+@using Refund.Components.TomogramViewer
+@using Refund.Components.TomogramViewerJs
+@using Refund.Components.Histogram
+@using M = WarpTomoPickingModel
+@* Inspect picking, laid out as Relay's particle selection: the template, the matched tomograms, the grid All tomograms |
+   lock | this tomogram over score, depth and amplitude, beside the tomogram with the picks within the bounds shown,
+   and the bounds bar that applies the draft. *@
+
+@{
+    var p = Session.Picking;
+    var tm = Session.Settings.TemplateMatching;
+    var row = Shown(p);
+    var bar = M.Bar(p);
+    _shownVersion = p.DraftVersion;
+}
+<div class="picking">
+    <div class="picking-body">
+        <div class="template-line">
+            <span class="what">Template</span>
+            <b class="name">@WarpTomoSetupModel.TemplateText(tm, Session.Template)</b>
+            <span class="facts">⌀ @tm.DiameterAngstrom.ToString("0.#") Å · @tm.Symmetry</span>
+            <button type="button" class="link" @onclick="@(() => OpenSetup.InvokeAsync(WarpTomoSetupPage.TemplateMatching))">Setup › Template matching ›</button>
+            <span class="export-settings">Export: @ExportLine · <button type="button" class="link" @onclick="@(() => OpenSetup.InvokeAsync(WarpTomoSetupPage.ParticleExport))">Setup › Particle export ›</button></span>
+        </div>
+
+        @if (p.Kept is { } kept)
+        {
+            <div class="kept-notice" role="status">
+                <i class="ring" aria-hidden="true"></i>
+                <div class="kept-text">
+                    <b>Score bounds kept, not applied</b>
+                    <span id="kept-cause">@kept.Text · @M.KeptCause(p.KeptBy)</span>
+                </div>
+                @if (!p.DraftPending)
+                {
+                    <FluentButton Size="ButtonSize.Small" Appearance="ButtonAppearance.Primary" Disabled="Busy" OnClick="Apply">Apply as they are</FluentButton>
+                }
+            </div>
+        }
+
+        <div class="strip-area">
+            <p class="match-line">@M.MatchLine(Session.Series, p)</p>
+            @if (_thumbnails.Count > 0)
+            {
+                <ThumbnailPanel Thumbnails="_thumbnails" SelectedThumbnail="@_thumbnails.FirstOrDefault(t => t.DisplayName == row?.Series)"
+                                SelectedThumbnailChanged="SelectThumbnail" ShowStatusBar="true" ThumbnailSize="112" />
+            }
+        </div>
+
+        <section class="metrics-area" aria-label="Score bounds">
+            <div class="metrics-grid">
+                <div class="col-head">
+                    <b>All tomograms (@p.Tomograms.ToString("N0"))</b>
+                    <span class="counts" id="picking-total">@M.Counts(p.Picks, p.PicksWithinDraft, p.PicksWithinReference, p)</span>
+                </div>
+                <div aria-hidden="true"></div>
+                <div class="col-head">
+                    @if (row != null)
+                    {
+                        <b title="@row.Series">@row.Number · @row.Series</b>
+                        <span class="counts" id="picking-tomogram">@M.Counts(row.Picks, row.WithinDraft, row.WithinReference, p)@(row.Excluded ? " · excluded, not counted" : "")</span>
+                    }
+                </div>
+                @foreach (var metric in ShownMetrics)
+                {
+                    var m = metric;
+                    var axis = p.Axis(m); double maximum = axis.Maximum;
+                    var (min, max) = p.Draft.Range(m);
+                    var reference = p.Reference?.Range(m);
+                    bool own = row?.OwnMinimum != null;
+                    bool sessionDisabled = Busy || m == WarpTomoPickMetric.Score && own;
+                    <div class="cell" data-metric="@m">
+                        <div class="cell-head">
+                            <h6>@M.Label(m)@if (M.Unit(m) is { } unit) { <span class="unit"> (@unit)</span> }</h6>
+                            @if (reference is { } r && (r.Min != min || r.Max != max)) { <span class="reference">@(p.Applied != null ? "applied" : "kept"): @Range(m, r.Min, r.Max)</span> }
+                            @if (M.BeyondAxis(min, max, maximum) is { } beyond) { <span class="beyond">@beyond</span> }
+                        </div>
+                        <Histogram BinSizes="@Decimals(axis.Counts)" SecondaryBinSizes="@Decimals(p.DraftCounts(m))" MinRange="0" MaxRange="@((decimal)maximum)"
+                                   SelectedRangeStart="@M.Handle(min, maximum, false)" SelectedRangeEnd="@M.Handle(max, maximum, true)" RangeSelectionEnabled="true"
+                                   StepSize="@M.Step(m)" IsDisabled="sessionDisabled" LogarithmicY="@(m == WarpTomoPickMetric.Score)"
+                                   Color="@(sessionDisabled ? "#c4c7cc" : "#9aa0a6")" SecondaryColor="@(sessionDisabled ? "#9aa0a6" : "#0f6cbd")"
+                                   SelectedRangeChanged="@(range => SetRange(m, range, maximum))" Style="width: 100%;" />
+                    </div>
+                    <div class="lock">
+                        @if (m == WarpTomoPickMetric.Score)
+                        {
+                            <span title="@(own ? "This tomogram's own minimum score: lock to follow all tomograms" : "Follows all tomograms: unlock for its own minimum score")">
+                                <ToggleIcon IsDisabled="@(Busy || row == null)" IconToggled="_unlocked" IconNeutral="_locked" IsToggled="own" IsToggledChanged="@(_ => ToggleOwn(row))" />
+                            </span>
+                        }
+                        else { <ToggleIcon IsDisabled="true" IconToggled="_unlocked" IconNeutral="_locked" IsToggled="false" /> }
+                    </div>
+                    <div class="cell" data-metric="@m">
+                        @if (row != null && _inspect is { } t)
+                        {
+                            bool ownHere = m == WarpTomoPickMetric.Score && own;
+                            double? tomogramMin = ownHere ? row.OwnMinimum : min;
+                            <div class="cell-head">
+                                <h6>@M.Label(m)</h6>
+                                @if (ownHere)
+                                {
+                                    <span class="own-mark">own ≥ @M.Number(row.OwnMinimum!.Value)</span>
+                                    @if (row.ReferenceOwnMinimum != row.OwnMinimum && p.Reference != null) { <span class="reference">@(p.Applied != null ? "applied" : "kept"): @(row.ReferenceOwnMinimum is { } ro ? $"own ≥ {M.Number(ro)}" : "follows all")</span> }
+                                }
+                                else { <span class="follows">follows all tomograms</span> }
+                                @if (M.BeyondAxis(tomogramMin, max, maximum) is { } beyondHere) { <span class="beyond">@beyondHere</span> }
+                            </div>
+                            <Histogram @key="@($"{row.Series}:{m}:{_generation}")" BinSizes="@Decimals(t.Axis(m).Counts)" SecondaryBinSizes="@Decimals(t.DraftCounts(m))" MinRange="0" MaxRange="@((decimal)maximum)"
+                                       SelectedRangeStart="@M.Handle(tomogramMin, maximum, false)" SelectedRangeEnd="@M.Handle(max, maximum, true)" RangeSelectionEnabled="true"
+                                       StepSize="@M.Step(m)" IsDisabled="@(Busy || !ownHere)" LogarithmicY="@(m == WarpTomoPickMetric.Score)"
+                                       Color="@(ownHere ? "#9aa0a6" : "#c4c7cc")" SecondaryColor="@(ownHere ? "#0f6cbd" : "#9aa0a6")"
+                                       SelectedRangeChanged="@(range => SetOwn(row, range, maximum, tomogramMin))" Style="width: 100%;" />
+                        }
+                    </div>
+                }
+            </div>
+            @if (!tm.FitAmplitudeAndBfactor)
+            {
+                <p class="metrics-note">Amplitude needs Fit amplitude and B-factor in <button type="button" class="link" @onclick="@(() => OpenSetup.InvokeAsync(WarpTomoSetupPage.TemplateMatching))">Setup › Template matching ›</button></p>
+            }
+        </section>
+
+        <figure class="viewer-area">
+            @if (row == null) { <div class="viewer-empty">No tomogram with scores</div> }
+            else if (_species != null && _path != null)
+            {
+                <figcaption class="viewer-head">
+                    <WarpTomoTomogramSwitch Series="@Session.Series.First(s => s.Name == row.Series)" Denoised="State.Denoised" DenoisedChanged="SetDenoised" />
+                    <span class="viewer-key">
+                        <span><i class="key within"></i>@(p.Reference != null ? "within both" : "within the bounds") @_species[0].Particles.Count.ToString("N0")</span>
+                        @if (_species.Count > 1) { <span><i class="key gained"></i>newly kept @_species[1].Particles.Count.ToString("N0")</span> }
+                    </span>
+                </figcaption>
+                <div class="viewer" data-volume="@System.IO.Path.GetFileName(_path)">
+                    <TomogramViewerJs @key="_path" TomogramPath="@_path" Species="_species" MinWidth="240" MinHeight="420" />
+                </div>
+            }
+            else { <div class="viewer-empty">@(_viewerError ?? (_path == null ? "Waiting for the reconstruction" : "Reading the picks…"))</div> }
+        </figure>
+    </div>
+
+    <footer class="bounds-bar @(bar == M.BarState.Draft ? "dirty" : bar == M.BarState.Kept ? "waiting" : null)" role="region" aria-label="Score bounds to apply">
+        <div class="bar-bounds">
+            <span><span class="bar-label">Draft</span> <b id="bounds-draft">@p.Draft.Text</b></span>
+            @if (p.Reference is { } inEffect)
+            {
+                <span><span class="bar-label">@(p.Applied != null ? "Applied" : "Kept, not applied")</span> <span id="bounds-reference">@inEffect.Text</span></span>
+            }
+            else { <span id="bounds-reference"><i class="ring" aria-hidden="true"></i>No score bounds applied</span> }
+        </div>
+        @switch (bar)
+        {
+            case M.BarState.Draft:
+            case M.BarState.Kept:
+                <span class="bar-impact" id="bounds-impact">@M.Impact(p)</span>
+                break;
+            default:
+                <span class="bar-impact done">All score bounds applied</span>
+                break;
+        }
+        <span class="bar-actions">
+            <FluentButton Size="ButtonSize.Small" Disabled="@(Busy || !p.DraftPending || p.Reference == null && M.Open(p.Draft))" OnClick="Revert">Revert</FluentButton>
+            <FluentButton Size="ButtonSize.Small" Appearance="ButtonAppearance.Primary" Disabled="@(Busy || bar == M.BarState.Applied)" OnClick="Apply">Apply</FluentButton>
+        </span>
+    </footer>
+</div>

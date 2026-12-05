@@ -220,7 +220,7 @@ public sealed partial class WarpTomoSession
                     ImportSeries(token);
                     IssueSeriesTasks(token);
                     IssueMatching(token);
-                    UpdatePicking(token);
+                    UpdatePicking(token, false);
                     IssueExports(token);
                     lock (_sync)
                     {

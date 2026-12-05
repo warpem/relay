@@ -1,0 +1,87 @@
+@using Refund.DataModel
+@using Refund.DataModel.ReadOnly
+@using Refund.Services.Core.DataManager
+@using Refund.Services
+@implements IDisposable
+@inject DataManager DataManager
+@inject FileService Files
+@* A live session's Exports tab: the export cards, then the session's export jobs, newest first, each with what it wrote
+   or its state. *@
+
+<div class="exports-workspace">
+    @if (Intro != null) { <p class="exports-intro">@Intro</p> }
+    @if (Filter != null) { <div class="exports-filter">@Filter</div> }
+    <div class="export-options">@Cards</div>
+    @if (Exporting) { <p class="export-progress"><FluentSpinner Size="SpinnerSize.Tiny" /> @RunningText</p> }
+    <h2 class="export-history-title">Previous exports</h2>
+    @{ var jobs = Jobs(); }
+    @if (jobs.Count == 0) { <p class="export-empty">Nothing exported yet.</p> }
+    else
+    {
+        <div class="export-history">
+            @foreach (var job in jobs)
+            {
+                var entry = Describe(job);
+                <div class="export-entry">
+                    <span class="export-kind">@entry.Kind</span>
+                    <span class="export-job"><Refund.Components.Jobs.JobLine Job="job" FontSize="var(--w-text)" ShowStatus="false" /></span>
+                    @if (entry.Rows != null && job.Status is not (JobStatus.Failed or JobStatus.Aborted or JobStatus.Interrupted))
+                    {
+                        <span class="export-rows">@entry.Rows</span>
+                        <span class="export-time">@entry.Created?.ToLocalTime().ToString("MMM d, HH:mm")</span>
+                        @if (entry.Download != null) { <a href="@Files.GetUrl(entry.Download)" download>Download STAR</a> } else { <span></span> }
+                        @if (entry.Provenance != null) { <span class="export-provenance">@entry.Provenance</span> }
+                    }
+                    else { <span class="export-state">@State(job.Status)</span> }
+                </div>
+            }
+        </div>
+    }
+</div>
+
+@code {
+    /// <summary>
+    /// An export job as its row shows it: its kind, what it wrote ("1,204 particles"; null until it has run), when, the
+    /// STAR file to download (null without one), and what it was taken from (null when there is nothing to add).
+    /// </summary>
+    public sealed record Entry(string Kind, string Rows, DateTime? Created, string Download, string Provenance);
+
+    [Parameter, EditorRequired] public ReadOnlyJob Source { get; set; }
+    [Parameter, EditorRequired] public Func<ReadOnlyLiveSessionExportJob, Entry> Describe { get; set; }
+    [Parameter] public RenderFragment Cards { get; set; }
+    [Parameter] public RenderFragment Filter { get; set; }
+    [Parameter] public string Intro { get; set; }
+    [Parameter] public bool Exporting { get; set; }
+    [Parameter] public string RunningText { get; set; } = "Writing the export…";
+
+    private readonly List<GroupEventSubscription> _subscriptions = [];
+    private ReadOnlyJob _source;
+    private bool _disposed;
+
+    protected override void OnParametersSet()
+    {
+        if (ReferenceEquals(Source, _source)) return;
+        _source = Source;
+        _subscriptions.UnsubscribeAndClear();
+        string spaceJobs = GroupName.Job(Source.Space.Project.Id, Source.Space.Id, null);
+        Func<GroupEventArgs<ReadOnlyJob>, Task> changed = args => args.Object is ReadOnlyLiveSessionExportJob export && export.SourceWarpJobId == Source.Id && !_disposed
+            ? InvokeAsync(StateHasChanged) : Task.CompletedTask;
+        _subscriptions.Add(DataManager.JobUpdated.Add(spaceJobs, changed));
+        _subscriptions.Add(DataManager.JobCreated.Add(spaceJobs, changed));
+        _subscriptions.Add(DataManager.JobDeleted.Add(spaceJobs, changed));
+    }
+
+    private List<ReadOnlyLiveSessionExportJob> Jobs() =>
+        Source.Space.Jobs.OfType<ReadOnlyLiveSessionExportJob>().Where(e => e.SourceWarpJobId == Source.Id).OrderByDescending(e => e.Id).ToList();
+
+    private string State(JobStatus status) => status switch
+    {
+        JobStatus.Building => "Not run",
+        JobStatus.Waiting or JobStatus.Staging => "Waiting to run",
+        JobStatus.Running or JobStatus.Finalizing => RunningText,
+        JobStatus.Failed => "Failed; see the job's log",
+        var other => other.ToString()
+    };
+
+    public void Dispose() { _disposed = true; _subscriptions.UnsubscribeAndClear(); }
+}
