@@ -656,7 +656,7 @@ public sealed partial class WarpTomoSession
     private WarpTomoImpact EditTilts(WarpTomoSeries s, WarpTomoSeries edited, string by, string action)
     {
         var impact = Project(Settings, edit: (s, edited));
-        s.Deselected = edited.Deselected; s.TrimDegrees = edited.TrimDegrees;
+        s.Deselected = edited.Deselected; s.TrimDegrees = edited.TrimDegrees; s.TiltEdits++; _seriesChanged = _seriesViewDirty = true;
         CountChangedMember(s, impact); RecordSeriesAction(by, action, impact);
         Commanded(); PublishSetup();
         return impact;

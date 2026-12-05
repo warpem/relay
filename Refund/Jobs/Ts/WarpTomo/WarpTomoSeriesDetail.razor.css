@@ -1,5 +1,10 @@
-/* Series detail: WarpEvidence's heading row and readings, then the steps and actions. */
-.series-detail { min-width: 0; }
+/* Series detail: WarpEvidence's heading row and readings, then the steps, actions and sub-tabs. The plot colours are
+   inherited by every sub-tab: used tilts in brand, dropped red, unapplied amber, a reference series grey. */
+.series-detail {
+    container: series-detail / inline-size;
+    --plot-used: var(--colorBrandBackground); --plot-drop: var(--w-bad); --plot-draft: var(--w-warn); --plot-ref: #9aa0a6;
+    min-width: 0;
+}
 .identity-row { display: flex; align-items: center; flex-wrap: wrap; gap: var(--w-space-xs) var(--w-space-s); min-height: 32px; min-width: 0; }
 .series-number b { font-size: var(--w-text-l); font-weight: 600; }
 .series-title { flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--colorNeutralForeground2); font-weight: 600; }
@@ -9,12 +14,13 @@
 .stage-chip i { flex: none; background: var(--dot); }
 .stage-chip i.ring { background: none; box-shadow: inset 0 0 0 2px var(--dot); }
 
-/* The series' steps: each dot and name. */
-.stage-steps { display: flex; flex-wrap: wrap; gap: 0 var(--w-space-s); margin: 2px 0 var(--w-space-s); padding: 0; list-style: none; }
-.stage-step { display: inline-flex; align-items: center; gap: 4px; height: 26px; color: var(--colorNeutralForeground2); font-size: var(--w-text-s); white-space: nowrap; }
+/* The series' steps: each dot and name opens its sub-tab; the steps of the open sub-tab are highlighted. */
+.stage-steps { display: flex; flex-wrap: wrap; gap: 0; margin: 2px 0 var(--w-space-s) -6px; }
+.stage-step { display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 6px; border: 0; border-radius: var(--borderRadiusMedium); background: none; color: var(--colorNeutralForeground2); font: inherit; font-size: var(--w-text-s); cursor: pointer; white-space: nowrap; }
+.stage-step:hover { background: var(--colorSubtleBackgroundHover); color: var(--colorNeutralForeground1); }
+.stage-step.current { background: var(--w-selected-bg); color: var(--w-selected-fg); font-weight: 600; }
 
 .detail-readings { gap: var(--w-space-xs) var(--w-space); margin-bottom: var(--w-space-s); }
-.warn-text { color: var(--w-warn) !important; }
 /* A reading whose step isn't current: muted and italic; its tooltip says why. */
 .stale-reading dd, .stale-reading dd span { color: var(--w-muted) !important; font-style: italic; }
 /* An excluded series' particles: shown, struck like the table's, since no session total counts them. */
@@ -34,3 +40,32 @@
 .redo-list button { display: block; width: 100%; padding: 4px var(--w-space-s); border: 0; border-radius: var(--borderRadiusMedium); background: none; color: var(--colorNeutralForeground1); text-align: left; cursor: pointer; white-space: nowrap; }
 .redo-list button:hover { background: var(--colorSubtleBackgroundHover); }
 .popover-actions { display: flex; justify-content: flex-end; gap: var(--w-space-s); }
+
+.sub-tabs { display: flex; align-items: stretch; gap: 2px; min-height: 36px; margin-top: var(--w-space-s); border-bottom: 1px solid var(--w-rule); overflow-x: auto; scrollbar-width: none; }
+.sub-tab { position: relative; display: flex; align-items: center; gap: 6px; padding: 0 var(--w-space-m); border: 0; background: none; color: var(--colorNeutralForeground2); font: inherit; cursor: pointer; white-space: nowrap; }
+.sub-tab:hover { color: var(--colorNeutralForeground1); background: var(--colorSubtleBackgroundHover); }
+.sub-tab.selected { color: var(--colorNeutralForeground1); font-weight: 600; }
+.sub-tab.selected::after { content: ""; position: absolute; left: var(--w-space-m); right: var(--w-space-m); bottom: 0; height: 3px; border-radius: 2px 2px 0 0; background: var(--colorCompoundBrandStroke); }
+.mark-error { width: 7px; height: 7px; border-radius: 50%; background: var(--w-bad); flex: none; }
+/* The tilt draft bar sticks to the bottom of the view: what is scrolled into view (a focused checkbox, a plot) stops above it. */
+.with-draft .sub-tab-body ::deep * { scroll-margin-bottom: 104px; }
+.mark-draft { width: 7px; height: 7px; border-radius: 50%; background: var(--w-warn); flex: none; }
+.mark-warning { color: var(--w-warn); font-size: calc(var(--w-text-s) - 2px); line-height: 1; }
+.tab-count { font-size: var(--w-text-s); font-weight: 400; color: var(--w-muted); }
+.sub-tab-body { padding-top: var(--w-space-m); min-width: 0; }
+
+/* Shared by the sub-tabs. */
+.series-detail ::deep .mark-ring { display: inline-block; width: 8px; height: 8px; box-sizing: border-box; border-radius: 50%; border: 2px solid var(--w-warn); flex: none; }
+.series-detail ::deep .image-well { position: relative; background: var(--w-well); border-radius: var(--borderRadiusMedium); overflow: hidden; }
+.series-detail ::deep .empty-evidence { display: flex; align-items: center; justify-content: center; height: 100%; min-height: 200px; padding: var(--w-space); box-sizing: border-box; color: #a8a8a8; font-size: var(--w-text-s); text-align: center; }
+.series-detail ::deep .stage-error { margin: 0 0 var(--w-space-s); color: var(--w-bad-text, var(--w-bad)); font-size: var(--w-text-s); overflow-wrap: anywhere; }
+.series-detail ::deep .stage-warning { margin: 0 0 var(--w-space-s); color: var(--w-warn); font-size: var(--w-text-s); overflow-wrap: anywhere; }
+.series-detail ::deep .warn-text { color: var(--w-warn) !important; }
+.series-detail ::deep .stale-note { color: var(--w-muted); font-style: italic; font-weight: 400; }
+.series-detail ::deep .muted { color: var(--w-muted); }
+
+@container series-detail (max-width: 620px) {
+    .stage-step span { display: none; }
+    .stage-step { padding: 0 5px; }
+    .series-title { display: none; }
+}

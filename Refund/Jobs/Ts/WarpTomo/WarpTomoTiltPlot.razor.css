@@ -1,0 +1,43 @@
+/* Per-tilt scatter: WarpTrends' track label row, a 34 px tick column, the plot, the shared angle axis. */
+.tilt-plot { --axis-width: 34px; margin: 0; min-width: 0; }
+.track-label { display: flex; align-items: center; flex-wrap: wrap; gap: 2px var(--w-space-s); min-height: 24px; }
+.metric-name { font-weight: 600; white-space: nowrap; }
+.unit { margin-left: 4px; font-weight: 400; color: var(--w-muted); }
+.selected-reading { color: var(--colorNeutralForeground2); font-size: var(--w-text-s); white-space: nowrap; }
+.plot-legend { margin-left: auto; font-size: var(--w-text-s); color: var(--w-muted); white-space: nowrap; }
+
+.plot-body { display: grid; grid-template-columns: var(--axis-width) minmax(0, 1fr); }
+.y-ticks { position: relative; height: var(--plot-height); font-size: var(--w-text-s); line-height: 1; color: var(--w-muted); }
+.y-ticks span { position: absolute; right: 5px; transform: translateY(-50%); white-space: nowrap; }
+.y-ticks .threshold-tick { color: var(--w-bad-text, var(--w-bad)); }
+.plot { display: block; overflow: visible; }
+.plot .grid { stroke: var(--w-rule); stroke-width: 1; }
+.plot .zero { stroke: var(--w-rule); stroke-dasharray: 2 3; }
+.plot .threshold { stroke: var(--w-bad); stroke-width: 1; stroke-dasharray: 4 3; }
+
+.plot .selected-rule { stroke: var(--colorNeutralForeground1); opacity: .35; }
+.plot .pt { cursor: pointer; stroke-width: 1.5; }
+.plot .pt.used { fill: var(--plot-used, var(--colorBrandBackground)); stroke: none; }
+.plot .pt.excluded { fill: none; stroke: var(--plot-drop, var(--w-bad)); }
+.plot .pt.draft { fill: none; stroke: var(--plot-draft, var(--w-warn)); stroke-width: 2; }
+.plot .pt.ref { fill: var(--plot-ref, #9aa0a6); stroke: none; opacity: .8; }
+.plot .pt.sel { stroke: var(--colorNeutralForeground1); stroke-width: 2; }
+.plot .pt.clipped { opacity: .6; }
+.plot-empty { display: flex; align-items: center; justify-content: center; margin-left: var(--axis-width); border: 1px dashed var(--w-rule); border-radius: var(--borderRadiusMedium); color: var(--w-muted); font-size: var(--w-text-s); }
+
+.x-ticks { display: flex; justify-content: space-between; margin-left: var(--axis-width); padding: 2px 0 0; font-size: var(--w-text-s); color: var(--w-muted); }
+
+/* Two signed components in one plot (X and Y shift): blue circles and orange squares, with a legend. */
+.tilt-plot { --plot-x: #2a78d6; --plot-y: #d95926; }
+.plot .pt.x { fill: var(--plot-x); stroke: none; }
+.plot .pt.y { fill: var(--plot-y); stroke: none; }
+.plot .pt.x.sel, .plot .pt.y.sel { stroke: var(--colorNeutralForeground1); stroke-width: 1.5; }
+.plot-keys { display: inline-flex; gap: var(--w-space-m); color: var(--colorNeutralForeground2); }
+.plot-keys > span { display: inline-flex; align-items: center; gap: 5px; }
+.plot-keys .key { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.plot-keys .key.square { border-radius: 1px; }
+.plot-keys .key.x { background: var(--plot-x); }
+.plot-keys .key.y { background: var(--plot-y); }
+.plot-keys .key.used { background: var(--plot-used, var(--colorBrandBackground)); }
+.plot-keys .key.excluded { background: none; border: 1.5px solid var(--plot-drop, var(--w-bad)); box-sizing: border-box; }
+.plot-keys .key.ref { background: var(--plot-ref, #9aa0a6); }

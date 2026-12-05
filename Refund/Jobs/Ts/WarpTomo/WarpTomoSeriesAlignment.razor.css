@@ -1,0 +1,22 @@
+.alignment-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--w-space) var(--w-space-l); align-items: start; }
+.block { min-width: 0; }
+.block .readings { margin-bottom: var(--w-space-s); }
+.block ::deep .xy-plot { margin-top: var(--w-space-m); }
+.minor-head { margin-top: var(--w-space); }
+.minor-head ::deep h3 { font-size: var(--w-text); }
+
+.table-scroll { overflow-x: auto; }
+.member-table { width: 100%; border-collapse: collapse; font-size: var(--w-text-s); }
+.member-table th { height: 28px; padding: 0 var(--w-space-s); background: var(--w-bar); border-bottom: 1px solid var(--colorNeutralStroke1); text-align: left; font-weight: 600; color: var(--colorNeutralForeground2); white-space: nowrap; }
+.member-table td { height: 28px; padding: 0 var(--w-space-s); border-bottom: 1px solid var(--w-rule); white-space: nowrap; }
+.member-table tr.this-series td { background: var(--w-selected-bg); }
+.member-table tr.this-series td:first-child { box-shadow: inset 3px 0 var(--colorCompoundBrandStroke); }
+.member-table tfoot td { font-weight: 600; border-bottom: 0; }
+.member-table .muted { color: var(--w-muted); font-weight: 400; }
+.series-link { padding: 0; border: 0; background: none; color: var(--colorNeutralForeground1); font: inherit; cursor: pointer; }
+.series-link:hover:not(:disabled) { color: var(--colorBrandForegroundLink); text-decoration: underline; }
+.series-link:disabled { cursor: default; }
+
+@container series-detail (max-width: 720px) {
+    .alignment-grid { grid-template-columns: minmax(0, 1fr); }
+}

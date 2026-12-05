@@ -163,7 +163,9 @@ public partial class WarpTomoExpandedView
             RetryStage: s => DataManager.RetryWarpTomoSeriesStage(user, Job, s.Name),
             RetryMiss: s => DataManager.RetryWarpTomoMissAlignment(user, Job, s.Name),
             RetryExport: s => DataManager.RetryWarpTomoExport(user, Job, s.Name),
-            RedoImpact: (s, stage) => Session.RedoImpact(s.Name, stage));
+            RedoImpact: (s, stage) => Session.RedoImpact(s.Name, stage),
+            EditTilts: (s, draft) => DataManager.EditWarpTomoTilts(user, Job, s.Name, draft.Version, draft.Deselected.ToArray(), draft.TrimDegrees),
+            EditImpact: (s, draft) => Session.EditImpact(s.Name, draft.Deselected, draft.TrimDegrees));
     }
     protected override void SessionChanged() { if (PickingGate(Session, Session.Picking) == null) _pickingPopover = false; }
 

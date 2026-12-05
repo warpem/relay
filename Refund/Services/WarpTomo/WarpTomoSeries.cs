@@ -149,6 +149,8 @@ public sealed record WarpTomoSeries
     public IReadOnlyList<WarpTomoTiltIdentity> Deselected { get; set; } = [];
     /// <summary>The series keeps only tilts within ±this angle (°); null keeps all.</summary>
     public decimal? TrimDegrees { get; set; }
+    /// <summary>Counts the changes to <see cref="Deselected"/> and <see cref="TrimDegrees"/>; a tilt edit names the count it was made from.</summary>
+    public int TiltEdits { get; set; }
     /// <summary>Each finished series stage's key; "import" for the import.</summary>
     public IReadOnlyDictionary<string, ulong> Completed { get; set; } = new Dictionary<string, ulong>();
     /// <summary>The fingerprint of the last import; null before the first.</summary>
@@ -163,6 +165,8 @@ public sealed record WarpTomoSeries
     public ulong? FailedKey { get; set; }
     /// <summary>When the current alignment was imported.</summary>
     public DateTime? AlignedAt { get; set; }
+    /// <summary>The alignment settings the current alignment was made with; null before it.</summary>
+    public WarpTomoAlignment AlignedWith { get; set; }
     /// <summary>The tilt axis the current alignment found, ° within (−180, 180]; null with <see cref="AlignedAxisProblem"/>.</summary>
     public double? AlignedAxisDegrees { get; set; }
     public string AlignedAxisProblem { get; set; } = "";
@@ -170,6 +174,8 @@ public sealed record WarpTomoSeries
     public double? AlignedResidualNanometer { get; set; }
     /// <summary>What the current MissAlignment run did; null before it ran.</summary>
     public WarpTomoMissOutcome Miss { get; set; }
+    /// <summary>The tilt-series CTF settings the current fit was made with; null before it.</summary>
+    public WarpTomoSeriesCtf CtfFittedWith { get; set; }
     /// <summary>The current tilt-series CTF fit's resolution (Å); null before the CTF is fitted.</summary>
     public double? CtfResolutionAngstrom { get; set; }
     /// <summary>The current tilt-series CTF's defocus at the tilt nearest 0° (µm, underfocus positive); null before the CTF is fitted, or where the fit has none.</summary>
@@ -327,9 +333,11 @@ public sealed record WarpTomoTemplateIdentity(string Source, string Name, string
 /// <summary>
 /// What a MissAlignment run did to a series: its refinement steps, those that failed (1-based), and the median axis offset
 /// correction over used tilts (Å). <see cref="Error"/> says why the tool itself failed (it exited with an error or left no
-/// usable refinement); the series then goes on from its alignment.
+/// usable refinement); the series then goes on from its alignment. <see cref="MadeWith"/> is the MissAlignment settings
+/// it ran with.
 /// </summary>
-public sealed record WarpTomoMissOutcome(int StepsTotal, int StepsFailed, IReadOnlyList<int> FailedSteps, double? MedianCorrectionAngstrom, string Error);
+public sealed record WarpTomoMissOutcome(int StepsTotal, int StepsFailed, IReadOnlyList<int> FailedSteps, double? MedianCorrectionAngstrom, string Error,
+    WarpTomoMissAlignment MadeWith = null);
 
 /// <summary>How a series' fingerprint compares with the one it was imported with.</summary>
 internal enum WarpTomoSeriesChange

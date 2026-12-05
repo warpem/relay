@@ -48,6 +48,10 @@ public partial class AmplitudeSpectrumViewer : IAsyncDisposable
     /// This parameter is used for tilt series mode.
     /// </summary>
     [Parameter] public string? TiltSeriesPath { get; set; }
+    /// <summary>The tilt shown in tilt series mode, chosen by the parent in place of the viewer's own slider.</summary>
+    [Parameter] public int? TiltIndex { get; set; }
+    /// <summary>Draws the profile and the spectrum at the width of the box the viewer is in, instead of at 512 px.</summary>
+    [Parameter] public bool FitWidth { get; set; }
 
     private ElementReference _canvasReference;
     private IJSObjectReference? _jsModule;
@@ -163,7 +167,10 @@ public partial class AmplitudeSpectrumViewer : IAsyncDisposable
         }
         
         if (!needsUpdate)
+        {
+            if (TiltIndex is { } shown) await SetTiltIndex(shown);
             return;
+        }
             
         _isLoading = true;
         _specimenThicknessAngstrom = null;
@@ -222,7 +229,7 @@ public partial class AmplitudeSpectrumViewer : IAsyncDisposable
             if (Math.Abs(_tiltAngles[tiltIndex]) < Math.Abs(_tiltAngles[_zeroTiltIndex]))
                 _zeroTiltIndex = tiltIndex;
         }
-        _currentTiltIndex = _zeroTiltIndex;
+        _currentTiltIndex = TiltIndex is int shown && shown >= 0 && shown < _tiltCount ? shown : _zeroTiltIndex;
         
         _spectrum = SpectrumFor(tiltSeries.PowerSpectrumPath, tiltSeries.OptionsCTF.RangeMin, tiltSeries.OptionsCTF.RangeMax, 0);
         for (int tiltIndex = 0; tiltIndex < _tiltCount; tiltIndex++)

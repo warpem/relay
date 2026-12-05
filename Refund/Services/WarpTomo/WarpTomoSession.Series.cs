@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using Refund.Services.LiveSession;
 using Refund.Services.Warp;
@@ -150,7 +151,7 @@ public sealed partial class WarpTomoSession
                 case WarpTomoSeriesChange.Replaced: break;
                 // Other files under the mdoc's name: what was decided for the old series goes.
                 case WarpTomoSeriesChange.NewSeries:
-                    Uncomplete(s); s.Deselected = []; s.TrimDegrees = null;
+                    Uncomplete(s); s.Deselected = []; s.TrimDegrees = null; s.TiltEdits++;
                     s.ImportedFingerprint = null; s.ImportedTilts = []; s.ImportedAt = null; s.Completed = new Dictionary<string, ulong>();
                     s.Error = ""; s.FailedKey = null; ClearSeriesResults(s);
                     break;
@@ -178,6 +179,25 @@ public sealed partial class WarpTomoSession
         string folder = Path.GetDirectoryName(s.MdocPath);
         return rows.FirstOrDefault(t => Path.GetDirectoryName(t.InputPath) == folder) ?? rows.MaxBy(t => t.DiscoveredAt);
     }
+    /// <summary>
+    /// The session tilt of each of the series' mdoc tilts, in their order; null where its movie has not been found. Made
+    /// once per publish and series.
+    /// </summary>
+    public IReadOnlyList<WarpTomoTilt> TiltsOf(string series)
+    {
+        var cache = _tiltsOf;
+        if (cache.Version == Interlocked.Read(ref _publishVersion) && cache.Series.TryGetValue(series, out var hit)) return hit;
+        lock (_sync)
+        {
+            if (_tiltsOf.Version != _publishVersion) _tiltsOf = new(_publishVersion, new(StringComparer.Ordinal));
+            var s = SeriesNamed(series); var view = _view;
+            var tilts = s.Tilts.Select(t => TiltOf(s, t) is { } row && row.Index < view.Count && view[row.Index].Id == row.Id ? view[row.Index] : null).ToArray();
+            _tiltsOf.Series[series] = tilts;
+            return tilts;
+        }
+    }
+    private sealed record TiltsOfCache(long Version, ConcurrentDictionary<string, IReadOnlyList<WarpTomoTilt>> Series);
+    private volatile TiltsOfCache _tiltsOf = new(-1, new(StringComparer.Ordinal));
     /// <summary>A tilt is processed for its series once the stages its import reads are current.</summary>
     private TiltMovieState MovieState(WarpTomoTilt t) =>
         t == null ? TiltMovieState.Missing : t.Failed ? TiltMovieState.Failed : ImportedTiltStages.All(stage => Current(t, stage)) ? TiltMovieState.Processed : TiltMovieState.Pending;
@@ -391,27 +411,24 @@ public sealed partial class WarpTomoSession
         Publish();
     }
 
-    /// <summary>Deselects these tilts of the series, by identity, and selects all others; the series is imported anew.</summary>
-    public WarpTomoImpact SetTiltDeselection(string series, IReadOnlyCollection<WarpTomoTiltIdentity> tilts, string by = "")
-    {
-        WarpTomoImpact impact;
-        lock (_sync)
-        {
-            var s = SeriesNamed(series); var edited = Edited(s, tilts, s.TrimDegrees);
-            impact = EditTilts(s, edited, by, edited.Deselected.Count == 0 ? $"Selected every tilt of {series}" : $"Deselected {edited.Deselected.Count} tilts of {series}");
-        }
-        Publish();
-        return impact;
-    }
-
-    /// <summary>Keeps only the series' tilts within ±<paramref name="keepDegrees"/>, null keeping all; the series is imported anew.</summary>
-    public WarpTomoImpact SetTrim(string series, decimal? keepDegrees, string by = "")
+    /// <summary>
+    /// Sets the series' tilt edits: the tilts deselected, by identity, all others selected, and the trim keeping only
+    /// tilts within ±<paramref name="keepDegrees"/> (null keeps all); the series is imported anew. An edit made from
+    /// another <see cref="WarpTomoSeries.TiltEdits"/> than <paramref name="editVersion"/> is refused.
+    /// </summary>
+    public WarpTomoImpact SetTiltEdit(string series, int editVersion, IReadOnlyCollection<WarpTomoTiltIdentity> deselected, decimal? keepDegrees, string by = "")
     {
         WarpTomoImpact impact;
         lock (_sync)
         {
             var s = SeriesNamed(series);
-            impact = EditTilts(s, Edited(s, s.Deselected, keepDegrees), by, keepDegrees is { } keep ? $"Trimmed {series} to ±{keep:0.##}°" : $"Took the trim of {series} away");
+            if (s.TiltEdits != editVersion) throw new InvalidOperationException($"The tilts of {series} were edited meanwhile; review the changes and apply again.");
+            var edited = Edited(s, deselected, keepDegrees);
+            var parts = new List<string>();
+            if (edited.TrimDegrees != s.TrimDegrees) parts.Add(edited.TrimDegrees is { } keep ? $"trimmed to ±{keep:0.##}°" : "trim taken away");
+            if (!edited.Deselected.ToHashSet().SetEquals(s.Deselected)) parts.Add(edited.Deselected.Count == 0 ? "every tilt selected" : $"{edited.Deselected.Count} {(edited.Deselected.Count == 1 ? "tilt" : "tilts")} deselected");
+            if (parts.Count == 0) return WarpTomoImpact.None;
+            impact = EditTilts(s, edited, by, $"Edited the tilts of {series}: {string.Join(", ", parts)}");
         }
         Publish();
         return impact;

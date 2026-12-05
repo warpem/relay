@@ -71,8 +71,22 @@ public sealed partial class WarpTomoMockWorkerTests
             // The CTF was fitted on MissAlignment's result.
             Assert.Equal(Snapshot(f, s.Name, "miss").TiltAxisOffsetX, metadata.TiltAxisOffsetX);
             Assert.NotEqual(Snapshot(f, s.Name, "align").TiltAxisOffsetX, metadata.TiltAxisOffsetX);
+            // The Series detail's per-tilt results: tiltalign's residual of each kept tilt and the alignment's axis
+            // offsets, MissAlignment's changes, and the CTF fit's defocus with the power spectra kept beside it.
+            var evidence = f.Session.SeriesEvidence(s.Name);
+            var aligned = Snapshot(f, s.Name, "align");
+            Assert.Equal(aligned.TiltAxisOffsetX.Select(v => (double)v), evidence.Alignment.Select(t => t.ShiftXAngstrom));
+            Assert.Equal(aligned.TiltAxisOffsetY.Select(v => (double)v), evidence.Alignment.Select(t => t.ShiftYAngstrom));
+            Assert.All(evidence.Alignment, t => Assert.True(t.Used && t.ResidualNanometer > 0));
+            Assert.Equal(s.AlignedResidualNanometer!.Value, evidence.Alignment.Average(t => t.ResidualNanometer!.Value), 2);
+            Assert.Equal((8, metadata.NTilts), (evidence.Miss.StepsTotal, evidence.Miss.Tilts.Count));
+            Assert.Equal(metadata.NTilts, evidence.Ctf.Count);
+            Assert.All(evidence.Ctf, t => Assert.True(t.DefocusMicrometer > 0));
+            Assert.NotNull(evidence.CtfSeriesPath);
             Assert.True(File.Exists(s.TomogramPath)); Assert.True(File.Exists(s.ThumbnailPath));
             Assert.Equal(Path.Combine(f.Session.SeriesDirectory, TiltSeries.ToReconstructionSlabThumbnailPath(s.Name, 4)), s.ThumbnailPath);
+            var volume = f.Session.Volume(s.TomogramPath);
+            Assert.All(new[] { volume.X, volume.Y, volume.Z }, n => Assert.InRange(n * volume.PixelSizeAngstrom, 256 - volume.PixelSizeAngstrom, 256 + volume.PixelSizeAngstrom));
             // Denoising trains on half-tomograms from frames.
             Assert.True(File.Exists(Path.Combine(f.Session.SeriesDirectory, TiltSeries.ToReconstructionOddPath(s.Name, 4))));
             Assert.True(File.Exists(Path.Combine(f.Session.SeriesDirectory, TiltSeries.ToReconstructionEvenPath(s.Name, 4))));
@@ -280,7 +294,7 @@ public sealed partial class WarpTomoMockWorkerTests
         string successor = f.Session.Series.Single(s => !settled.Members.Contains(s.Name)).Name;
 
         // Within ±1° only the untilted image is left, fewer than the import needs.
-        f.Session.SetTrim(lost, 1);
+        f.Session.Trim(lost, 1);
         await f.UntilAsync(() => f.Session.Series.Single(s => s.Name == lost).State == WarpTomoSeriesState.Failed
                                  && f.Session.Checkpoint is { Phase: WarpTomoCheckpointPhase.Settled, HandednessStale: false } c && c.State.Members.Contains(successor)
                                  && f.Session.Series.Where(s => s.Name != lost).All(Finished), 120);

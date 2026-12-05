@@ -1,0 +1,253 @@
+@using Refund.Services
+@using Refund.Services.Warp
+@using Refund.Services.WarpTomo
+@using Refund.Components.FourierSpace
+@using Refund.Components.MicrographViewer
+@inject FileService Files
+@* Series › Tilts: the contact sheet in angle order with a checkbox per tilt, the high-tilt trim, the selected tilt's
+   image and Motion & CTF spectrum beside the per-tilt scatters, and the draft bar, which applies the edits as a redo
+   from import. *@
+
+@{
+    var import = Session.Settings.Import;
+    var rows = Rows;
+    var selected = rows.FirstOrDefault(r => r.Tilt.Identity == _selected) ?? rows.Where(r => r.Movie != null).MinBy(r => Math.Abs(r.Tilt.AngleDegrees)) ?? rows.FirstOrDefault();
+    double range = WarpTomoSeriesDetailModel.AngleRange(rows.Select(r => (double)r.Tilt.AngleDegrees));
+    bool dirty = Draft.Differs(Series);
+}
+
+<WarpTomoSubTabHead Title="Tilts" Pages="@WarpTomoSeriesDetailModel.Tabs[0].Pages" OpenSetup="OpenSetup">
+    @WarpTomoSeriesDetailModel.TiltsHeading(Series, import)
+</WarpTomoSubTabHead>
+
+<div class="tilt-legend" aria-hidden="true">
+    <span><i class="key used"></i>used</span>
+    @if (WarpTomoSeriesDetailModel.DroppedLegend(rows, import) is { } dropped) { <span><i class="key off"></i><s class="angle auto">±θ</s> @dropped</span> }
+    <span><i class="key off"></i><s class="angle manual">±θ</s> deselected</span>
+    @if (dirty) { <span><i class="key draft"></i>unapplied</span> }
+    @if (rows.Any(r => r.State == WarpTomoTileState.Missing)) { <span><i class="key missing"></i>movie not found</span> }
+</div>
+
+<div class="tilt-strip" role="list" aria-label="Tilts in angle order">
+    @foreach (var row in rows)
+    {
+        var r = row;
+        string angle = WarpTomoSeriesDetailModel.Angle(r.Tilt.AngleDegrees);
+        <div @key="r.Tilt.Identity" role="listitem" class="tilt-tile @StateClass(r) @(r.Changed ? "changed" : null) @(r == selected ? "selected" : null)"
+             title="@TileTitle(r, import)" data-angle="@r.Tilt.AngleDegrees.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture)" @onclick="@(() => _selected = r.Tilt.Identity)">
+            <div class="tile-image">
+                @if (Averaged(r.Movie)) { <img src="@($"{Files.GetUrl(r.Movie.ThumbnailPath)}?v={r.Movie.AverageRevision}")" alt="" loading="lazy" /> }
+                @if (r.State == WarpTomoTileState.Missing) { <span class="tile-mark">missing</span> }
+                else if (r.State == WarpTomoTileState.Pending) { <span class="tile-mark">…</span> }
+                @if (r.Changed) { <i class="tile-dot" aria-hidden="true"></i> }
+            </div>
+            <div class="tile-caption" @onclick:stopPropagation="true">
+                <input type="checkbox" checked="@r.Used" disabled="@(Busy || !CanToggle(r))" title="@ToggleTitle(r)"
+                       aria-label="@($"Use the {angle} tilt")" @onchange="@(e => Toggle(r, e.Value is true))" />
+                <span>@angle</span>
+            </div>
+        </div>
+    }
+</div>
+
+<div class="trim-row">
+    <span class="trim-group">
+        <span class="trim-label" id="@_trimId">Trim high-tilt ends</span>
+        <FluentSlider TValue="int" Min="@TrimMinimum" Max="@MaxAngle" Step="1" Value="@TrimSlider" ValueChanged="@SetTrim" Disabled="Busy" Style="width:180px" aria-labelledby="@_trimId" />
+        <span class="trim-value">keep ±@WarpTomoSeriesDetailModel.Number(TrimShown)°</span>
+        <span class="trim-effect">@TrimEffect(rows) · this series only</span>
+    </span>
+    <button type="button" class="setup-link" @onclick="@(() => OpenSetup.InvokeAsync(WarpTomoSetupPage.Import))">Every series: Maximum tilt angle ›</button>
+</div>
+
+@if (selected != null)
+{
+    bool spectrum = selected.Movie is { } m && double.IsFinite(m.CtfAngstrom) && m.MetadataPath.Length > 0;
+    <div class="tilt-evidence @(spectrum ? "with-spectrum" : null)">
+        <figure class="tilt-preview">
+            <div class="preview-image image-well">
+                @if (Averaged(selected.Movie) && selected.Movie is var movie)
+                {
+                    <MicrographViewer @key="movie.Id" MicrographPath="@movie.AveragePath" PreviewPath="@WarpSession.ExistingPreview(movie.AveragePath)" ResultRevision="movie.AverageRevision" ThumbnailPath="@movie.ThumbnailPath"
+                                      MinWidth="200" MinHeight="200" CanEditParticles="false" CanEditMask="false" CanControlParticleDisplay="false" />
+                }
+                else { <div class="empty-evidence">@(selected.Movie == null ? "Movie not found" : "Waiting for motion correction")</div> }
+            </div>
+            <figcaption>
+                <div class="preview-title"><b>@WarpTomoSeriesDetailModel.Angle(selected.Tilt.AngleDegrees)</b><span>acquired @WarpTomoText.Acquired(selected.Tilt.AcquiredAt == default ? null : selected.Tilt.AcquiredAt)</span></div>
+                <dl class="readings">
+                    <div><dt>Dose before</dt><dd>@WarpTomoSeriesDetailModel.Reading(selected.Imported?.DoseElectronsPerA2, "0.0", " e⁻/Å²")</dd></div>
+                    <div><dt>Motion</dt><dd>@WarpTomoSeriesDetailModel.Reading(selected.Movie?.MotionAngstrom, "0.0", " Å")</dd></div>
+                    <div><dt>CTF fit</dt><dd>@WarpTomoSeriesDetailModel.Reading(selected.Movie?.CtfAngstrom, "0.0", " Å")</dd></div>
+                    <div><dt>Defocus</dt><dd>@WarpTomoSeriesDetailModel.Reading(selected.Movie?.DefocusMicrometer, "0.00", " µm")</dd></div>
+                </dl>
+                @if (LeftOut(selected, import) is { } leftOut) { <p class="left-out">@leftOut</p> }
+                <p class="movie-name" title="@selected.Tilt.MovieName">@selected.Tilt.MovieName</p>
+            </figcaption>
+        </figure>
+        @if (spectrum)
+        {
+            <figure class="tilt-spectrum" aria-label="@($"Motion & CTF spectrum of the {WarpTomoSeriesDetailModel.Angle(selected.Tilt.AngleDegrees)} tilt")">
+                <AmplitudeSpectrumViewer FitWidth="true" @key="selected.Movie.Id" MovieFilePath="@selected.Movie.MetadataPath" ResultRevision="selected.Movie.CtfRevision"
+                                         FittingRangeMin="Session.Settings.MotionAndCtf.CtfLowResolutionAngstrom" FittingRangeMax="Session.Settings.MotionAndCtf.CtfHighResolutionAngstrom" />
+                <figcaption>Motion & CTF of this movie</figcaption>
+            </figure>
+        }
+        <div class="tilt-plots">
+            <WarpTomoTiltPlot Label="Motion" Unit="Å" Sets="@Sets(rows, r => r.Movie?.MotionAngstrom)" Include="0" XMin="-range" XMax="range" Selected="@Key(selected)" OnSelect="Select" Reading="@Read(selected.Movie?.MotionAngstrom, "0.0", "Å")" Empty="Waiting for motion correction" />
+            <WarpTomoTiltPlot Label="CTF fit" Unit="Å" Sets="@Sets(rows, r => r.Movie?.CtfAngstrom)" XMin="-range" XMax="range" Selected="@Key(selected)" OnSelect="Select" Reading="@Read(selected.Movie?.CtfAngstrom, "0.0", "Å")" Empty="Waiting for CTF estimation"
+                              Threshold="@((double?)import.WorstTiltCtfAngstrom)" ThresholdLabel="@(import.WorstTiltCtfAngstrom is { } c ? $"limit {c:0.#} Å" : null)" />
+            <WarpTomoTiltPlot Label="Defocus" Unit="µm" Format="0.00" Sets="@Sets(rows, r => r.Movie?.DefocusMicrometer)" XMin="-range" XMax="range" Selected="@Key(selected)" OnSelect="Select" Reading="@Read(selected.Movie?.DefocusMicrometer, "0.00", "µm")" Empty="Waiting for CTF estimation" />
+            <WarpTomoTiltPlot Label="Dose before" Unit="e⁻/Å²" Sets="@Sets(rows, r => r.Imported?.DoseElectronsPerA2)" Include="0" XMin="-range" XMax="range" Selected="@Key(selected)" OnSelect="Select" Reading="@Read(selected.Imported?.DoseElectronsPerA2, "0.0", "e⁻/Å²")" Empty="Waiting for the import" />
+        </div>
+    </div>
+}
+
+@if (dirty)
+{
+    bool imported = Series.State == WarpTomoSeriesState.Imported || Series.ImportedFingerprint != null;
+    <footer class="draft-actions dirty" role="region" aria-label="Unapplied tilt changes">
+        <div class="draft-line">
+            <b>Unapplied tilt changes</b>
+            <span class="draft-summary">@WarpTomoSeriesDetailModel.DraftText(Series, rows, Draft) · @(imported ? "redo from import" : "applies at import")</span>
+            <span class="spacer"></span>
+            <FluentButton Disabled="Busy" OnClick="@(() => { _confirm = false; return DraftChanged.InvokeAsync(null); })">Revert</FluentButton>
+            @if (Draft.Version != Series.TiltEdits)
+            {
+                <FluentButton Disabled="Busy" Title="The tilts were edited elsewhere since: keep these changes over theirs" OnClick="KeepMine">Keep mine</FluentButton>
+            }
+            else if (!_confirm)
+            {
+                <FluentButton Appearance="ButtonAppearance.Primary" Disabled="Busy" OnClick="@(() => { if (imported) { _confirm = true; _impact = Impact(); return Task.CompletedTask; } return Apply(); })">Apply…</FluentButton>
+            }
+        </div>
+        @if (Draft.Version != Series.TiltEdits) { <p class="draft-stale" role="status">The tilts were edited elsewhere since</p> }
+        @if (_confirm)
+        {
+            <div class="draft-confirm" role="dialog" aria-label="Redo from import">
+                <span>@(_impact ?? "Redoes the series from Import") · current results stay until replaced@(Running ? "" : " · runs at the next start")</span>
+                <span class="spacer"></span>
+                <FluentButton Appearance="ButtonAppearance.Subtle" OnClick="@(() => _confirm = false)">Back</FluentButton>
+                <FluentButton Appearance="ButtonAppearance.Primary" Disabled="Busy" OnClick="Apply">Redo from import</FluentButton>
+            </div>
+        }
+    </footer>
+}
+
+@code {
+    [Parameter, EditorRequired] public WarpTomoSession Session { get; set; }
+    [Parameter, EditorRequired] public WarpTomoSeries Series { get; set; }
+    /// <summary>The tilt movie of each of the series' mdoc tilts, in mdoc order; null where it has none.</summary>
+    [Parameter, EditorRequired] public IReadOnlyList<WarpTomoTilt> Movies { get; set; }
+    /// <summary>The series' unapplied tilt edits; its applied tilts when there are none.</summary>
+    [Parameter, EditorRequired] public WarpTomoTiltDraft Draft { get; set; }
+    /// <summary>A new draft, or null to drop it.</summary>
+    [Parameter] public EventCallback<WarpTomoTiltDraft> DraftChanged { get; set; }
+    [Parameter, EditorRequired] public WarpTomoSeriesDetail.SeriesCommands Commands { get; set; }
+    [Parameter, EditorRequired] public Func<Func<Task>, Task> Run { get; set; }
+    [Parameter] public EventCallback<WarpTomoSetupPage> OpenSetup { get; set; }
+    [Parameter] public bool Busy { get; set; }
+    [Parameter] public bool Running { get; set; }
+
+    private WarpTomoTiltIdentity? _selected;
+    private bool _confirm;
+    // What applying the draft does, computed when Apply is pressed, not while rendering.
+    private string _impact;
+    private readonly string _trimId = $"trim-{Guid.NewGuid():N}";
+    protected override void OnParametersSet()
+    {
+        if (!Draft.Differs(Series) || Draft.Version != Series.TiltEdits) _confirm = false;
+    }
+
+    private IReadOnlyList<WarpTomoTiltRow> Rows => WarpTomoSeriesDetailModel.Rows(Series, Movies, Draft);
+
+    private int MaxAngle => (int)Math.Ceiling(Series.Tilts.Select(t => Math.Abs(t.AngleDegrees)).DefaultIfEmpty(60).Max());
+    private int TrimMinimum => Math.Min(MaxAngle, 10);
+    private decimal TrimShown => Draft.TrimDegrees ?? MaxAngle;
+    private int TrimSlider => (int)Math.Round(TrimShown);
+
+    private static string StateClass(WarpTomoTiltRow r) => r.State switch
+    {
+        WarpTomoTileState.Excluded => "auto",
+        WarpTomoTileState.Deselected => "manual",
+        WarpTomoTileState.Missing => "missing",
+        WarpTomoTileState.Pending => "processing",
+        _ => "used"
+    };
+
+    /// <summary>A trimmed tilt is used again by widening the trim; one left out by a filter or its movie can't be ticked.</summary>
+    private static bool CanToggle(WarpTomoTiltRow r) => !r.Trimmed && r.State is WarpTomoTileState.Used or WarpTomoTileState.Pending or WarpTomoTileState.Deselected;
+    private static string ToggleTitle(WarpTomoTiltRow r) => r.Trimmed ? "Beyond the trim: widen it to use this tilt" : null;
+
+    private static string TileTitle(WarpTomoTiltRow r, WarpTomoImport import)
+    {
+        var parts = new List<string> { WarpTomoSeriesDetailModel.Angle(r.Tilt.AngleDegrees) };
+        if (r.Movie is { } m)
+        {
+            if (double.IsFinite(m.MotionAngstrom)) parts.Add($"motion {m.MotionAngstrom:0.0} Å");
+            if (double.IsFinite(m.CtfAngstrom)) parts.Add($"CTF fit {m.CtfAngstrom:0.0} Å");
+        }
+        if (r.State == WarpTomoTileState.Deselected) parts.Add(r.Trimmed ? "beyond the trim" : "deselected");
+        else if (r.Reason is { } reason) parts.Add("left out: " + WarpTomoSeriesDetailModel.ReasonText(reason, import));
+        else if (r.State == WarpTomoTileState.Pending) parts.Add("in Motion & CTF");
+        if (r.Changed) parts.Add("not applied");
+        return string.Join(" · ", parts);
+    }
+
+    private Task Toggle(WarpTomoTiltRow r, bool use)
+    {
+        var draft = new WarpTomoTiltDraft { Deselected = [.. Draft.Deselected], TrimDegrees = Draft.TrimDegrees, Version = Draft.Version };
+        if (use) draft.Deselected.Remove(r.Tilt.Identity); else draft.Deselected.Add(r.Tilt.Identity);
+        return Changed(draft);
+    }
+
+    private Task SetTrim(int keep)
+    {
+        // The slider moves in whole degrees: one not moved keeps a finer trim as it is.
+        if (keep == TrimSlider) return Task.CompletedTask;
+        var draft = new WarpTomoTiltDraft { Deselected = [.. Draft.Deselected], TrimDegrees = keep >= MaxAngle ? null : keep, Version = Draft.Version };
+        return Changed(draft);
+    }
+
+    private Task KeepMine() => Changed(new WarpTomoTiltDraft { Deselected = [.. Draft.Deselected], TrimDegrees = Draft.TrimDegrees, Version = Series.TiltEdits });
+
+    private Task Changed(WarpTomoTiltDraft draft) => DraftChanged.InvokeAsync(draft.Differs(Series) ? draft : null);
+
+    private static string TrimEffect(IReadOnlyList<WarpTomoTiltRow> rows)
+    {
+        int beyond = rows.Count(r => r.Trimmed);
+        return beyond == 0 ? "no tilts beyond" : $"{beyond} {(beyond == 1 ? "tilt" : "tilts")} beyond";
+    }
+
+    private string Impact()
+    {
+        try { return WarpTomoSetupModel.ImpactSentence(Commands.EditImpact(Series, Draft)); }
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException) { return null; }
+    }
+
+    private static bool Averaged(WarpTomoTilt movie) => movie != null && movie.Completed.ContainsKey("average") && movie.AveragePath.Length > 0;
+
+    private static string LeftOut(WarpTomoTiltRow r, WarpTomoImport import) => r.State switch
+    {
+        WarpTomoTileState.Deselected => r.Trimmed ? "Beyond the trim" : "Deselected",
+        WarpTomoTileState.Excluded when r.Reason is { } reason => "Left out: " + WarpTomoSeriesDetailModel.ReasonText(reason, import),
+        _ => null
+    };
+
+    private Task Apply()
+    {
+        var draft = Draft; var series = Series; _confirm = false;
+        return Run(async () =>
+        {
+            await Commands.EditTilts(series, draft);
+            await DraftChanged.InvokeAsync(null);
+        });
+    }
+
+    private int? Key(WarpTomoTiltRow r) => r == null ? null : Rows.ToList().IndexOf(r);
+    private void Select(int index) { var rows = Rows; if (index >= 0 && index < rows.Count) _selected = rows[index].Tilt.Identity; }
+
+    private static IReadOnlyList<WarpTomoTiltPlot.Set> Sets(IReadOnlyList<WarpTomoTiltRow> rows, Func<WarpTomoTiltRow, double?> value) => WarpTomoSeriesDetailModel.TiltSets(rows, value);
+
+    private static string Read(double? value, string format, string unit) => value is { } v && double.IsFinite(v) ? $"{v.ToString(format)} {unit}" : null;
+}

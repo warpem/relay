@@ -37,6 +37,17 @@ public class Particle
         Angles = angles;
         Score = score;
     }
+
+    /// <summary>
+    /// The voxel position of a position given as a fraction of the volume's extent along each axis, as template matching writes it.
+    /// </summary>
+    public static float3 FromFraction(float3 fraction, int3 dims) => fraction * new float3(dims);
+
+    /// <summary>
+    /// Euler angles with rot in [-180, 180) and tilt in [0, 180), the ranges the viewer's histograms and filters expect.
+    /// </summary>
+    public static float3 WrapAngles(float3 angles) =>
+        new(((angles.X % 360f) + 540f) % 360f - 180f, ((angles.Y % 180f) + 180f) % 180f, angles.Z);
 }
 
 /// <summary>

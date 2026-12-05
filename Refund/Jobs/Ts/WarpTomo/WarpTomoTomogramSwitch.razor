@@ -1,0 +1,18 @@
+@using Refund.Services.WarpTomo
+@* Raw or denoised: which of the series' tomograms the viewer shows. *@
+
+@if (Series.DenoisedTomogramPath.Length > 0 || WarpTomoText.Status(Series, "denoise") != WarpTomoStageStatus.Off)
+{
+    bool has = Series.DenoisedTomogramPath.Length > 0, shown = Denoised && has;
+    <div class="segmented" role="group" aria-label="Tomogram">
+        <FluentButton Class="@(!shown ? "selected" : null)" Appearance="ButtonAppearance.Subtle" aria-pressed="@(!shown ? "true" : "false")" OnClick="@(() => DenoisedChanged.InvokeAsync(false))">Raw</FluentButton>
+        <FluentButton Class="@(shown ? "selected" : null)" Appearance="ButtonAppearance.Subtle" aria-pressed="@(shown ? "true" : "false")" Disabled="@(!has)"
+                      Title="@(has ? $"Denoised with v{Series.DenoiseModel}" : "Not denoised yet")" OnClick="@(() => DenoisedChanged.InvokeAsync(true))">Denoised@(has ? $" v{Series.DenoiseModel}" : "")</FluentButton>
+    </div>
+}
+
+@code {
+    [Parameter, EditorRequired] public WarpTomoSeries Series { get; set; }
+    [Parameter] public bool Denoised { get; set; }
+    [Parameter] public EventCallback<bool> DenoisedChanged { get; set; }
+}

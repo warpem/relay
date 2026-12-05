@@ -273,7 +273,7 @@ public sealed partial class WarpTomoMockWorkerTests
 
         // A trim imports the series anew, and every stage of it is made again.
         var before = Named(f, "B").Completed;
-        var trim = await dm.TrimWarpTomoSeries(user, job, "B", 30);
+        var trim = await dm.EditWarpTomoTilts(user, job, "B", Named(f, "B").TiltEdits, Named(f, "B").Deselected, 30);
         Assert.Equal(["import", "stack", "align", "miss", "ctf", "reconstruct", "thumbnail"], Stages(trim));
         Assert.Equal(1, trim.ReplacedSeries);
         await f.UntilAsync(() => Finished(Named(f, "B")) && Named(f, "B").ImportedTilts.Count(t => t.Excluded == null) == 3, 120);

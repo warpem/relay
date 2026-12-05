@@ -251,7 +251,7 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
     {
         lock (_sync)
         {
-            _publishVersion++;
+            Interlocked.Increment(ref _publishVersion);
             CountChangedRows(); PublishRows(); if (DateTime.UtcNow - _setupAt > SetupRefreshInterval) PublishSetup();
             var claimed = ClaimedTasks().GroupBy(x => x.Lane).ToDictionary(g => g.Key, g => g.Count());
             _laneTasks = _dispatchers.ToImmutableDictionary(d => d.Key, d => (d.Value.InFlight.Count - claimed.GetValueOrDefault(d.Key), claimed.GetValueOrDefault(d.Key)));

@@ -1,0 +1,173 @@
+@* One per-tilt reading against the tilt angle: a compact SVG scatter in the look of the trend tracks (metric name,
+   unit and the selected reading on the label row; three y ticks; a shared angle axis). Points come in sets with their
+   own look (used, excluded, unapplied, a reference); one point can be selected and a click selects one. A threshold
+   line marks a filter limit. *@
+
+<figure class="tilt-plot @Class" style="--plot-height:@(Height)px">
+    <figcaption class="track-label">
+        <span class="metric-name">@Label@if (Unit != null) { <span class="unit">(@Unit)</span> }</span>
+        @if (Reading != null) { <span class="selected-reading" title="Selected tilt">@Reading</span> }
+        @if (Legend != null) { <span class="plot-legend">@Legend</span> }
+        else if (Keys is { Count: > 0 })
+        {
+            <span class="plot-legend plot-keys">
+                @foreach (var k in Keys) { <span><i class="key @k.Class @(k.Shape == "square" ? "square" : null)"></i>@k.Label</span> }
+            </span>
+        }
+    </figcaption>
+    @if (!HasData)
+    {
+        <div class="plot-empty" style="height:@(Height)px">@(Empty ?? "No readings yet")</div>
+    }
+    else
+    {
+        var (lo, hi) = Range();
+        var ticks = Ticks(lo, hi);
+        <div class="plot-body">
+            <div class="y-ticks" aria-hidden="true" style="height:@(Height)px">
+                @foreach (var tick in ticks)
+                {
+                    <span class="@(tick == Threshold ? "threshold-tick" : null)" style="top:@F(Y(tick, lo, hi))px">@TickText(tick, ticks)</span>
+                }
+            </div>
+            <svg class="plot" width="100%" height="@Height" role="img" aria-label="@($"{Label} per tilt")">
+                @foreach (var tick in ticks.Where(t => t != Threshold))
+                {
+                    <line class="grid" x1="0" x2="100%" y1="@F(Y(tick, lo, hi))" y2="@F(Y(tick, lo, hi))" />
+                }
+                <line class="zero" x1="@X(0)" x2="@X(0)" y1="0" y2="@Height" />
+                @if (Threshold is { } t && t >= lo && t <= hi)
+                {
+                    <line class="threshold" x1="0" x2="100%" y1="@F(Y(t, lo, hi))" y2="@F(Y(t, lo, hi))" />
+                    @if (ThresholdLabel != null) { @SvgText("fill:var(--w-bad);font-size:calc(var(--w-text-s) - 1px)", "99%", Y(t, lo, hi) - 4, "end", ThresholdLabel) }
+                }
+                @if (Selected is { } sel && Sets.SelectMany(s => s.Points).FirstOrDefault(p => p.Key == sel) is { } sp)
+                {
+                    <line class="selected-rule" x1="@X(sp.X)" x2="@X(sp.X)" y1="0" y2="@Height" />
+                }
+                @foreach (var set in Sets)
+                {
+                    foreach (var p in set.Points)
+                    {
+                        if (p.Y is not { } v) continue;
+                        double y = Y(Math.Clamp(v, lo, hi), lo, hi);
+                        bool isSel = p.Key == Selected;
+                        string ptClass = $"pt {set.Class} {(isSel ? "sel" : null)} {(v > hi || v < lo ? "clipped" : null)}";
+                        string tip = p.Title ?? $"{p.X:+0;−0;0}° · {v.ToString(Format)}{(Unit != null ? " " + Unit : "")}";
+                        @if (set.Shape == "square")
+                        {
+                            @* A second series reads apart from the first by shape, not by colour alone; a nested svg at the
+                               point's x (a percentage) keeps the square's size. *@
+                            double half = isSel ? 4 : 2.8;
+                            <svg x="@X(p.X)" y="@F(y)" width="1" height="1" overflow="visible">
+                                <rect class="@ptClass" x="@F(-half)" y="@F(-half)" width="@F(2 * half)" height="@F(2 * half)"
+                                      @onclick="@(() => OnSelect.InvokeAsync(p.Key))"><title>@tip</title></rect>
+                            </svg>
+                        }
+                        else
+                        {
+                            <circle class="@ptClass" cx="@X(p.X)" cy="@F(y)" r="@F(isSel ? 4.5 : 3)"
+                                    @onclick="@(() => OnSelect.InvokeAsync(p.Key))"><title>@tip</title></circle>
+                        }
+                    }
+                }
+            </svg>
+        </div>
+        <div class="x-ticks" aria-hidden="true"><span>@($"{XMin:+0;−0;0}°")</span><span>0°</span><span>@($"{XMax:+0;−0;0}°")</span></div>
+    }
+</figure>
+
+@code {
+    public sealed record Point(double X, double? Y, int Key, string Title = null);
+    /// <summary>One set of points; <paramref name="Shape"/> "square" draws squares instead of circles.</summary>
+    public sealed record Set(string Class, IReadOnlyList<Point> Points, string Shape = null);
+
+    [Parameter, EditorRequired] public string Label { get; set; }
+    [Parameter] public string Unit { get; set; }
+    [Parameter, EditorRequired] public IReadOnlyList<Set> Sets { get; set; } = [];
+    [Parameter] public double? YMin { get; set; }
+    [Parameter] public double? YMax { get; set; }
+    /// <summary>Always include this value in the y range (a threshold, zero).</summary>
+    [Parameter] public double? Include { get; set; }
+    [Parameter] public double? Threshold { get; set; }
+    [Parameter] public string ThresholdLabel { get; set; }
+    [Parameter] public int? Selected { get; set; }
+    [Parameter] public EventCallback<int> OnSelect { get; set; }
+    [Parameter] public double XMin { get; set; } = -60;
+    [Parameter] public double XMax { get; set; } = 60;
+    [Parameter] public int Height { get; set; } = 88;
+    [Parameter] public string Format { get; set; } = "0.0";
+    [Parameter] public string Reading { get; set; }
+    [Parameter] public RenderFragment Legend { get; set; }
+    /// <summary>A small legend drawn from the sets' looks: (set class, label, shape) per key.</summary>
+    [Parameter] public IReadOnlyList<(string Class, string Label, string Shape)> Keys { get; set; }
+    [Parameter] public string Empty { get; set; }
+    [Parameter] public string Class { get; set; }
+
+    private bool HasData => Sets.Any(s => s.Points.Any(p => p.Y.HasValue));
+
+    /// <summary>Round ticks (a 1/2/5 step, about three of them) inside the range, and one at the threshold, so a filter's limit reads at its own value.</summary>
+    private List<double> Ticks(double lo, double hi)
+    {
+        double raw = (hi - lo) / 2.5, mag = Math.Pow(10, Math.Floor(Math.Log10(raw))), f = raw / mag;
+        double step = (f < 1.5 ? 1 : f < 3 ? 2 : f < 7 ? 5 : 10) * mag;
+        var ticks = new List<double>();
+        for (double v = Math.Ceiling(lo / step - 1e-9) * step; v <= hi + 1e-9; v += step) ticks.Add(Math.Round(v, 6) + 0.0);
+        // A range rounded out to a smaller step (−4 … 4 in steps of 2) can leave a single tick at this step: take the
+        // next smaller round step until there are at least three.
+        for (int guard = 0; ticks.Count < 3 && guard < 4; guard++)
+        {
+            double m = Math.Pow(10, Math.Floor(Math.Log10(step) + 1e-9)), g = step / m;
+            step = (g > 4.5 ? 2 : g > 1.5 ? 1 : 0.5) * m;
+            ticks.Clear();
+            for (double v = Math.Ceiling(lo / step - 1e-9) * step; v <= hi + 1e-9; v += step) ticks.Add(Math.Round(v, 6) + 0.0);
+        }
+        if (Threshold is { } t && t >= lo && t <= hi)
+        {
+            ticks.RemoveAll(v => Math.Abs(v - t) < step * 0.45);
+            ticks.Add(t);
+        }
+        return ticks.OrderBy(v => v).ToList();
+    }
+
+    /// <summary>A tick label with as many decimals as the step needs (15, 10, 5; 3.80, 3.60), and a real minus sign.</summary>
+    private string TickText(double tick, List<double> ticks)
+    {
+        double step = ticks.Count > 1 ? ticks.Zip(ticks.Skip(1), (a, b) => b - a).Where(d => d > 1e-9).DefaultIfEmpty(1).Min() : 1;
+        string format = tick == Threshold ? Format : step >= 0.999 ? "0" : step >= 0.0999 ? "0.0" : "0.00";
+        return tick.ToString(format).Replace("-", "−");
+    }
+
+    private (double Lo, double Hi) Range()
+    {
+        var values = Sets.SelectMany(s => s.Points).Where(p => p.Y.HasValue && double.IsFinite(p.Y.Value)).Select(p => p.Y.Value).ToList();
+        if (Include is { } inc) values.Add(inc);
+        if (Threshold is { } t) values.Add(t);
+        double lo = YMin ?? values.Min(), hi = YMax ?? values.Max();
+        if (hi - lo < 1e-6) { lo -= 0.5; hi += 0.5; }
+        else if (YMin == null || YMax == null)
+        {
+            double pad = (hi - lo) * 0.06;
+            if (YMin == null) lo = values.Min() >= 0 ? Math.Max(0, lo - pad) : lo - pad;
+            if (YMax == null) hi += pad;
+        }
+        // Extend to round values, so the lowest and highest ticks sit on the frame.
+        double raw = (hi - lo) / 2.5, mag = Math.Pow(10, Math.Floor(Math.Log10(raw))), f = raw / mag;
+        double step = (f < 1.5 ? 1 : f < 3 ? 2 : f < 7 ? 5 : 10) * mag;
+        if (YMin == null) lo = Math.Floor(lo / step + 1e-9) * step;
+        if (YMax == null) hi = Math.Ceiling(hi / step - 1e-9) * step;
+        if (values.Min() >= 0) lo = Math.Max(0, lo);
+        return (lo, hi);
+    }
+
+    /// <summary>An SVG &lt;text&gt; (Razor reads a literal &lt;text&gt; tag inside code as its own). Markup gets no scoped
+    /// CSS, so its look comes inline.</summary>
+    public static MarkupString SvgText(string style, string x, double y, string anchor, string content) =>
+        new($"<text style=\"{style}\" x=\"{x}\" y=\"{F(y)}\" text-anchor=\"{anchor}\">{System.Net.WebUtility.HtmlEncode(content)}</text>");
+
+    // Points sit 2 % in from each edge, so the ±60° tilts aren't cut by the frame.
+    private string X(double x) => F(2 + 96 * (x - XMin) / (XMax - XMin)) + "%";
+    /// <summary>An SVG or CSS coordinate, written the same in every culture.</summary>
+    private static string F(double v) => WarpTomoTrendPlot.F(v);
+    private double Y(double v, double lo, double hi) => Math.Round(5 + (Height - 10) * (1 - (v - lo) / (hi - lo)), 2);
+}

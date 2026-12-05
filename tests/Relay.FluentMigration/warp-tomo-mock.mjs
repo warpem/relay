@@ -339,6 +339,198 @@ async function overviewBeforeStart() {
     await tab('Setup');
 }
 
+// The Series detail's sub-tabs for the selected series: each shows its viewer; a step opens its sub-tab.
+const detailPane = () => page.locator('.series-detail');
+const subTab = async id => {
+    await detailPane().locator(`.sub-tab[data-tab="${id}"]`).click();
+    await detailPane().locator(`.sub-tab.selected[data-tab="${id}"]`).waitFor();
+};
+const historyRuns = () => detailPane().locator('.history-table tbody tr').evaluateAll(rows => rows.map(r => ({
+    stages: r.cells[0]?.textContent.trim(), attempt: Number(r.cells[2]?.textContent.trim()), outcome: r.cells[6]?.textContent.trim().split(' ')[0], detail: r.cells[7]?.textContent.trim()
+})).filter(r => r.stages));
+async function seriesSubTabs(name) {
+    const d = detailPane();
+    const errorsBefore = errors.length;
+
+    await subTab('tilts');
+    await d.locator('.tilt-strip .tilt-tile').first().waitFor();
+    assert.ok(await d.locator('.tilt-strip .tilt-tile.used').count() >= 3, 'Fewer than three used tilts');
+    await d.locator('.tilt-preview .micrograph-viewer-container').waitFor({ timeout: 30000 });
+    await d.locator('.tilt-spectrum canvas').first().waitFor({ timeout: 30000 });
+    assert.equal(await d.locator('.tilt-plots svg').count(), 4);
+    // A used tilt is a used point: the selected tile's angle is among the Motion plot's used points.
+    assert.ok(await d.locator('.tilt-plots circle.used, .tilt-plots .used circle').count() > 0, 'No used points in the tilt plots');
+    const tiltsHead = (await d.locator('.sub-head .sub-summary').first().innerText()).trim();
+    assert.match(tiltsHead, /^\d+ of \d+ tilts used( · \d+ (dropped by the [a-zA-Z ]+ filter|deselected))*$/);
+    assert.match(await d.locator('.trim-effect').innerText(), / · this series only$/);
+    await d.locator('button.setup-link', { hasText: /^Every series: Maximum tilt angle ›$/ }).waitFor();
+    console.log(`PASS: Tilts shows ${await d.locator('.tilt-strip .tilt-tile').count()} tiles, the micrograph, its spectrum and 4 plots: "${tiltsHead}"`);
+
+    // The TS CTF step opens its sub-tab; the slider moves the shown tilt and the spectrum follows.
+    await d.locator('.stage-step', { hasText: /^TS CTF$/ }).click();
+    await d.locator('.sub-tab.selected[data-tab="tsctf"]').waitFor();
+    assert.equal(await d.locator('.stage-step.current').innerText().then(t => t.trim()), 'TS CTF');
+    await d.locator('.spectrum-view canvas').first().waitFor({ timeout: 30000 });
+    const label = () => d.locator('.tilt-slider .tilt-label').innerText();
+    const before = await label();
+    const track = await d.locator('.tilt-slider fluent-slider').boundingBox();
+    await page.mouse.click(track.x + track.width * 0.9, track.y + track.height / 2);
+    await page.waitForFunction(b => document.querySelector('.series-detail .tilt-slider .tilt-label')?.textContent.trim() !== b.trim(), before, { timeout: 10000 });
+    const after = await label();
+    await d.locator('.spectrum-view canvas').first().waitFor({ timeout: 30000 });
+    await button(d.locator('.spectrum-controls'), 'Tilt CTF').click();
+    await d.locator('.spectrum-controls fluent-button.selected', { hasText: 'Tilt CTF' }).waitFor();
+    await d.locator('.spectrum-view canvas').first().waitFor({ timeout: 30000 });
+    assert.equal(await label(), after, 'Switching the fit moved the tilt');
+    assert.match(after, / · tilt \d+ of \d+ used$/);
+    const reading = async term => (await d.locator('dl.readings div', { has: page.locator('dt', { hasText: new RegExp(`^${term}$`) }) }).locator('dd').innerText()).trim();
+    assert.match(await reading('Astigmatism'), /^(—|\d+\.\d{3} µm( at -?\d+°)?)$/);
+    assert.match(await reading('Dose before'), /^\d+\.\d e⁻\/Å²$/);
+    await button(d.locator('.spectrum-controls'), 'TS CTF').click();
+    await shot('detail-tsctf');
+    console.log(`PASS: the TS CTF slider moved from "${before}" to "${after}" and the spectrum switched to the tilt's own fit and back`);
+
+    await subTab('alignment');
+    await d.locator('.alignment-grid').waitFor();
+    const points = label => page.evaluate(l => [...document.querySelectorAll('.series-detail .tilt-plot')]
+        .find(p => p.querySelector('.metric-name')?.textContent.startsWith(l))?.querySelectorAll('.pt').length ?? 0, label);
+    await page.waitForFunction(() => [...document.querySelectorAll('.series-detail .tilt-plot')].some(p => /^Residual per tilt/.test(p.querySelector('.metric-name')?.textContent) && p.querySelector('.pt')), null, { timeout: 30000 });
+    const residuals = await points('Residual per tilt'), offsets = await points('Axis offset per tilt');
+    // X and Y each have a point per kept tilt.
+    assert.equal(offsets, 2 * residuals, `${offsets} axis offset points for ${residuals} residuals`);
+    await shot('detail-alignment');
+    console.log(`PASS: Alignment draws ${residuals} residuals per tilt and ${offsets} X/Y axis offsets`);
+
+    await subTab('tomogram');
+    const viewer = d.locator('.slab-viewer > div[id]');
+    await viewer.waitFor({ timeout: 30000 });
+    await d.locator('.slab-viewer canvas').first().waitFor({ timeout: 30000 });
+    // Raw or denoised, once the denoiser made one.
+    await page.waitForFunction(() => {
+        const b = [...document.querySelectorAll('.series-detail .tomogram-grid .segmented fluent-button')].find(x => /^Denoised/.test(x.textContent.trim()));
+        return b && !b.hasAttribute('disabled');
+    }, null, { timeout: 300000 });
+    const shown = async () => (await d.locator('.tomogram-grid .segmented fluent-button.selected').innerText()).trim();
+    const firstId = await viewer.getAttribute('id');
+    const first = await shown();
+    await button(d.locator('.tomogram-grid .segmented'), first.startsWith('Raw') ? 'Denoised v\\d+' : 'Raw').click();
+    await page.waitForFunction(id => { const v = document.querySelector('.series-detail .slab-viewer > div[id]'); return v && v.id !== id && v.querySelector('canvas'); }, firstId, { timeout: 30000 });
+    const second = await shown();
+    assert.notEqual(second, first);
+    await page.waitForFunction(() => /^Shown at [\d.]+ Å\/px$/.test(document.querySelector('.series-detail .shown-at')?.textContent.trim() ?? ''), null, { timeout: 30000 });
+    await shot('detail-tomogram');
+    console.log(`PASS: the tomogram viewer switched from ${first} to ${second}`);
+
+    await subTab('picking');
+    await page.waitForFunction(() => document.querySelector('.series-detail .score-side svg, .series-detail .score-empty'), null, { timeout: 30000 });
+    const waits = await d.locator('.bounds-wait').count();
+    if (waits) assert.equal((await d.locator('.bounds-wait').innerText()).trim(), 'Picks wait for score bounds');
+    else await d.locator('.pick-view .slab-viewer canvas').first().waitFor({ timeout: 30000 });
+    await shot('detail-picking');
+    console.log(`PASS: Picking shows the score histogram${waits ? ' and waits for score bounds' : ' beside the picks within the bounds'}`);
+
+    await subTab('history');
+    const runs = await historyRuns();
+    assert.ok(runs.some(r => r.stages === 'Import' && r.outcome === 'done'), 'No import in the history');
+    assert.ok(runs.some(r => r.stages === 'Alignment' && r.outcome === 'done'), 'No alignment in the history');
+    console.log(`PASS: History lists ${runs.length} runs: ${[...new Set(runs.map(r => r.stages))].join(' | ')}`);
+    assert.deepEqual(errors.slice(errorsBefore), [], 'The sub-tabs raised page errors');
+    console.log('PASS: every sub-tab rendered without page errors');
+}
+
+// Alignment, Tomogram, the next series and back: the first series' Alignment shows its own residuals again.
+async function evidenceRoundTrip() {
+    const d = detailPane();
+    const title = async () => (await d.locator('.series-title').innerText()).trim();
+    const residualTips = async () => {
+        await page.waitForFunction(() => [...document.querySelectorAll('.series-detail .tilt-plot')].some(p => /^Residual per tilt/.test(p.querySelector('.metric-name')?.textContent) && p.querySelector('.pt')), null, { timeout: 30000 });
+        return page.evaluate(() => [...[...document.querySelectorAll('.series-detail .tilt-plot')].find(p => /^Residual per tilt/.test(p.querySelector('.metric-name')?.textContent)).querySelectorAll('.pt title')].map(t => t.textContent));
+    };
+    await subTab('alignment');
+    const first = await title(), tips = await residualTips();
+    await subTab('tomogram');
+    await d.locator('fluent-button[title="Next series in the table"]').click();
+    await page.waitForFunction(n => document.querySelector('.series-detail .series-title')?.textContent.trim() !== n, first, { timeout: 10000 });
+    const next = await title();
+    await d.locator('fluent-button[title="Previous series in the table"]').click();
+    await page.waitForFunction(n => document.querySelector('.series-detail .series-title')?.textContent.trim() === n, first, { timeout: 10000 });
+    await subTab('alignment');
+    assert.deepEqual(await residualTips(), tips, `${first}'s residuals differ after visiting ${next}`);
+    console.log(`PASS: ${first} → Tomogram → ${next} → ${first} → Alignment shows ${first}'s ${tips.length} residuals again`);
+}
+
+// A deselected tilt drafts amber, Apply confirms the redo from import, and the series is imported anew without it;
+// ticked again and applied, it is used again.
+async function tiltDraft(name) {
+    const d = detailPane();
+    await subTab('history');
+    const imports = async () => (await historyRuns()).filter(r => r.stages === 'Import').length;
+    const importsBefore = await imports();
+    await subTab('tilts');
+    const usedLine = async () => Number((await d.locator('.sub-head .sub-summary').first().innerText()).match(/^(\d+) of/)?.[1]);
+    const usedBefore = await usedLine();
+    // The tilt with the largest angle among the used ones.
+    const tiles = d.locator('.tilt-strip .tilt-tile.used');
+    const angles = await tiles.evaluateAll(t => t.map(x => Number(x.dataset.angle)));
+    const angle = angles.reduce((a, b) => Math.abs(b) > Math.abs(a) ? b : a);
+    const tile = () => d.locator(`.tilt-strip .tilt-tile[data-angle="${angle}"]`);
+    await tile().locator('input[type=checkbox]').uncheck();
+    await d.locator('.draft-actions.dirty').waitFor();
+    assert.match(await tile().getAttribute('class'), /\bmanual\b.*\bchanged\b|\bchanged\b.*\bmanual\b/);
+    // Never darkened: the draft and the deselection show in the frame alone.
+    const look = await tile().evaluate(t => [t, t.querySelector('img')].filter(Boolean).map(e => `${getComputedStyle(e).filter}/${getComputedStyle(e).opacity}`));
+    assert.ok(look.every(l => l === 'none/1'), `The deselected tile is darkened: ${look}`);
+    const frames = await page.evaluate(() => Object.fromEntries(['used', 'manual.changed'].map(c =>
+        [c, getComputedStyle(document.querySelector(`.series-detail .tilt-tile.${c} .tile-image`), '::after').boxShadow])));
+    assert.ok(frames.used !== 'none' && frames['manual.changed'] !== 'none' && frames.used !== frames['manual.changed'], `The draft tile is framed as a used one: ${JSON.stringify(frames)}`);
+    assert.equal(await d.locator('.sub-tab[data-tab="tilts"] .mark-draft').count(), 1, 'The Tilts sub-tab has no draft mark');
+    assert.match(await d.locator('.draft-summary').innerText(), new RegExp(`^Deselect [+−]?${Math.abs(angle)}° → ${usedBefore - 1} of \\d+ used · redo from import$`));
+    await shot('detail-tilt-draft');
+    await button(d.locator('.draft-actions'), 'Apply…').click();
+    const confirm = await d.locator('.draft-confirm').innerText();
+    assert.match(confirm, /^Redoes 1 series from Import\b.* · current results stay until replaced/);
+    console.log(`PASS: the deselected ${angle}° tilt drafts amber; Apply asks "${confirm.split('\n')[0]}"`);
+    await button(d.locator('.draft-confirm'), 'Redo from import').click();
+    await d.locator('.draft-actions').waitFor({ state: 'detached' });
+    await page.waitForFunction(n => /^(\d+) of/.exec(document.querySelector('.series-detail .sub-head .sub-summary')?.textContent.trim() ?? '')?.[1] == n, usedBefore - 1, { timeout: 120000 });
+    assert.match(await tile().getAttribute('class'), /\bmanual\b/);
+    assert.doesNotMatch(await tile().getAttribute('class'), /\bchanged\b/);
+    await subTab('history');
+    await page.waitForFunction(n => [...document.querySelectorAll('.series-detail .history-table tbody tr')].filter(r => r.cells[0]?.textContent.trim() === 'Import').length > n, importsBefore, { timeout: 120000 });
+    console.log(`PASS: ${name} was imported anew with ${usedBefore - 1} tilts`);
+
+    await subTab('tilts');
+    await tile().locator('input[type=checkbox]').check();
+    assert.match(await d.locator('.draft-summary').innerText(), new RegExp(`^Use again [+−]?${Math.abs(angle)}° → ${usedBefore} of`));
+    await button(d.locator('.draft-actions'), 'Apply…').click();
+    await button(d.locator('.draft-confirm'), 'Redo from import').click();
+    await page.waitForFunction(n => /^(\d+) of/.exec(document.querySelector('.series-detail .sub-head .sub-summary')?.textContent.trim() ?? '')?.[1] == n, usedBefore, { timeout: 120000 });
+    await page.waitForFunction(() => [...document.querySelectorAll('.series-detail .stage-step')].some(s => s.title === 'Reconstruction · done'), null, { timeout: 300000 });
+    console.log(`PASS: the ${angle}° tilt is used again and ${name} reconstructed`);
+}
+
+// At 400 px every sub-tab fits: nothing scrolls sideways and the sub-tab's body stays on screen.
+async function subTabsNarrow(label, mode) {
+    for (const id of ['tilts', 'alignment', 'tsctf', 'tomogram', 'picking', 'history']) {
+        await subTab(id);
+        await page.waitForTimeout(500);
+        await fitsNarrow(`${label} ${id}`, ['.sub-tabs', '.sub-tab-body .sub-head']);
+        const cut = await page.evaluate(() => [...document.querySelectorAll('.series-detail .sub-tab-body *')].filter(e => {
+            const r = e.getBoundingClientRect();
+            if (r.width === 0 || r.height === 0 || e.closest('.history-scroll, .table-scroll, .tilt-strip, .sub-tabs')) return false;
+            return r.right > window.innerWidth + 0.5 || r.left < -0.5;
+        }).map(e => e.className || e.tagName).slice(0, 5));
+        assert.deepEqual(cut, [], `${label} ${id}: off screen`);
+        // Tall for the shot, so the scrolled detail is captured whole.
+        await page.setViewportSize({ width: 400, height: 2400 });
+        await page.waitForTimeout(300);
+        await page.locator('.series-detail').screenshot({ path: join(artifacts, `detail-400-${id}${mode}.png`) });
+        await page.setViewportSize({ width: 400, height: 900 });
+    }
+    await subTab('tilts');
+    console.log(`PASS: ${label}: every sub-tab fits 400 px`);
+}
+
 // Stopped, so nothing moves: two viewers each edit a setting and both edits stay; the draft's confirm names exactly the
 // series whose results it replaces (those with a TS CTF), the details the series exported anew; Apply then applies it.
 async function exactRedo() {
@@ -436,6 +628,16 @@ try {
         assert.equal(await page.locator('.stat.danger').count(), 0, 'The retried series failed again');
         console.log(`PASS: retried the alignment of ${retrying}; it is reconstructed`);
         await shot('retried');
+        await subTab('history');
+        const alignments = (await historyRuns()).filter(r => r.stages === 'Alignment').reverse();
+        // A redo while it was failing can fail it again: the retry follows the last failure.
+        const failedAt = alignments.findLastIndex(r => r.outcome === 'failed');
+        assert.ok(failedAt >= 0, 'The failed alignment left the history');
+        assert.ok(alignments.slice(failedAt + 1).some(r => r.outcome === 'done' && r.attempt === alignments[failedAt].attempt + 1),
+            `The retry is not the next attempt: ${alignments.map(r => `${r.outcome} #${r.attempt}`).join(' → ')}`);
+        assert.ok(alignments.every(r => r.detail === ''), 'A retried failure still shows its error');
+        await shot('retried-history');
+        console.log('PASS: History lists the alignment runs:', alignments.map(r => `${r.outcome} #${r.attempt}`).join(' → '));
         await page.locator('#processing-toggle').click();
         await waitPaused();
         assert.deepEqual(errors, []);
@@ -481,6 +683,12 @@ try {
             assert.ok([...await detail.locator('.stage-step').evaluateAll(s => s.map(x => x.title))].includes('Alignment · failed'));
             await shot('failed-detail');
             console.log(`PASS: ${failing}'s failed alignment offers one Retry`);
+            assert.equal(await detail.locator('.sub-tab.selected').getAttribute('data-tab'), 'alignment', 'A failed alignment opens on Alignment');
+            await subTab('history');
+            const failedRuns = (await historyRuns()).filter(r => r.stages === 'Alignment' && r.outcome === 'failed');
+            assert.ok(failedRuns.length >= 1 && failedRuns[0].detail.length > 0, 'The failed alignment is not in the history with its error');
+            await shot('failed-history');
+            console.log(`PASS: History lists the failed alignment, attempt ${failedRuns[0].attempt}: "${failedRuns[0].detail}"`);
             await detail.locator('fluent-button[title="Close the series"]').click();
             await page.locator('.status-chips [data-filter="all"]').click();
         } else await tab('Series');
@@ -550,6 +758,10 @@ try {
         assert.equal(await page.locator('.action-error').count(), 0, 'The redo failed');
         console.log('PASS: redid TS_01 from Reconstruction:', [...new Set(await page.evaluate(() => window.__reconstruction))].join(' → '));
 
+        await seriesSubTabs('TS_01');
+        await evidenceRoundTrip();
+        await tiltDraft('TS_01');
+
         // About 400 px: no sideways page scroll; the header, tabs, lanes and the detail or table stay on screen.
         const narrow = async (label, mode) => {
             await page.setViewportSize({ width: 400, height: 900 });
@@ -558,6 +770,7 @@ try {
             await detail.waitFor();
             await fitsNarrow(`${label} detail`, ['.session-header', '#processing-toggle', '.lanes', '.workspace-nav', '.series-detail', '.stage-steps']);
             await shot(`series-400${mode}`);
+            await subTabsNarrow(label, mode);
             await detail.locator('fluent-button[title="Close the series"]').click();
             await page.waitForTimeout(300);
             await fitsNarrow(`${label} table`, ['.stage-selector', '.status-chips', '.match-count']);

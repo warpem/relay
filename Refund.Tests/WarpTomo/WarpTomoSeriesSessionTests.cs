@@ -68,7 +68,7 @@ public sealed class WarpTomoSeriesSessionTests
         f.WriteMdoc("L03_Pos12.mdoc", first);
         await f.StartAsync();
         await f.UntilAsync(() => f.Session.Series.SingleOrDefault() is { Tilts.Count: 5 } s ? s : null);
-        f.Session.SetTiltDeselection("L03_Pos12", [Identity(4, 6)]);
+        f.Session.Deselect("L03_Pos12", [Identity(4, 6)]);
         f.Advance(TimeSpan.FromMinutes(2));
         var series = await f.UntilAsync(() => f.Session.Series.Single() is { State: WarpTomoSeriesState.Imported } s ? s : null);
         Assert.Equal(WarpTomoTiltExclusion.Deselected, series.ImportedTilts.Single(t => t.Identity == Identity(4, 6)).Excluded);
@@ -145,12 +145,25 @@ public sealed class WarpTomoSeriesSessionTests
         Assert.Equal((WarpTomoSeriesState.Collecting, WarpTomoWaitKind.KeepWaiting), (held.State, Assert.Single(held.Completion.Waits).Kind));
         f.Session.SetCompletionOverride("L05_Pos02", WarpTomoCompletionOverride.None);
         await f.UntilAsync(() => f.Session.Series.Single(s => s.Name == "L05_Pos02") is { State: WarpTomoSeriesState.Imported } s ? s : null);
-        f.Session.SetTrim("L05_Pos02", 4);
+        f.Session.Trim("L05_Pos02", 4);
         var trimmed = await f.UntilAsync(() => f.Session.Series.Single(s => s.Name == "L05_Pos02") is { State: WarpTomoSeriesState.Imported } s
             && s.ImportedTilts.Single(t => t.Identity == Identity(34, 6)).Excluded == WarpTomoTiltExclusion.Trimmed ? s : null);
         Assert.Equal(3, new TiltSeries(Path.ChangeExtension(trimmed.MetadataPath, ".tomostar")).NTilts);
-        Assert.Throws<ArgumentException>(() => f.Session.SetTrim("L05_Pos02", 0));
-        Assert.Throws<ArgumentException>(() => f.Session.SetTiltDeselection("L05_Pos02", [Identity(1, 0)]));
+        Assert.Throws<ArgumentException>(() => f.Session.Trim("L05_Pos02", 0));
+        Assert.Throws<ArgumentException>(() => f.Session.Deselect("L05_Pos02", [Identity(1, 0)]));
+
+        // A trim and a deselection together are one edit, recorded once; an edit from an older count is refused.
+        var edited = f.Session.Series.Single(s => s.Name == "L05_Pos02");
+        int records = f.Session.Setup.History.Count;
+        var impact = f.Session.SetTiltEdit("L05_Pos02", edited.TiltEdits, [Identity(32, 3)], 5);
+        Assert.Equal("import", impact.Redo.First().Stage);
+        var change = Assert.Single(f.Session.Setup.History.Skip(records));
+        Assert.Equal("Edited the tilts of L05_Pos02: trimmed to ±5°, 1 tilt deselected", change.SeriesAction);
+        Assert.Equal(edited.TiltEdits + 1, f.Session.Series.Single(s => s.Name == "L05_Pos02").TiltEdits);
+        Assert.Throws<InvalidOperationException>(() => f.Session.SetTiltEdit("L05_Pos02", edited.TiltEdits, [], 4));
+        f.Session.SetTiltEdit("L05_Pos02", edited.TiltEdits + 1, [], 4);
+        await f.UntilAsync(() => f.Session.Series.Single(s => s.Name == "L05_Pos02") is { State: WarpTomoSeriesState.Imported } s
+            && s.ImportedTilts.Single(t => t.Identity == Identity(32, 3)).Excluded == null ? s : null);
 
         // The commands and imports are saved: running again, nothing is imported anew.
         await f.StopAsync();

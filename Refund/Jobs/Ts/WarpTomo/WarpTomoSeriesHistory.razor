@@ -1,0 +1,47 @@
+@using Refund.Services.WarpTomo
+@* Series › History: the series' runs as the session kept them, newest first: their stages, lane, attempt, times on the
+   local clock, how they ended and the error of a failure still current. *@
+
+@{
+    var rows = WarpTomoSeriesDetailModel.History(Series);
+    int failed = rows.Count(r => r.Run.Outcome == WarpTomoRunOutcome.Failed);
+}
+
+<WarpTomoSubTabHead Title="History" Pages="@([WarpTomoSetupPage.Lanes])" OpenSetup="OpenSetup">
+    @WarpTomoSetupModel.Count(rows.Count, "run")@if (failed > 0) { <text> · @failed failed</text> }@if (Series.Runs.Count >= WarpTomoSession.RunsKept) { <text> · the latest @WarpTomoSession.RunsKept kept</text> }
+</WarpTomoSubTabHead>
+
+<div class="history-scroll">
+    <table class="history-table">
+        <thead>
+            <tr><th>Stages</th><th>Lane</th><th class="num-col">Attempt</th><th>Issued</th><th class="num-col">Waited</th><th class="num-col">Took</th><th>Outcome</th><th>Detail</th></tr>
+        </thead>
+        <tbody>
+            @foreach (var row in rows)
+            {
+                var r = row.Run;
+                @* An ended run whose start no processing tick saw has no wait or duration to show. *@
+                string unseen = r.Outcome != WarpTomoRunOutcome.Open && r.StartedAt == null ? "—" : "";
+                <tr class="@(r.Outcome == WarpTomoRunOutcome.Failed ? "failed" : null) @(r.Outcome is WarpTomoRunOutcome.Discarded or WarpTomoRunOutcome.Interrupted ? "muted" : null)">
+                    <td class="stage-col">@WarpTomoOverviewText.Stages(r.Stages)</td>
+                    <td class="nowrap">@(r.Lane.Length == 0 ? "session" : r.Lane)</td>
+                    <td class="num-col">@row.Attempt</td>
+                    <td class="nowrap" title="@WarpTomoText.Local(r.IssuedAt).ToString("ddd d MMM HH:mm:ss")">@WarpTomoText.Day(r.IssuedAt)</td>
+                    <td class="num-col">@(r.StartedAt is { } started ? WarpTomoOverviewText.Span(started - r.IssuedAt) : unseen)</td>
+                    <td class="num-col">@(r.StartedAt is { } from && r.FinishedAt is { } to ? WarpTomoOverviewText.Span(to - from) : r.Outcome == WarpTomoRunOutcome.Open && r.StartedAt is { } since ? WarpTomoOverviewText.Span(DateTime.UtcNow - since) + " so far" : unseen)</td>
+                    <td class="nowrap outcome @WarpTomoSeriesDetailModel.Outcome(r)">@WarpTomoSeriesDetailModel.Outcome(r)@if (r.Retries > 0) { <span class="muted-text"> · @WarpTomoSetupModel.Count(r.Retries, "retry", "retries")</span> }</td>
+                    <td class="detail-col">@if (row.Error != null) { <span class="error">@row.Error</span> }</td>
+                </tr>
+            }
+            @if (rows.Count == 0)
+            {
+                <tr><td colspan="8" class="empty">Nothing has run yet</td></tr>
+            }
+        </tbody>
+    </table>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public WarpTomoSeries Series { get; set; }
+    [Parameter] public EventCallback<WarpTomoSetupPage> OpenSetup { get; set; }
+}

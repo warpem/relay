@@ -1,0 +1,19 @@
+.tomogram-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(220px, 300px); gap: var(--w-space) var(--w-space-l); align-items: start; }
+.slab { margin: 0; min-width: 0; }
+.slab-controls { display: flex; align-items: center; flex-wrap: wrap; gap: var(--w-space-s) var(--w-space-m); min-height: 32px; margin-bottom: var(--w-space-s); }
+.shown-at { margin-left: auto; font-size: var(--w-text-s); color: var(--colorNeutralForeground2); }
+.slab-viewer { min-width: 0; height: 520px; }
+.slab-image { aspect-ratio: 4 / 3; }
+.tomogram-side { min-width: 0; }
+.minor-head { margin-top: var(--w-space-s); }
+.minor-head ::deep h3 { font-size: var(--w-text); }
+.older { color: var(--w-warn) !important; }
+
+@container series-detail (max-width: 720px) {
+    .tomogram-grid { grid-template-columns: minmax(0, 1fr); }
+    .slab-viewer { height: 440px; }
+}
+/* Narrow, the viewer's controls wrap onto four rows; the slices keep their room below them. */
+@container series-detail (max-width: 420px) {
+    .slab-viewer { height: 600px; }
+}

@@ -30,11 +30,9 @@
 
 /* No image well here: outside the quarter circle the spectrum is clipped to the panel, as in Motion & CTF. */
 .real-spectrum { position: relative; width: 100%; aspect-ratio: 2 / 3; }
-.real-spectrum ::deep .container { width: 100%; min-height: 0; gap: 0; }
+.real-spectrum ::deep .container { gap: 0; }
 .real-spectrum ::deep .container > div:first-child:not(.chart-container) { display: none; }
-.real-spectrum ::deep .chart-container { width: 100%; background: var(--w-surface); }
-.real-spectrum ::deep canvas.chart { width: 100% !important; height: auto !important; aspect-ratio: 2 / 1 !important; }
-.real-spectrum ::deep .power-spectrum { display: block; width: 100% !important; height: auto !important; aspect-ratio: 1; }
+.real-spectrum ::deep .chart-container { background: var(--w-surface); }
 
 /* The curve key sits in the profile's headroom, so both figures end flush with their images. */
 .spectrum-key {

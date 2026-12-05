@@ -80,12 +80,9 @@ public partial class DataManager
     /// <summary>Runs MissAlignment of a series again, with the stages after it.</summary>
     public Task<WarpTomoImpact> RetryWarpTomoMissAlignment(ReadOnlyUser user, ReadOnlyWarpTomoJob job, string series) =>
         WarpTomoSeriesAction(user, job, (session, by) => session.RetryMissAlignment(series, by));
-    /// <summary>Deselects these tilts of a series and selects all others; it is imported anew.</summary>
-    public Task<WarpTomoImpact> DeselectWarpTomoTilts(ReadOnlyUser user, ReadOnlyWarpTomoJob job, string series, IReadOnlyCollection<WarpTomoTiltIdentity> tilts) =>
-        WarpTomoSeriesAction(user, job, (session, by) => session.SetTiltDeselection(series, tilts, by));
-    /// <summary>Keeps only a series' tilts within ±<paramref name="keepDegrees"/>, null keeping all; it is imported anew.</summary>
-    public Task<WarpTomoImpact> TrimWarpTomoSeries(ReadOnlyUser user, ReadOnlyWarpTomoJob job, string series, decimal? keepDegrees) =>
-        WarpTomoSeriesAction(user, job, (session, by) => session.SetTrim(series, keepDegrees, by));
+    /// <summary>Sets a series' tilt edits, made from its edit count <paramref name="editVersion"/> (see <see cref="WarpTomoSession.SetTiltEdit"/>); it is imported anew.</summary>
+    public Task<WarpTomoImpact> EditWarpTomoTilts(ReadOnlyUser user, ReadOnlyWarpTomoJob job, string series, int editVersion, IReadOnlyCollection<WarpTomoTiltIdentity> deselected, decimal? keepDegrees) =>
+        WarpTomoSeriesAction(user, job, (session, by) => session.SetTiltEdit(series, editVersion, deselected, keepDegrees, by));
     /// <summary>Re-denoises the tomograms denoised with a version older than the newest.</summary>
     public Task<WarpTomoImpact> RedenoiseOlderWarpTomo(ReadOnlyUser user, ReadOnlyWarpTomoJob job) =>
         WarpTomoSeriesAction(user, job, (session, by) => session.RedenoiseOlder(by));

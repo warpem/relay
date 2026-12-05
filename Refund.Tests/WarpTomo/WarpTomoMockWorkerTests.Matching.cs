@@ -78,6 +78,15 @@ public sealed partial class WarpTomoMockWorkerTests
         var applied = f.Session.Picking.Applied!;
         Assert.All(f.Session.Series.Where(Matched), s => Assert.Equal(Within(applied, s), s.PicksWithinBounds));
         Assert.Equal(f.Session.Series.Where(Matched).Sum(s => (long)Within(applied, s)), f.Session.Picking.PicksWithinBounds);
+        // The picks the Picking sub-tab shows are those counted, with their positions and scores from the table.
+        Assert.All(f.Session.Series.Where(Matched), s =>
+        {
+            var p = Picks(s);
+            int[] within = [.. Enumerable.Range(0, p.Score.Length).Where(i => applied.Contains(s.Name, p.Score[i], p.Depth[i], p.Amplitude[i]))];
+            var shown = f.Session.PicksWithinBounds(s.Name)!;
+            Assert.Equal(within.Select(i => p.Score[i]), shown.Score);
+            Assert.Equal(within.Select(i => (p.X[i], p.Y[i], p.Z[i])), shown.X.Select((x, i) => (x, shown.Y[i], shown.Z[i])));
+        });
     }
 
     /// <summary>Waits until every matched series is counted under the applied bounds.</summary>
@@ -111,6 +120,7 @@ public sealed partial class WarpTomoMockWorkerTests
             Assert.StartsWith(Path.Combine(f.Session.MatchFolder(s.Name), "matching") + Path.DirectorySeparatorChar, s.MatchTablePath);
             Assert.True(s.Picks > 0);
             Assert.Null(s.PicksWithinBounds);
+            Assert.Null(f.Session.PicksWithinBounds(s.Name));
         }
         Assert.Equal(0, Picks(Named(f, "A")).Rejected);
         Assert.True(Picks(Named(f, "unscoredB")).Rejected > 0);
@@ -138,7 +148,7 @@ public sealed partial class WarpTomoMockWorkerTests
         Assert.True(Within(new() { MinScore = .5, MinDepthVoxels = 8, MaxDepthVoxels = 56 }, a) > a.PicksWithinBounds);
 
         // Within ±1° only the untilted image is left: C is no longer imported, and leaves the histograms.
-        f.Session.SetTrim("C", 1);
+        f.Session.Trim("C", 1);
         await f.UntilAsync(() => Named(f, "C").State == WarpTomoSeriesState.Failed && f.Session.Picking.Tomograms == 2);
         Assert.Equal((null, null), (Named(f, "C").Picks, Named(f, "C").PicksWithinBounds));
         AssertHistogramsAreARecount(f); AssertWithinBoundsAreARecount(f);
@@ -173,7 +183,7 @@ public sealed partial class WarpTomoMockWorkerTests
         Assert.All(f.Session.Series.Where(Matched), s => Assert.Equal((series[s.Name].PicksWithinBounds, written[s.Name]), (s.PicksWithinBounds, File.GetLastWriteTimeUtc(s.MatchTablePath))));
 
         // C comes back and is counted, in the histograms and under the bounds still applied.
-        f.Session.SetTrim("C", null);
+        f.Session.Trim("C", null);
         await f.UntilAsync(() => AllMatched(f, 3), 60);
         await CountedAsync(f);
         AssertHistogramsAreARecount(f);
@@ -188,7 +198,7 @@ public sealed partial class WarpTomoMockWorkerTests
         Assert.Equal((double)MatchDepth, f.Session.Picking.Depth.Maximum);
         AssertHistogramsAreARecount(f); AssertWithinBoundsAreARecount(f);
         double grown = f.Session.Picking.Score.Maximum;
-        f.Session.SetTrim("strongmatchD", 1);
+        f.Session.Trim("strongmatchD", 1);
         await f.UntilAsync(() => Named(f, "strongmatchD").State == WarpTomoSeriesState.Failed && f.Session.Picking.Tomograms == 3);
         await CountedAsync(f);
         Assert.Equal(grown, f.Session.Picking.Score.Maximum);
@@ -405,7 +415,7 @@ public sealed partial class WarpTomoMockWorkerTests
 
         // One series matched anew is counted under the bounds still applied.
         ulong key = Named(f, other).Completed["match"];
-        f.Session.SetTrim(other, 30);
+        f.Session.Trim(other, 30);
         await f.UntilAsync(() => Named(f, other).Completed.GetValueOrDefault("match") is { } k && k != key && AllMatched(f, 2), 120);
         await CountedAsync(f);
         Assert.Equal((bounds, null), (f.Session.Picking.Applied, f.Session.Picking.Kept));
@@ -422,7 +432,7 @@ public sealed partial class WarpTomoMockWorkerTests
         // The member lost, its successor's handedness is flipped: every series is matched anew.
         f.WriteSeries("flippedC");
         await f.UntilAsync(() => AllMatched(f, 3), 120);
-        f.Session.SetTrim(other, 1);
+        f.Session.Trim(other, 1);
         await f.UntilAsync(() => f.Session.Checkpoint is { Phase: WarpTomoCheckpointPhase.Settled, Flipped: true, HandednessStale: false } && AllMatched(f, 2), 120);
         Assert.Equal(["flippedC"], f.Session.Checkpoint.State.Members);
         Assert.Equal((null, bounds), (f.Session.Picking.Applied, f.Session.Picking.Kept));

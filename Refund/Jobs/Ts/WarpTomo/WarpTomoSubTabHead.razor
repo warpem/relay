@@ -1,0 +1,25 @@
+@* A Series detail sub-tab's heading row: its title, a one-line summary and the Setup pages behind it. *@
+
+<div class="sub-head">
+    <h3>@Title</h3>
+    @if (ChildContent != null) { <span class="sub-summary">@ChildContent</span> }
+    @if (Pages.Length > 0)
+    {
+        <span class="settings-link">
+            <span class="lead">Settings: Setup ›</span>
+            @for (int i = 0; i < Pages.Length; i++)
+            {
+                var page = Pages[i];
+                if (i > 0) { <span class="sep" aria-hidden="true">·</span> }
+                <button type="button" title="@($"Open Setup › {WarpTomoSetupModel.Title(page)}")" @onclick="@(() => OpenSetup.InvokeAsync(page))">@WarpTomoSetupModel.Title(page) ›</button>
+            }
+        </span>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public string Title { get; set; }
+    [Parameter] public WarpTomoSetupPage[] Pages { get; set; } = [];
+    [Parameter] public EventCallback<WarpTomoSetupPage> OpenSetup { get; set; }
+    [Parameter] public RenderFragment ChildContent { get; set; }
+}

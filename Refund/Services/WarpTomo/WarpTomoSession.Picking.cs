@@ -182,7 +182,7 @@ public sealed partial class WarpTomoSession
     /// </summary>
     internal static (int[] Within, ulong Key) WithinPicks(WarpTomoScoreBounds bounds, string series, PickValues p)
     {
-        int[] within = Enumerable.Range(0, p.Score.Length).Where(i => bounds.Contains(series, p.Score[i], p.Depth[i], p.Amplitude[i])).ToArray();
+        int[] within = Within(bounds, series, p);
         float[] Take(float[] values) => [.. within.Select(i => values[i])];
         return (within, StageKey.Fingerprint(new
         {
@@ -190,6 +190,9 @@ public sealed partial class WarpTomoSession
             X = Take(p.X), Y = Take(p.Y), Z = Take(p.Z), Rot = Take(p.Rot), Tilt = Take(p.Tilt), Psi = Take(p.Psi)
         }));
     }
+    /// <summary>The picks within the bounds for <paramref name="series"/>, as indices into <paramref name="p"/>.</summary>
+    private static int[] Within(WarpTomoScoreBounds bounds, string series, PickValues p) =>
+        Enumerable.Range(0, p.Score.Length).Where(i => bounds.Contains(series, p.Score[i], p.Depth[i], p.Amplitude[i])).ToArray();
     /// <summary>
     /// Under the lock: adds a series' picks, first doubling the score and amplitude ranges until their largest value fits,
     /// the members' counts with them; depths are counted over the matching volume's.
@@ -256,6 +259,23 @@ public sealed partial class WarpTomoSession
             return _picking.Members.FirstOrDefault(m => m.Series == series) is { } m
                 ? (new(_picking.ScoreMaximum, (int[])m.Score.Clone()), new(_picking.DepthMaximum, (int[])m.Depth.Clone()), new(_picking.AmplitudeMaximum, (int[])m.Amplitude.Clone()))
                 : null;
+    }
+
+    /// <summary>
+    /// The series' picks within the applied bounds: positions as fractions of the volume along X, Y and Z, angles (rot,
+    /// tilt, psi, °) and scores (σ); null while there are no applied bounds or its current matching's picks are not read.
+    /// </summary>
+    public WarpTomoPicks PicksWithinBounds(string series)
+    {
+        lock (_sync)
+        {
+            var s = SeriesNamed(series);
+            if (_picking.Applied is not { } applied || !MatchCurrent(s) || !_pickValues.TryGetValue(series, out var known) || known.Key != s.Completed["match"]) return null;
+            var p = known.Picks;
+            int[] within = Within(applied, series, p);
+            float[] Take(float[] values) => [.. within.Select(i => values[i])];
+            return new(Take(p.X), Take(p.Y), Take(p.Z), Take(p.Rot), Take(p.Tilt), Take(p.Psi), Take(p.Score));
+        }
     }
 
     /// <summary>Replaces the draft score bounds, its tomograms' own minimum scores included.</summary>

@@ -385,9 +385,6 @@ public partial class SelectParticlesExpandedView : IAsyncDisposable
             bool areNormalized = coordinates.Any() && 
                                 coordinates.Select(v => Math.Max(v.X, Math.Max(v.Y, v.Z))).Max() < 1.1f;
             
-            // Get tomogram dimensions for scaling normalized coordinates
-            var fVolDims = new float3(_tomoDims);
-            
             // Convert to our Particle format
             var particles = new List<Particle>();
             
@@ -397,13 +394,9 @@ public partial class SelectParticlesExpandedView : IAsyncDisposable
                 
                 // Scale normalized coordinates if needed
                 if (areNormalized)
-                    position *= fVolDims;
+                    position = Particle.FromFraction(position, _tomoDims);
                 
-                var angle = hasAngles && i < angles.Length ? angles[i] : new float3(0, 0, 0);
-
-                // Wrap angles into expected ranges: X to [-180, 180], Y to [0, 180]
-                angle.X = ((angle.X % 360f) + 540f) % 360f - 180f;
-                angle.Y = ((angle.Y % 180f) + 180f) % 180f;
+                var angle = Particle.WrapAngles(hasAngles && i < angles.Length ? angles[i] : new float3(0, 0, 0));
 
                 var score = hasScores && i < scores.Length ? scores[i] : 0f;
                 

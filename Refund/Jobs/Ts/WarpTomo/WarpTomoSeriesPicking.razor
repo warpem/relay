@@ -1,0 +1,97 @@
+@using Refund.Services.WarpTomo
+@using Refund.Components.TomogramViewer
+@using Refund.Components.TomogramViewerJs
+@using Refund.Components.Histogram
+@* Series › Picking: the picks within the score bounds in effect on the tomogram, beside the tomogram's score histogram
+   with the picks within the bounds over it; before bounds are applied, the histogram alone. *@
+
+@{
+    var match = WarpTomoText.Status(Series, "match");
+    var applied = Session.Picking.Applied;
+    var histogram = Session.TomogramPicking(Series.Name)?.Score;
+    string path = WarpTomoSeriesDetailModel.ShownTomogram(Series, Denoised);
+}
+
+<WarpTomoSubTabHead Title="Picking" Pages="@([WarpTomoSetupPage.TemplateMatching, WarpTomoSetupPage.ParticleExport])" OpenSetup="OpenSetup">
+    Template matching @WarpTomoText.Word(Series, "match")@if (Series.Picks is { } picks) { <text> · @picks.ToString("N0") picks</text> }@if (Series.PicksWithinBounds is { } within) { <text> · @within.ToString("N0") within the bounds</text> } · Particle export @WarpTomoText.Word(Series, "export")
+</WarpTomoSubTabHead>
+@if (match == WarpTomoStageStatus.Failed && WarpTomoText.Failure(Series, "match") is { Length: > 0 } error) { <p class="stage-error" role="alert">@error</p> }
+@if (WarpTomoText.Status(Series, "export") == WarpTomoStageStatus.Failed && WarpTomoText.Failure(Series, "export") is { Length: > 0 } exportError) { <p class="stage-error" role="alert">@exportError</p> }
+
+<div class="picking-grid">
+    <figure class="pick-view">
+        @if (applied == null)
+        {
+            <p class="bounds-wait"><i class="mark-ring" aria-hidden="true"></i>Picks wait for score bounds</p>
+        }
+        else if (path != null && _species != null)
+        {
+            <div class="slab-controls">
+                <WarpTomoTomogramSwitch Series="Series" Denoised="Denoised" DenoisedChanged="DenoisedChanged" />
+                <span class="pick-count">@_species[0].Particles.Count.ToString("N0") picks within @WarpTomoSetupModel.BoundsText(applied)</span>
+            </div>
+            <div class="slab-viewer">
+                <TomogramViewerJs @key="path" TomogramPath="@path" Species="_species" MinWidth="320" MinHeight="420" />
+            </div>
+        }
+        else if (_error != null)
+        {
+            <p class="stage-error" role="alert">@_error</p>
+        }
+        else
+        {
+            <div class="slab-image image-well"><div class="empty-evidence">@(Series.MatchTablePath.Length == 0 ? WarpTomoSeriesDetailModel.Waiting(match, "template matching") : path == null ? "Waiting for the reconstruction" : "Reading the picks…")</div></div>
+        }
+    </figure>
+    <div class="score-side">
+        <h4>Score <span class="unit">(σ)</span></h4>
+        @if (histogram is { Counts.Length: > 0 } h && h.Counts.Any(c => c > 0))
+        {
+            <Histogram BinSizes="@h.Counts.Select(c => (decimal)c).ToArray()" SecondaryBinSizes="@(_within ?? [])" MinRange="0" MaxRange="@((decimal)h.Maximum)"
+                       RangeSelectionEnabled="false" Color="#9aa0a6" SecondaryColor="#0f6cbd" Style="width: 100%; height: 120px;" />
+            <div class="score-axis" aria-hidden="true"><span>0</span><span>@h.Maximum.ToString("0.#")</span></div>
+            <p class="score-key"><span><i class="key all"></i>all picks</span>@if (_within != null) { <span><i class="key within"></i>within the bounds</span> }</p>
+        }
+        else
+        {
+            <div class="score-empty">@(Series.MatchTablePath.Length == 0 ? WarpTomoSeriesDetailModel.Waiting(match, "template matching") : "No picks counted")</div>
+        }
+    </div>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public WarpTomoSession Session { get; set; }
+    [Parameter, EditorRequired] public WarpTomoSeries Series { get; set; }
+    [Parameter] public bool Denoised { get; set; }
+    [Parameter] public EventCallback<bool> DenoisedChanged { get; set; }
+    [Parameter] public EventCallback<WarpTomoSetupPage> OpenSetup { get; set; }
+
+    private List<ParticleSpecies> _species;
+    private decimal[] _within;
+    private string _error;
+    private string _read;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        var applied = Session.Picking.Applied;
+        string path = WarpTomoSeriesDetailModel.ShownTomogram(Series, Denoised), name = Series.Name;
+        string key = $"{name}:{path}:{Series.Completed.GetValueOrDefault("match")}:{Series.PicksWithinBounds}:{applied?.For(name)}";
+        if (key == _read) return;
+        _read = key;
+        if (applied == null) { _species = null; _within = null; _error = null; return; }
+        double maximum = Session.TomogramPicking(name)?.Score.Maximum ?? 0;
+        var (species, within, error) = await Task.Run<(List<ParticleSpecies>, decimal[], string)>(() =>
+        {
+            WarpTomoPicks picks;
+            try { picks = Session.PicksWithinBounds(name); }
+            catch (ArgumentException) { return (null, null, null); }
+            if (picks == null) return (null, null, null);
+            decimal[] counts = WarpTomoSeriesDetailModel.Counts(picks.Score, maximum, WarpTomoSession.PickBins).Select(c => (decimal)c).ToArray();
+            var (volume, unreadable) = WarpTomoSeriesDetailModel.ReadVolume(Session, path);
+            List<ParticleSpecies> shown = volume == null ? null : [new ParticleSpecies { Name = "Within the bounds", Particles = WarpTomoSeriesDetailModel.Particles(picks, volume), Color = "#0f6cbd" }];
+            return (shown, counts, unreadable);
+        });
+        if (_read != key) return;
+        (_species, _within, _error) = (species, within, error);
+    }
+}

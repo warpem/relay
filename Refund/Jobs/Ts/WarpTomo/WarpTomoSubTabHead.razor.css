@@ -1,0 +1,8 @@
+.sub-head { display: flex; align-items: center; flex-wrap: wrap; gap: var(--w-space-xs) var(--w-space-m); min-height: 28px; margin-bottom: var(--w-space-s); }
+.sub-head h3 { margin: 0; white-space: nowrap; }
+/* The summary takes the room and wraps inside itself, so the settings link stays at the right of the row. */
+.sub-summary { flex: 1 1 240px; min-width: 0; font-size: var(--w-text-s); color: var(--colorNeutralForeground2); }
+.settings-link { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 2px 6px; margin-left: auto; font-size: var(--w-text-s); color: var(--w-muted); white-space: nowrap; }
+.settings-link button { padding: 0; border: 0; background: none; color: var(--colorBrandForegroundLink); font: inherit; cursor: pointer; white-space: nowrap; }
+.settings-link button:hover { text-decoration: underline; color: var(--colorBrandForegroundLinkHover); }
+.sep { color: var(--w-muted); }

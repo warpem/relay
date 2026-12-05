@@ -2,7 +2,7 @@
 @using Microsoft.FluentUI.AspNetCore.Components
 @inject IJSRuntime JsRuntime
 
-<div class="container @(_isLoading ? "loading" : "")">
+<div class="container @(_isLoading ? "loading" : "") @(FitWidth ? "fit-width" : "")">
     @if (_isLoading)
     {
         <div class="loading-overlay">
@@ -11,7 +11,7 @@
     }
     else
     {
-        @if (IsTiltSeriesMode && _tiltAngles.Length > 0)
+        @if (IsTiltSeriesMode && TiltIndex == null && _tiltAngles.Length > 0)
         {
             <div class="tilt-slider-container">
                 <div>Current tilt: @_tiltAngles[_currentTiltIndex].ToString("F1") °</div>
@@ -43,7 +43,7 @@
         <div class="chart-container" style="opacity: @(_isLoading ? "0" : "1")">
             <canvas @ref="_canvasReference"
                     class="chart"
-                    style="width: 512px; aspect-ratio: 2/1;"
+                    style="width: @(FitWidth ? "100%" : "512px"); aspect-ratio: 2/1;"
                     width="512">
             </canvas>
 
@@ -80,7 +80,7 @@
         @* Drawn by renderSpectrum, which reveals it once the plane has loaded. *@
         <canvas @ref="_spectrumCanvas"
                 class="power-spectrum"
-                style="width: 512px; height: 512px; opacity: 0"
+                style="@(FitWidth ? "width: 100%; aspect-ratio: 1" : "width: 512px; height: 512px"); opacity: 0"
                 role="img"
                 aria-label="Power spectrum"></canvas>
     }

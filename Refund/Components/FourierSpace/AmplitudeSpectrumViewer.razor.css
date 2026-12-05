@@ -7,6 +7,20 @@
     flex-shrink: 0;
 }
 
+.container.fit-width {
+    width: 100%;
+    min-height: 0;
+    gap: 0.25rem;
+}
+
+.fit-width .chart-container {
+    width: 100%;
+}
+
+.fit-width .power-spectrum {
+    display: block;
+}
+
 .tilt-slider-container {
     width: 100%;
     max-width: 512px;

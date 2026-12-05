@@ -1,8 +1,9 @@
 @using Refund.Services.WarpTomo
 @using Icons = Microsoft.FluentUI.AspNetCore.Components.Icons
-@* The selected series: identity and where it is, its steps, its readings and the per-series actions. *@
+@* The selected series: identity and where it is, its steps (each opens its sub-tab), its readings and the per-series
+   actions, then the sub-tabs. *@
 
-<div class="series-detail">
+<div class="series-detail @(Draft != null && CurrentTab == "tilts" ? "with-draft" : null)">
     <div class="identity-row">
         <span class="series-number"><b>#@Series.Number</b></span>
         <span class="series-title" title="@Series.Name">@Series.Name</span>
@@ -18,13 +19,17 @@
         </span>
     </div>
 
-    <ul class="stage-steps" aria-label="@($"Steps of {Series.Name}")">
+    @{ string tab = CurrentTab; }
+    <nav class="stage-steps" aria-label="@($"Steps of {Series.Name}")">
         @foreach (var step in WarpTomoSession.Steps)
         {
             if (WarpTomoText.Status(Series, step.Key) == WarpTomoStageStatus.Off) continue;
-            <li class="stage-step" title="@($"{step.Name} · {WarpTomoText.Word(Series, step.Key)}")"><WarpTomoStageDots Series="Series" Only="@step.Key" Size="12" /><span>@step.Name</span></li>
+            string stepTab = WarpTomoSeriesDetailModel.TabFor(step.Key);
+            <button type="button" class="stage-step @(stepTab == tab ? "current" : null)" title="@($"{step.Name} · {WarpTomoText.Word(Series, step.Key)}")" @onclick="@(() => SubTabChanged.InvokeAsync(stepTab))">
+                <WarpTomoStageDots Series="Series" Only="@step.Key" Size="12" /><span>@step.Name</span>
+            </button>
         }
-    </ul>
+    </nav>
 
     <dl class="readings detail-readings">
         @{ var (tilts, of) = WarpTomoText.Tilts(Series); }
@@ -123,6 +128,50 @@
     {
         <ul class="flags">@foreach (var problem in Problems) { <li><span class="flag-mark" aria-hidden="true">▲</span>@problem</li> }</ul>
     }
+
+    <nav class="sub-tabs" role="tablist" aria-label="Series detail">
+        @foreach (var t in WarpTomoSeriesDetailModel.Tabs)
+        {
+            bool on = t.Id == tab;
+            string mark = Mark(t.Id);
+            <button type="button" role="tab" class="sub-tab @(on ? "selected" : null)" data-tab="@t.Id" aria-selected="@(on ? "true" : "false")" title="@MarkTitle(mark)" @onclick="@(() => SubTabChanged.InvokeAsync(t.Id))">
+                @t.Label
+                @switch (mark)
+                {
+                    case "draft": <i class="mark-draft" aria-hidden="true"></i> break;
+                    case "error": <i class="mark-error" aria-hidden="true"></i> break;
+                    case "warning": <span class="mark-warning" aria-hidden="true">▲</span> break;
+                    case "input": <i class="mark-ring" aria-hidden="true"></i> break;
+                }
+                @if (t.Id == "history") { <span class="tab-count">@Series.Runs.Count</span> }
+            </button>
+        }
+    </nav>
+
+    <div class="sub-tab-body" role="tabpanel" aria-label="@WarpTomoSeriesDetailModel.Tabs.First(t => t.Id == tab).Label">
+        @switch (tab)
+        {
+            case "tilts":
+                <WarpTomoSeriesTilts @key="Series.Name" Session="Session" Series="Series" Movies="_movies" Draft="@(Draft ?? WarpTomoTiltDraft.Of(Series))" DraftChanged="DraftChanged"
+                                     Commands="Commands" Run="Run" OpenSetup="OpenSetup" Busy="Busy" Running="Running" />
+                break;
+            case "alignment":
+                <WarpTomoSeriesAlignment @key="Series.Name" Session="Session" Series="Series" Evidence="_evidence" OpenSetup="OpenSetup" OnSelectSeries="OnSelect" />
+                break;
+            case "tsctf":
+                <WarpTomoSeriesCtf @key="Series.Name" Session="Session" Series="Series" Evidence="_evidence" Movies="_movies" Revision="@_evidenceKey" OpenSetup="OpenSetup" />
+                break;
+            case "tomogram":
+                <WarpTomoSeriesTomogram @key="Series.Name" Session="Session" Series="Series" Denoised="Denoised" DenoisedChanged="DenoisedChanged" Revision="@TomogramRevision" OpenSetup="OpenSetup" />
+                break;
+            case "picking":
+                <WarpTomoSeriesPicking @key="Series.Name" Session="Session" Series="Series" Denoised="Denoised" DenoisedChanged="DenoisedChanged" OpenSetup="OpenSetup" />
+                break;
+            case "history":
+                <WarpTomoSeriesHistory @key="Series.Name" Series="Series" OpenSetup="OpenSetup" />
+                break;
+        }
+    </div>
 </div>
 
 @code {
@@ -135,7 +184,11 @@
         Func<WarpTomoSeries, Task> RetryStage,
         Func<WarpTomoSeries, Task> RetryMiss,
         Func<WarpTomoSeries, Task> RetryExport,
-        Func<WarpTomoSeries, string, WarpTomoImpact> RedoImpact);
+        Func<WarpTomoSeries, string, WarpTomoImpact> RedoImpact,
+        Func<WarpTomoSeries, WarpTomoTiltDraft, Task> EditTilts,
+        Func<WarpTomoSeries, WarpTomoTiltDraft, WarpTomoImpact> EditImpact);
+
+    [Parameter, EditorRequired] public WarpTomoSession Session { get; set; }
 
     [Parameter, EditorRequired] public WarpTomoSeries Series { get; set; }
     /// <summary>The table's rows, in their order: previous / next.</summary>
@@ -146,6 +199,20 @@
     [Parameter, EditorRequired] public Func<Func<Task>, Task> Run { get; set; }
     [Parameter] public bool Busy { get; set; }
     [Parameter] public bool Running { get; set; }
+    /// <summary>The open sub-tab by id; null opens the one the series' state calls for.</summary>
+    [Parameter] public string SubTab { get; set; }
+    [Parameter] public EventCallback<string> SubTabChanged { get; set; }
+    /// <summary>The series' unapplied tilt edits; null without any.</summary>
+    [Parameter] public WarpTomoTiltDraft Draft { get; set; }
+    [Parameter] public EventCallback<WarpTomoTiltDraft> DraftChanged { get; set; }
+    [Parameter] public bool Denoised { get; set; }
+    [Parameter] public EventCallback<bool> DenoisedChanged { get; set; }
+    [Parameter] public EventCallback<WarpTomoSetupPage> OpenSetup { get; set; }
+
+    private string CurrentTab => SubTab ?? WarpTomoSeriesDetailModel.DefaultTab(Series);
+    private IReadOnlyList<WarpTomoTilt> _movies = [];
+    private WarpTomoSeriesEvidence _evidence = WarpTomoSeriesEvidence.Empty;
+    private string _evidenceKey;
 
     private bool _redoOpen;
     private WarpTomoStep _redoFrom;
@@ -154,11 +221,54 @@
     private readonly string _redoAnchor = $"redo-{Guid.NewGuid():N}";
     private string _shown;
 
-    protected override void OnParametersSet()
+    protected override async Task OnParametersSetAsync()
     {
-        if (_shown != Series.Name) { _shown = Series.Name; _redoOpen = false; _redoFrom = null; }
+        if (_shown != Series.Name) { _shown = Series.Name; _redoOpen = false; _redoFrom = null; _evidence = WarpTomoSeriesEvidence.Empty; _evidenceKey = null; }
         else if (_redoFrom != null) _runsAgain = RunsAgain(_redoFrom);
+        try { _movies = Session.TiltsOf(Series.Name); }
+        catch (ArgumentException) { _movies = []; }
+        if (CurrentTab is not ("alignment" or "tsctf")) return;
+        string key = WarpTomoSeriesDetailModel.EvidenceKey(Series), name = Series.Name;
+        if (key == _evidenceKey) return;
+        _evidenceKey = key;
+        var evidence = await Task.Run(() =>
+        {
+            // The stage files are the worker's and the user's: any of them can be cut short or not Warp's own.
+            try { return Session.SeriesEvidence(name); }
+            catch (Exception ex) when (ex is not OperationCanceledException) { return WarpTomoSeriesEvidence.Unreadable(ex.Message); }
+        });
+        if (_evidenceKey == key) _evidence = evidence;
     }
+
+    /// <summary>Changes when the series' tomograms are made anew.</summary>
+    private string TomogramRevision => $"{Series.ReconstructedAt?.Ticks}:{Series.DenoiseModel}:{Series.Completed.GetValueOrDefault("denoise")}";
+
+    /// <summary>A sub-tab's mark: its unapplied tilt changes, a failed step, a step done with a warning, or a wait for the user.</summary>
+    private string Mark(string tab)
+    {
+        bool Is(string step, WarpTomoStageStatus status) => WarpTomoText.Status(Series, step) == status;
+        return tab switch
+        {
+            "tilts" when Draft != null => "draft",
+            "tilts" when Is("tilts", WarpTomoStageStatus.Failed) || Is("import", WarpTomoStageStatus.Failed) => "error",
+            "alignment" when Is("align", WarpTomoStageStatus.Failed) || Is("miss", WarpTomoStageStatus.Failed) => "error",
+            "alignment" when Is("miss", WarpTomoStageStatus.DoneWithWarning) => "warning",
+            "tsctf" when Is("ctf", WarpTomoStageStatus.Failed) => "error",
+            "tomogram" when Is("reconstruct", WarpTomoStageStatus.Failed) || Is("denoise", WarpTomoStageStatus.Failed) => "error",
+            "picking" when Is("match", WarpTomoStageStatus.Failed) || Is("export", WarpTomoStageStatus.Failed) => "error",
+            "picking" when Series.MatchTablePath.Length > 0 && Session.Picking.Applied == null => "input",
+            _ => null
+        };
+    }
+
+    private static string MarkTitle(string mark) => mark switch
+    {
+        "draft" => "Unapplied tilt changes",
+        "error" => "A step failed",
+        "warning" => "Done with a warning",
+        "input" => "Picks wait for score bounds",
+        _ => null
+    };
 
     private void ChooseRedo(WarpTomoStep step) { _redoFrom = step; _runsAgain = RunsAgain(step); }
 
@@ -178,12 +288,14 @@
         return Run(() => Commands.RedoFrom(Series, WarpTomoText.RedoStage(from)));
     }
 
-    /// <summary>"Alignment, TS CTF, Reconstruction": the steps a redo from <paramref name="from"/> makes anew.</summary>
-    private string RunsAgain(WarpTomoStep from)
+    private string RunsAgain(WarpTomoStep from) => RunsAgain(Commands, Series, WarpTomoText.RedoStage(from));
+
+    /// <summary>"Alignment, TS CTF, Reconstruction": the steps a redo of <paramref name="series"/> from <paramref name="stage"/> makes anew.</summary>
+    public static string RunsAgain(SeriesCommands commands, WarpTomoSeries series, string stage)
     {
         try
         {
-            var stages = Commands.RedoImpact(Series, WarpTomoText.RedoStage(from)).Redo.Where(r => !r.Tilts).Select(r => r.Stage).ToHashSet();
+            var stages = commands.RedoImpact(series, stage).Redo.Where(r => !r.Tilts).Select(r => r.Stage).ToHashSet();
             var steps = WarpTomoSession.Steps.Where(s => stages.Contains(s.Key) || s.Stages.Any(stages.Contains)).Select(s => s.Name).ToList();
             return steps.Count == 0 ? null : string.Join(", ", steps);
         }

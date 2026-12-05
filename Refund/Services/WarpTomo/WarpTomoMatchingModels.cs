@@ -118,3 +118,6 @@ public sealed record WarpTomoPickingStatus(WarpTomoPickAxis Score, WarpTomoPickA
 {
     public static readonly WarpTomoPickingStatus Empty = new(new(1, []), new(1, []), new(1, []), 0, 0, new(), null, null, null, 0);
 }
+
+/// <summary>Picks of one tomogram: positions as fractions of the volume along X, Y and Z, angles (rot, tilt, psi, °) and scores (σ).</summary>
+public sealed record WarpTomoPicks(float[] X, float[] Y, float[] Z, float[] Rot, float[] Tilt, float[] Psi, float[] Score);

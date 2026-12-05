@@ -1,0 +1,82 @@
+/* Series › Tilts: legend, contact sheet in angle order, trim row, the selected tilt beside its spectrum and scatters, draft bar. */
+
+.tilt-legend { display: flex; flex-wrap: wrap; gap: 2px var(--w-space-m); margin-bottom: var(--w-space-s); font-size: var(--w-text-s); color: var(--w-muted); }
+.tilt-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.key { width: 10px; height: 10px; border-radius: 2px; box-sizing: border-box; flex: none; }
+.key.used { background: var(--w-well); border: 2px solid var(--colorCompoundBrandStroke); }
+.key.off { background: var(--w-well); border: 2px solid var(--w-bad); }
+.key.draft { border: 2px solid var(--plot-draft); }
+.key.missing { border: 1px dashed var(--w-muted); }
+.tilt-legend s.angle { text-decoration: line-through; font-size: calc(var(--w-text-s) - 1px); }
+.tilt-legend s.angle.auto { color: var(--w-bad-text, var(--w-bad)); }
+.tilt-legend s.angle.manual { color: var(--w-muted); }
+
+.tilt-strip { display: grid; grid-template-columns: repeat(auto-fill, minmax(46px, 1fr)); gap: 4px; margin-bottom: var(--w-space-m); }
+.tilt-tile { min-width: 0; border-radius: var(--borderRadiusMedium); cursor: pointer; }
+.tile-image { position: relative; aspect-ratio: 1; border-radius: var(--borderRadiusMedium); overflow: hidden; background: var(--w-well); }
+.tile-image img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.tile-mark { position: absolute; left: 0; right: 0; bottom: 0; padding: 1px 2px; background: rgba(0, 0, 0, .62); color: #fff; font-size: calc(var(--w-text-s) - 2px); line-height: 13px; text-align: center; white-space: nowrap; overflow: hidden; }
+.tile-dot { position: absolute; top: 3px; right: 3px; width: 6px; height: 6px; border-radius: 50%; background: var(--w-warn); }
+.tile-caption { display: flex; align-items: center; justify-content: center; gap: 2px; height: 20px; font-size: calc(var(--w-text-s) - 1px); color: var(--colorNeutralForeground2); white-space: nowrap; cursor: default; }
+.tile-caption input { width: 12px; height: 12px; margin: 0; accent-color: var(--colorBrandBackground); cursor: pointer; }
+.tile-caption input:disabled { cursor: default; }
+
+/* The selected tilt: an outline just outside the tile, apart from its border. */
+.tilt-tile.selected .tile-image { outline: 2px solid var(--colorNeutralForeground1); outline-offset: 1px; }
+/* Tilts are never darkened or faded: a used tilt has a blue border over the image's edge, one left out or deselected a
+   red one, and its struck angle says which (red: left out, grey: deselected). An unapplied change is amber. */
+.tile-image::after { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; }
+.tilt-tile.used .tile-image::after, .tilt-tile.processing .tile-image::after { box-shadow: inset 0 0 0 2px var(--colorCompoundBrandStroke); }
+.tilt-tile.auto .tile-image::after, .tilt-tile.manual .tile-image::after { box-shadow: inset 0 0 0 2px var(--w-bad); }
+.tilt-tile.auto .tile-caption span { color: var(--w-bad-text, var(--w-bad)); text-decoration: line-through; }
+.tilt-tile.manual .tile-caption span { color: var(--w-muted); text-decoration: line-through; }
+.tilt-tile.changed .tile-image::after { box-shadow: inset 0 0 0 2px var(--plot-draft); }
+.tilt-tile.missing .tile-image { background: none; border: 1px dashed var(--w-muted); box-sizing: border-box; }
+.tilt-tile.missing .tile-mark { background: none; color: var(--w-muted); }
+
+.trim-row { display: flex; align-items: center; flex-wrap: wrap; gap: var(--w-space-xs) var(--w-space-m); min-height: 40px; margin-bottom: var(--w-space-m); padding: 2px var(--w-space-m); border-radius: var(--borderRadiusMedium); background: var(--w-bar); }
+.trim-group { display: inline-flex; align-items: center; flex-wrap: wrap; gap: var(--w-space-xs) var(--w-space-m); white-space: nowrap; min-width: 0; }
+.trim-label { font-weight: 600; }
+.trim-value { font-weight: 600; min-width: 76px; }
+.trim-effect { font-size: var(--w-text-s); color: var(--w-muted); }
+.setup-link { margin-left: auto; padding: 0; border: 0; background: none; color: var(--colorBrandForegroundLink); font: inherit; font-size: var(--w-text-s); cursor: pointer; white-space: nowrap; }
+.setup-link:hover { text-decoration: underline; color: var(--colorBrandForegroundLinkHover); }
+
+/* The image and the spectrum side by side, the scatters beside them in one column while that has room, else below in two. */
+.tilt-evidence { display: grid; grid-template-columns: minmax(180px, 260px) minmax(0, 1fr); gap: var(--w-space) var(--w-space-l); align-items: start; margin-bottom: var(--w-space); }
+.tilt-evidence.with-spectrum { grid-template-columns: minmax(200px, 260px) minmax(220px, 300px) minmax(320px, 1fr); }
+.tilt-preview, .tilt-spectrum { margin: 0; min-width: 0; }
+.tilt-spectrum figcaption { margin-top: var(--w-space-xs); font-size: var(--w-text-s); color: var(--w-muted); }
+.preview-image { aspect-ratio: 1; }
+.preview-image .empty-evidence { min-height: 0; padding: var(--w-space); text-align: center; }
+.preview-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px var(--w-space-s); margin: var(--w-space-s) 0; }
+.preview-title b { font-size: var(--w-text-l); font-weight: 600; }
+.preview-title span { font-size: var(--w-text-s); color: var(--w-muted); }
+.tilt-preview .readings { gap: var(--w-space-xs) var(--w-space-m); margin-bottom: var(--w-space-xs); }
+.left-out { margin: 0 0 2px; font-size: var(--w-text-s); color: var(--w-bad-text, var(--w-bad)); }
+.movie-name { margin: 0; font-size: var(--w-text-s); color: var(--w-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tilt-plots { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--w-space-s) var(--w-space-l); min-width: 0; }
+.with-spectrum .tilt-plots { grid-template-columns: minmax(0, 1fr); }
+
+/* The series' apply bar: sticky and flush at the bottom of the view while the tab is in view. */
+.draft-actions { position: sticky; bottom: -8px; z-index: 3; display: flex; flex-direction: column; gap: 2px; padding: 4px var(--w-space-m);
+    border-radius: var(--borderRadiusMedium) var(--borderRadiusMedium) 0 0; background: var(--w-warn-bg); box-shadow: 0 -1px 0 var(--w-warn-line); color: var(--colorNeutralForeground2); }
+.draft-line, .draft-confirm { display: flex; align-items: center; flex-wrap: wrap; gap: var(--w-space-xs) var(--w-space-m); min-width: 0; min-height: 32px; }
+.draft-line b { color: var(--w-warn); font-weight: 600; white-space: nowrap; }
+.draft-summary, .draft-confirm > span:first-child { flex: 0 1 auto; min-width: 0; font-size: var(--w-text-s); line-height: 16px; }
+.draft-confirm { border-top: 1px solid var(--w-warn-line); padding-top: 2px; }
+.draft-actions ::deep fluent-button { flex: none; }
+.draft-stale { margin: 0 0 2px; font-size: var(--w-text-s); color: var(--w-warn); }
+
+@container series-detail (max-width: 1060px) {
+    .tilt-evidence.with-spectrum { grid-template-columns: repeat(2, minmax(0, 320px)); }
+    .tilt-evidence.with-spectrum .tilt-plots { grid-column: 1 / -1; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container series-detail (max-width: 640px) {
+    .tilt-evidence { grid-template-columns: minmax(0, 1fr); }
+    .tilt-evidence > .tilt-plots { grid-column: 1 / -1; }
+}
+@container series-detail (max-width: 460px) {
+    .tilt-evidence.with-spectrum { grid-template-columns: minmax(0, 1fr); }
+    .tilt-plots, .tilt-evidence.with-spectrum .tilt-plots { grid-template-columns: minmax(0, 1fr); }
+}

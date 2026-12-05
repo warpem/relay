@@ -1,0 +1,85 @@
+@using Refund.Services.WarpTomo
+@using Refund.Components.TomogramViewerJs
+@* Series › Tomogram: Relay's tomogram viewer on the raw or denoised tomogram, the reconstruction's readings and the
+   denoiser version the denoised tomogram was made with beside the version the session has. *@
+
+@{
+    var recon = WarpTomoText.Status(Series, "reconstruct");
+    var denoise = WarpTomoText.Status(Series, "denoise");
+    var denoiser = Session.DenoiserStatus;
+    bool hasDenoised = Series.DenoisedTomogramPath.Length > 0;
+    bool showDenoised = Denoised && hasDenoised;
+    string path = WarpTomoSeriesDetailModel.ShownTomogram(Series, Denoised);
+}
+
+<WarpTomoSubTabHead Title="Tomogram" Pages="@([WarpTomoSetupPage.Reconstruction, WarpTomoSetupPage.Denoising])" OpenSetup="OpenSetup">
+    Reconstruction @WarpTomoText.Word(Series, "reconstruct")@if (denoise != WarpTomoStageStatus.Off) { <text> · Denoising @WarpTomoText.Word(Series, "denoise")</text> }
+</WarpTomoSubTabHead>
+
+<div class="tomogram-grid">
+    <figure class="slab">
+        <div class="slab-controls">
+            @if (Series.TomogramPath.Length > 0)
+            {
+                <WarpTomoTomogramSwitch Series="Series" Denoised="Denoised" DenoisedChanged="DenoisedChanged" />
+                @if (WarpTomoText.StaleNote(showDenoised ? denoise : recon) is { } stale) { <span class="stale-note">@stale</span> }
+                @if (_volume is { } shown) { <span class="shown-at">Shown at @shown.PixelSizeAngstrom.ToString("0.##") Å/px</span> }
+            }
+        </div>
+        @if (path != null)
+        {
+            <div class="slab-viewer">
+                <TomogramViewerJs @key="@($"{path}:{Revision}")" TomogramPath="@path" MinWidth="240" MinHeight="420" />
+            </div>
+        }
+        else
+        {
+            <div class="slab-image image-well"><div class="empty-evidence">@WarpTomoSeriesDetailModel.Waiting(recon, "reconstruction")</div></div>
+        }
+        @if (_volumeError != null) { <p class="stage-error" role="alert">@_volumeError</p> }
+        @if (recon == WarpTomoStageStatus.Failed && WarpTomoText.Failure(Series, "reconstruct") is { Length: > 0 } error) { <p class="stage-error" role="alert">@error</p> }
+    </figure>
+    <div class="tomogram-side">
+        <dl class="readings">
+            <div><dt>Size</dt><dd>@(_volume is { } v ? $"{v.X} × {v.Y} × {v.Z}" : "—")@if (_volume != null) { <span> voxels</span> }</dd></div>
+            <div><dt>Reconstructed</dt><dd>@(Series.ReconstructedAt is { } at ? WarpTomoText.Day(at) : "—")</dd></div>
+            @if (Series.Halves is { } halves) { <div><dt>Half-tomograms</dt><dd>@WarpTomoSetupCatalog.ChoiceLabel(halves)</dd></div> }
+        </dl>
+        @if (denoise != WarpTomoStageStatus.Off || hasDenoised)
+        {
+            <div class="minor-head">
+                <WarpTomoSubTabHead Title="Denoiser">@WarpTomoExpandedView.DenoiserLine(denoiser)</WarpTomoSubTabHead>
+            </div>
+            <dl class="readings">
+                <div title="@(hasDenoised && denoiser.Version > Series.DenoiseModel ? $"Denoised again with v{denoiser.Version}" : null)"><dt>This tomogram</dt>
+                    <dd class="@(hasDenoised && Series.DenoiseModel < denoiser.Version ? "older" : null)">@(hasDenoised ? $"v{Series.DenoiseModel}" : "—")</dd></div>
+                <div><dt>Session's</dt><dd>@(denoiser.HasModel ? $"v{denoiser.Version}" : "none yet")</dd></div>
+            </dl>
+            @if (denoise == WarpTomoStageStatus.Failed && WarpTomoText.Failure(Series, "denoise") is { Length: > 0 } denoiseError) { <p class="stage-error" role="alert">@denoiseError</p> }
+        }
+    </div>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public WarpTomoSession Session { get; set; }
+    [Parameter, EditorRequired] public WarpTomoSeries Series { get; set; }
+    /// <summary>The denoised tomogram is shown where there is one; the raw one otherwise.</summary>
+    [Parameter] public bool Denoised { get; set; }
+    [Parameter] public EventCallback<bool> DenoisedChanged { get; set; }
+    /// <summary>Changes when the series' stages are collected anew, so the viewer reloads a rewritten tomogram.</summary>
+    [Parameter] public string Revision { get; set; }
+    [Parameter] public EventCallback<WarpTomoSetupPage> OpenSetup { get; set; }
+
+    private WarpTomoVolume _volume;
+    private string _volumeError;
+    private string _read;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        string path = WarpTomoSeriesDetailModel.ShownTomogram(Series, Denoised), key = $"{path}:{Revision}";
+        if (key == _read) return;
+        _read = key;
+        var (volume, error) = await Task.Run(() => WarpTomoSeriesDetailModel.ReadVolume(Session, path));
+        if (_read == key) (_volume, _volumeError) = (volume, error);
+    }
+}

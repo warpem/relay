@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Text.RegularExpressions;
 using Refund.Services.LiveSession;
 using Refund.Services.Warp;
 using VYaml.Serialization;
@@ -230,6 +229,37 @@ public sealed partial class WarpTomoSession
     private string SeriesXml(string name) => Path.Combine(SeriesDirectory, name + ".xml");
     /// <summary>The series' metadata as the stage left it, opened as a series by its .tomostar name.</summary>
     private string SnapshotPath(string name, string stage) => Path.Combine(SeriesDirectory, "stages", $"{name}.{stage}.xml");
+    /// <summary>IMOD tiltalign's log of the series' collected alignment; an AreTomo alignment leaves none.</summary>
+    private string AlignLogPath(string name) => Path.Combine(SeriesDirectory, "stages", $"{name}.align.log");
+    /// <summary>The MissAlignment result collected with the series' current MissAlignment outcome.</summary>
+    private string MissKeptPath(string name) => Path.Combine(SeriesDirectory, "stages", $"{name}.miss.json");
+    /// <summary>The power spectra of the series' collected CTF fit, where Warp looks for those of its snapshot.</summary>
+    private string CtfSpectrumPath(string name) => Path.Combine(SeriesDirectory, "stages", Movie.PowerSpectrumDirName, $"{name}.ctf.mrc");
+    /// <summary>Copies <paramref name="source"/> to <paramref name="target"/> whole, or deletes the target when there is no source.</summary>
+    private static void KeepCopy(string source, string target)
+    {
+        if (!File.Exists(source)) { DeleteFile(target); return; }
+        Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+        string temporary = target + ".writing";
+        File.Copy(source, temporary, true); File.Move(temporary, target, true);
+    }
+    /// <summary>
+    /// Outside the lock: the per-tilt results of the series' collected alignment, MissAlignment and tilt-series CTF fit,
+    /// the latter with the power spectra kept beside its snapshot.
+    /// </summary>
+    public WarpTomoSeriesEvidence SeriesEvidence(string name)
+    {
+        string ctf = SnapshotPath(name, "ctf");
+        var tilts = _evidence.Ctf(ctf, SeriesDirectory);
+        var (aligned, residualError) = _evidence.Alignment(SnapshotPath(name, "stack"), SnapshotPath(name, "align"), AlignLogPath(name));
+        return new(aligned, _evidence.Miss(MissKeptPath(name)), tilts, tilts != null && File.Exists(CtfSpectrumPath(name)) ? ctf : null, residualError);
+    }
+
+    /// <summary>A tomogram's size and pixel size from its header, outside the lock; null when the file is not there, and the read's exception when its header can't be read.</summary>
+    public WarpTomoVolume Volume(string path) => string.IsNullOrEmpty(path) ? null : _evidence.Volume(path);
+
+    private readonly WarpTomoEvidenceReader _evidence = new();
+
     private void SaveSnapshot(string name, string stage)
     {
         string snapshot = SnapshotPath(name, stage), temporary = snapshot + ".writing";
@@ -634,8 +664,12 @@ public sealed partial class WarpTomoSession
                         SaveSnapshot(name, "stack"); outcomes.Add(new(stage, null)); break;
                     case "align":
                         var (axis, problem) = ImportAlignment(path, task.Settings);
-                        // Read before the aligner's files go.
-                        double? residual = AlignmentResidualNanometer(AlignerDirectory(name));
+                        // Kept before the aligner's files go.
+                        KeepCopy(Path.Combine(AlignerDirectory(name), "align.log"), AlignLogPath(name));
+                        double? residual = null;
+                        // The alignment stands without its residuals; the Alignment tab says why the log can't be read.
+                        try { residual = File.Exists(AlignLogPath(name)) ? TiltAlignLog.Parse(File.ReadLines(AlignLogPath(name))).MeanResidualNanometer : null; }
+                        catch (InvalidDataException ex) { _logger.Warning(ex, "Warp Tomo could not read the residuals of {Series} from tiltalign's log", name); }
                         SaveSnapshot(name, "align");
                         if (task.Settings.Alignment.DeleteIntermediateFiles)
                             try { DeleteAlignerFiles(name); }
@@ -643,12 +677,15 @@ public sealed partial class WarpTomoSession
                         outcomes.Add(new(stage, null, AxisDegrees: axis, AxisProblem: problem ?? "", ResidualNanometer: residual)); break;
                     case "miss":
                         var result = MissAlignmentResult.Load(task.Outputs.MissResult) ?? throw new InvalidDataException("MissAlignment's result is empty.");
-                        var miss = new WarpTomoMissOutcome(result.StepsTotal, result.StepsFailed, result.FailedSteps, result.MedianCorrectionAngstrom, result.Error ?? "");
-                        if (miss.Error.Length == 0) SaveSnapshot(name, "miss");
+                        var miss = new WarpTomoMissOutcome(result.StepsTotal, result.StepsFailed, result.FailedSteps, result.MedianCorrectionAngstrom, result.Error ?? "", task.Settings.MissAlignment);
+                        // A run with failed steps still refined the series and is kept; one the tool failed left it unchanged.
+                        if (miss.Error.Length == 0) { KeepCopy(task.Outputs.MissResult, MissKeptPath(name)); SaveSnapshot(name, "miss"); }
+                        else DeleteFile(MissKeptPath(name));
                         outcomes.Add(new(stage, null, Miss: miss)); break;
                     case "ctf":
                         var series = new TiltSeries(path); series.ThrowIfMetaUnreadable();
                         if (series.OptionsCTF == null) throw NotWritten("the tilt-series CTF");
+                        KeepCopy(series.PowerSpectrumPath, CtfSpectrumPath(name));
                         SaveSnapshot(name, "ctf");
                         var (resolution, defocus) = CtfReadings(series);
                         outcomes.Add(new(stage, null, CtfResolutionAngstrom: resolution, DefocusMicrometer: defocus)); break;
@@ -697,22 +734,6 @@ public sealed partial class WarpTomoSession
         series.SaveMeta();
         return TiltAxisConsensus.MemberAxis(series);
     }
-
-    /// <summary>
-    /// The mean residual error IMOD's tiltalign reported (nm), its last fit's, from the align.log an Etomo alignment
-    /// leaves in <paramref name="alignerDirectory"/>; null without one (AreTomo reports none), or in other units.
-    /// </summary>
-    internal static double? AlignmentResidualNanometer(string alignerDirectory)
-    {
-        string log = Path.Combine(alignerDirectory, "align.log");
-        if (!File.Exists(log)) return null;
-        double? residual = null;
-        foreach (string line in File.ReadLines(log))
-            if (ResidualLine().Match(line) is { Success: true } m && double.TryParse(m.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double value)) residual = value;
-        return residual;
-    }
-    [GeneratedRegex(@"Residual error mean and sd:\s*([-+0-9.eE]+)\s+[-+0-9.eE]+\s*\(?nm\)?", RegexOptions.IgnoreCase)]
-    private static partial Regex ResidualLine();
 
     /// <summary>
     /// A tilt-series CTF fit's resolution (Å) and its defocus at the tilt nearest 0° (µm), as the series' metadata holds
@@ -794,9 +815,9 @@ public sealed partial class WarpTomoSession
             if (s.StageFailure?.Stage == stage.Stage) s.StageFailure = null;
             switch (stage.Stage)
             {
-                case "align": s.AlignedAt = now; s.AlignedAxisDegrees = outcome.AxisDegrees; s.AlignedAxisProblem = outcome.AxisProblem; s.AlignedResidualNanometer = outcome.ResidualNanometer; break;
+                case "align": s.AlignedAt = now; s.AlignedWith = task.Settings.Alignment; s.AlignedAxisDegrees = outcome.AxisDegrees; s.AlignedAxisProblem = outcome.AxisProblem; s.AlignedResidualNanometer = outcome.ResidualNanometer; break;
                 case "miss": s.Miss = outcome.Miss; break;
-                case "ctf": s.CtfResolutionAngstrom = outcome.CtfResolutionAngstrom; s.DefocusMicrometer = outcome.DefocusMicrometer; break;
+                case "ctf": s.CtfFittedWith = task.Settings.SeriesCtf; s.CtfResolutionAngstrom = outcome.CtfResolutionAngstrom; s.DefocusMicrometer = outcome.DefocusMicrometer; break;
                 case "reconstruct":
                     s.TomogramPath = task.Outputs.Tomogram; s.ReconstructedAt = now;
                     s.Halves = task.Settings.Denoising.Enabled ? task.Settings.Reconstruction.HalvesFrom : null; break;
@@ -839,8 +860,8 @@ public sealed partial class WarpTomoSession
     /// </summary>
     private void ClearSeriesResults(WarpTomoSeries s)
     {
-        s.AlignedAt = null; s.AlignedAxisDegrees = null; s.AlignedAxisProblem = ""; s.AlignedResidualNanometer = null; s.Miss = null; s.StageFailure = null; s.TomogramPath = s.ThumbnailPath = "";
-        s.CtfResolutionAngstrom = s.DefocusMicrometer = null; s.ReconstructedAt = null; s.Halves = null; ForgetDenoised(s); ForgetMatching(s);
+        s.AlignedAt = null; s.AlignedWith = null; s.AlignedAxisDegrees = null; s.AlignedAxisProblem = ""; s.AlignedResidualNanometer = null; s.Miss = null; s.StageFailure = null; s.TomogramPath = s.ThumbnailPath = "";
+        s.CtfFittedWith = null; s.CtfResolutionAngstrom = s.DefocusMicrometer = null; s.ReconstructedAt = null; s.Halves = null; ForgetDenoised(s); ForgetMatching(s);
     }
     /// <summary>Under the lock: makes the stage whose metadata snapshot is gone or unreadable anew, with the stages made from it.</summary>
     private void RedoFrom(WarpTomoSeries s, string stage)

@@ -53,7 +53,7 @@ else
             <section class="table-pane" aria-label="Series table">
                 <WarpTomoSeriesTable All="Session.Series" Rows="rows" Sort="@State.Sort" Descending="State.Descending" OnSort="@(x => { State.Sort = x.Key; State.Descending = x.Descending; })"
                                      Stage="@State.Stage" SelectedNumber="selected?.Number" Busy="Busy"
-                                     OnSelect="@(n => State.Selected = n)" OnRate="@(x => Run(() => Commands.Rate(x.Series, x.Rating)))" />
+                                     OnSelect="@(n => Select(n))" OnRate="@(x => Run(() => Commands.Rate(x.Series, x.Rating)))" />
             </section>
             @if (selected != null)
             {
@@ -65,8 +65,9 @@ else
                             <FluentButton Appearance="ButtonAppearance.Subtle" OnClick="@(() => { State.Query = ""; State.Filter = null; })">Show all</FluentButton>
                         </div>
                     }
-                    <WarpTomoSeriesDetail Series="selected" Rows="@(rows.Contains(selected) ? rows : WarpTomoSeriesTable.Order(Session.Series, State.Sort, State.Descending, State.Stage))" Commands="Commands" Run="Run" Busy="Busy" Running="Running"
-                                          OnSelect="@(n => State.Selected = n)" />
+                    <WarpTomoSeriesDetail Session="Session" Series="selected" Rows="@(rows.Contains(selected) ? rows : WarpTomoSeriesTable.Order(Session.Series, State.Sort, State.Descending, State.Stage))" Commands="Commands" Run="Run" Busy="Busy" Running="Running"
+                                          OnSelect="Select" SubTab="@State.Detail" SubTabChanged="@(t => State.Detail = t)"
+                                          Draft="@DraftOf(selected)" DraftChanged="@(d => SetDraft(selected, d))" Denoised="State.Denoised" DenoisedChanged="@(d => State.Denoised = d)" OpenSetup="OpenSetup" />
                 </section>
             }
         </div>
@@ -84,6 +85,12 @@ else
         public string Filter { get; set; }
         public string Query { get; set; } = "";
         public int? Selected { get; set; }
+        /// <summary>The open sub-tab of the series detail; null opens the one the series' state calls for.</summary>
+        public string Detail { get; set; }
+        /// <summary>Unapplied tilt edits by series name, kept while another series is open.</summary>
+        public Dictionary<string, WarpTomoTiltDraft> TiltDrafts { get; } = new(StringComparer.Ordinal);
+        /// <summary>The tomogram and picking views show the denoised tomogram where there is one.</summary>
+        public bool Denoised { get; set; } = true;
     }
 
     [Parameter, EditorRequired] public WarpTomoSession Session { get; set; }
@@ -92,6 +99,7 @@ else
     [Parameter, EditorRequired] public Func<Func<Task>, Task> Run { get; set; }
     [Parameter] public bool Busy { get; set; }
     [Parameter] public bool Running { get; set; }
+    [Parameter] public EventCallback<WarpTomoSetupPage> OpenSetup { get; set; }
 
     private List<WarpTomoSeries> Rows
     {
@@ -109,6 +117,20 @@ else
     {
         if (State.Filter?.StartsWith("stage:", StringComparison.Ordinal) == true && !State.Filter.StartsWith($"stage:{step}:", StringComparison.Ordinal)) State.Filter = null;
         State.Stage = step;
+        if (step != null) State.Detail = WarpTomoSeriesDetailModel.TabFor(step);
+    }
+
+    private void Select(int? number)
+    {
+        State.Selected = number;
+        if (number == null) State.Detail = null;
+    }
+
+    private WarpTomoTiltDraft DraftOf(WarpTomoSeries s) => State.TiltDrafts.TryGetValue(s.Name, out var d) && d.Differs(s) ? d : null;
+
+    private void SetDraft(WarpTomoSeries s, WarpTomoTiltDraft draft)
+    {
+        if (draft == null) State.TiltDrafts.Remove(s.Name); else State.TiltDrafts[s.Name] = draft;
     }
 
     private sealed record Chip(string Label, string Filter, int Count, string Color = null, string Title = null);
