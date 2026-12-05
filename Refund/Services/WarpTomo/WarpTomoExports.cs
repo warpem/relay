@@ -127,9 +127,11 @@ public sealed partial class WarpTomoSession
     /// <summary>
     /// Writes the series <paramref name="selection"/> takes now into <paramref name="directory"/>, replacing a previous
     /// export there: each series' .tomostar and its metadata after the CTF, naming the session's tilt movies, and
-    /// processed_items.json; for tomograms, links to them under reconstruction/ (and its denoised/); for particles, the
-    /// files of each series' particle export under particles/ (hard links, or copies) and particles.star combining them,
-    /// with its tomograms and optimisation set for tilt series. Paths in the files are relative to
+    /// processed_items.json; for tomograms, its own names for them under reconstruction/ (and its denoised/); for particles,
+    /// the files of each series' particle export under particles/ and particles.star combining them,
+    /// with its tomograms and optimisation set for tilt series. Its own names are hard links, or copies where the file
+    /// system cannot link, so they hold once the session deletes its file, as it does a denoised tomogram that another
+    /// denoiser version replaced. Paths in the files are relative to
     /// <paramref name="spaceRoot"/>, which jobs run in; the returned manifest's are absolute. While the lease is held, the
     /// session keeps the export folders it takes.
     /// </summary>
@@ -200,7 +202,7 @@ public sealed partial class WarpTomoSession
         {
             string link = Path.Combine(directory, relative);
             Directory.CreateDirectory(Path.GetDirectoryName(link)!);
-            File.CreateSymbolicLink(link, Path.GetFullPath(target));
+            HardLinks.LinkOrCopy(target, link);
         }
     }
 

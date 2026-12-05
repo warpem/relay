@@ -330,7 +330,7 @@ public sealed partial class WarpTomoMockWorkerTests
     }
 
     // Subtomograms are exported with the session's table of them. Each export job writes the series its selection takes,
-    // rated or not, and replaces what it wrote before: tilt series as metadata, tomograms as links to the session's.
+    // rated or not, and replaces what it wrote before: tilt series as metadata, tomograms under its own names for the session's.
     [Fact]
     public async Task EachExportJobWritesTheSeriesItsSelectionTakes()
     {
@@ -360,16 +360,21 @@ public sealed partial class WarpTomoMockWorkerTests
         tiltSeries = await RunExportJob<WarpTomoTiltSeriesExportJob>(f, 7, j => j.MinRating = 3);
         AssertTiltSeriesExport(f, tiltSeries, Assert.IsType<TiltSeriesSet>(tiltSeries.PortsOut["TiltSeries"].GetResourceDescription()), "A");
 
-        // Tomograms: links to the session's, read as a tomogram set; denoised ones only where there are some.
+        // Tomograms: the job's own names for the session's, read as a tomogram set, which hold when the session's file
+        // is gone (as a denoised tomogram is once another denoiser version replaces it); denoised ones only where there are some.
         var tomograms = await RunExportJob<WarpTomoTomogramsExportJob>(f, 8);
         var set = Assert.IsType<TomogramSet>(tomograms.PortsOut["Tomograms"].GetResourceDescription());
         AssertTiltSeriesExport(f, tomograms, set.TiltSeriesSet, "A", "B");
         Assert.Null(set.ToTomogramDenoisedPath);
         foreach (var s in f.Session.Series)
         {
-            string link = set.ToTomogramPath(s.Name);
-            Assert.StartsWith(tomograms.DirectoryPath + Path.DirectorySeparatorChar, link);
-            Assert.Equal(Path.GetFullPath(s.TomogramPath), new FileInfo(link).LinkTarget);
+            string own = set.ToTomogramPath(s.Name), moved = s.TomogramPath + ".moved";
+            Assert.StartsWith(tomograms.DirectoryPath + Path.DirectorySeparatorChar, own);
+            Assert.Null(new FileInfo(own).LinkTarget);
+            byte[] tomogram = File.ReadAllBytes(s.TomogramPath);
+            File.Move(s.TomogramPath, moved);
+            try { Assert.Equal(tomogram, File.ReadAllBytes(own)); }
+            finally { File.Move(moved, s.TomogramPath); }
         }
         Assert.Equal(WarpTomoSession.NothingToExport(new(WarpTomoExportKind.Tomograms, Denoised: true)),
             (await Assert.ThrowsAsync<InvalidOperationException>(() => RunExportJob<WarpTomoTomogramsExportJob>(f, 9, j => j.Denoised = true))).Message);
