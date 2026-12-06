@@ -656,6 +656,7 @@ public sealed class WarpExpandedViewTests
             services.AddSingleton(new ExpandedJobViewService(h.Manager, session, NullLogger<ExpandedJobViewService>.Instance));
             services.AddSingleton(new FileService(NullLogger<FileService>.Instance));
             services.AddSingleton<IJSRuntime, NoJsRuntime>();
+            services.AddSingleton<NavigationManager>(new TestNavigation());
             services.AddSingleton<ScatterHighlightService>();
             services.AddSingleton<GlobalTooltipService>();
             services.AddSingleton<IComponentActivator>(h._activator);
@@ -663,6 +664,17 @@ public sealed class WarpExpandedViewTests
             h._activator.Services = h._services;
             h._renderer = new HtmlRenderer(h._services, h._services.GetRequiredService<ILoggerFactory>());
             return h;
+        }
+
+        /// <summary>The browser's location at the job's page, following what the view navigates to.</summary>
+        private sealed class TestNavigation : NavigationManager
+        {
+            public TestNavigation() => Initialize("https://relay.test/", "https://relay.test/P1/S1/V1/J1");
+            protected override void NavigateToCore(string uri, NavigationOptions options)
+            {
+                Uri = ToAbsoluteUri(uri).ToString();
+                NotifyLocationChanged(false);
+            }
         }
 
         public Task OpenAsync() => _renderer.Dispatcher.InvokeAsync(async () =>
