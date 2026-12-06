@@ -103,7 +103,8 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
                 var failed = series.Where(s => s.FailedStep != null).Select(s => new WarpTomoSeriesFailure(s.Number, s.Name, s.FailedStep)).ToArray();
                 return new(_view.Count, c.Processed, c.Pending, c.Outdated, c.Failed, series.Count, series.Count(s => s.State == WarpTomoSeriesState.Imported), LastInputAt, Running,
                     tomograms.Length, tomograms.Max(s => s.ReconstructedAt), series.Count(s => s.HeldAtCheckpoint), series.Count(s => s.Growing), series.Count(s => s.AwaitsMovies),
-                    failed, Settings.TemplateMatching.Enabled ? _pickingStatus.PicksWithinBounds : null, _arrivals.PerHour(DateTime.UtcNow, Running ? StartedAt : null));
+                    failed, Settings.TemplateMatching.Enabled ? _pickingStatus.PicksWithinBounds : null, _arrivals.PerHour(DateTime.UtcNow, Running ? StartedAt : null),
+                    WarpTomoSeriesByState.Of(series), _checkpointStatus with { State = new() }, _denoiserStatus);
             }
         }
     }

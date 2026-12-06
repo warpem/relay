@@ -143,6 +143,26 @@ public sealed class WarpTomoOverviewTests
         Assert.Equal("keeping up", WarpTomoOverviewText.Pace(WarpTomoOverview.LaneLoad(WarpTomoSession.Heavy, [], [])));
     }
 
+    // The job card's pie: each series once, in the first state that applies; waiting for a model or score bounds is done.
+    [Fact]
+    public void EachSeriesIsCountedOnceByWhereItIs()
+    {
+        WarpTomoSeries Imported(int n, Dictionary<string, WarpTomoStageStatus> steps, bool excluded = false)
+        { var s = Series(n, steps, excluded); s.State = WarpTomoSeriesState.Imported; return s; }
+        var waiting = Steps(WarpTomoStageStatus.Done, match: WarpTomoStageStatus.Done);
+        waiting["export"] = WarpTomoStageStatus.Waiting;
+        var growing = Series(9, Steps(WarpTomoStageStatus.Waiting));
+        growing.State = WarpTomoSeriesState.Collecting;
+        var series = new[]
+        {
+            Imported(1, Steps(WarpTomoStageStatus.Done)), Imported(2, waiting), Imported(3, Steps(WarpTomoStageStatus.Running)), Imported(4, Steps(WarpTomoStageStatus.Outdated)),
+            Imported(5, Steps(WarpTomoStageStatus.Queued)), Imported(6, Steps(WarpTomoStageStatus.Held)), Imported(7, Steps(WarpTomoStageStatus.Failed)),
+            // Excluded first: a failed step of an excluded series is not counted as failed.
+            Imported(8, Steps(WarpTomoStageStatus.Failed), excluded: true), growing
+        };
+        Assert.Equal(new WarpTomoSeriesByState(Growing: 1, Processing: 3, Held: 1, Done: 2, Excluded: 1, Failed: 1), WarpTomoSeriesByState.Of(series));
+    }
+
     [Fact]
     public void ATimelineRowHoldsItsTiltsRunsAndWhichRunIsCurrent()
     {
@@ -183,7 +203,7 @@ public sealed class WarpTomoOverviewTests
         s.Steps = new Dictionary<string, WarpTomoStageStatus>(s.Steps) { ["ctf"] = WarpTomoStageStatus.Failed };
         Assert.Null(WarpTomoOverview.TimelineRow(s, now, t => t.FirstSeenAt).HeldSince);
         Assert.Equal("ctf", WarpTomoOverview.TimelineRow(s, now, t => t.FirstSeenAt).FailedStep);
-        // The tilts' span is when their movies were written, given per tilt.
+        // The tilts' span is when their movies were found, given per tilt.
         Assert.Equal(T0.AddMinutes(-5), WarpTomoOverview.TimelineRow(s, now, t => t.FirstSeenAt.AddMinutes(-5)).FirstTiltAt);
     }
 
@@ -215,17 +235,66 @@ public sealed class WarpTomoOverviewTests
         Assert.Contains("issued 14:36, ran 14:37–14:39", built.Bars.Single(b => b.Cls == "live").Title);
         Assert.Contains("Mon 14:30", built.Title);
 
-        var ticks = WarpTomoTimeline.Ticks(T0, T0.AddHours(2), zone);
+        // Busy throughout: nothing is cut.
+        WarpTomoTimeline.ClockAxis Axis(DateTime t0, DateTime t1) => WarpTomoTimeline.ClockAxis.Of([(t0, t1)], t0, t1);
+        var ticks = WarpTomoTimeline.Ticks(Axis(T0, T0.AddHours(2)), zone);
         Assert.Equal(["15:00", "15:30", "16:00"], ticks.Select(t => t.Label));
         Assert.Equal([false, false, true], ticks.Select(t => t.Late));
         // No tick repeats the end's minute, which the end label names.
-        Assert.Equal(["14:31"], WarpTomoTimeline.Ticks(T0, T0.AddSeconds(150), zone).Select(t => t.Label));
+        Assert.Equal(["14:31"], WarpTomoTimeline.Ticks(Axis(T0, T0.AddSeconds(150)), zone).Select(t => t.Label));
         // A tick names its day where the day is not the end's, and where it changes.
-        Assert.Equal(["Mon 23:00", "23:30", "Tue 00:00", "00:30", "01:00", "01:30"], WarpTomoTimeline.Ticks(T0.AddHours(8), T0.AddHours(12), zone).Select(t => t.Label));
+        Assert.Equal(["Mon 23:00", "23:30", "Tue 00:00", "00:30", "01:00", "01:30"], WarpTomoTimeline.Ticks(Axis(T0.AddHours(8), T0.AddHours(12)), zone).Select(t => t.Label));
 
-        var marks = WarpTomoTimeline.Marks([new(T0.AddMinutes(30), WarpTomoMarkKind.Started, "")], T0, T0.AddHours(2), zone);
+        var marks = WarpTomoTimeline.Marks([new(T0.AddMinutes(30), WarpTomoMarkKind.Started, "")], Axis(T0, T0.AddHours(2)), zone);
         Assert.Equal("started 15:00", marks.Single().Label);
         Assert.Equal("Processing started Mon 15:00", marks.Single().Title);
+
+        // The start's label runs right from the axis's left edge; a checkpoint settling 5 min later keeps only its line.
+        var crowded = WarpTomoTimeline.Marks([new(T0, WarpTomoMarkKind.Started, ""), new(T0.AddMinutes(5), WarpTomoMarkKind.Checkpoint, "84°")], Axis(T0, T0.AddHours(1)), zone);
+        Assert.Equal(["started 14:30", ""], crowded.Select(m => m.Label));
+    }
+
+    // A session left running over a long weekend: the idle days are cut from the wall clock to a break, so the series
+    // before and after keep the axis between them, and a series' latency since its last tilt leaves them out.
+    [Fact]
+    public void IdleDaysAreCutFromTheTimeline()
+    {
+        DateTime later = T0.AddDays(3);
+        WarpTomoTimelineRow Row(int n, DateTime first, DateTime last, DateTime end) => new(n, $"TS_{n}", first, last, last.AddMinutes(1),
+            [new(["reconstruct"], WarpTomoSession.Live, last.AddMinutes(1), last.AddMinutes(2), end, WarpTomoRunOutcome.Done, true, 0)], null);
+        // The second series' last tilt came before the weekend; it was reconstructed after it.
+        var rows = new[] { Row(1, T0, T0.AddMinutes(10), T0.AddMinutes(20)), Row(2, T0.AddMinutes(5), T0.AddMinutes(15), later.AddMinutes(20)),
+            Row(3, later, later.AddMinutes(10), later.AddMinutes(25)) };
+        var now = later.AddMinutes(30);
+        var built = rows.Select(r => WarpTomoTimeline.BuildRow(r, now)).ToList();
+        // The waiting reconstruction runs from T0 + 17 min to after the weekend, so it is busy throughout: drop it to see the gap.
+        var axis = WarpTomoTimeline.ClockAxis.Of(WarpTomoTimeline.Busy([built[0], built[2]]), T0.AddMinutes(-5), now);
+
+        var cut = Assert.Single(axis.Cuts);
+        Assert.Equal((T0.AddMinutes(25), later.AddMinutes(-5)), cut);
+        Assert.Equal(TimeSpan.FromMinutes(30 + 35), axis.Shown);
+        // Kept time shares the axis; the break is 16 units, whatever the gap's length.
+        Assert.Equal(25.0 / 65 * 984, axis.X(T0.AddMinutes(20)), 6);
+        Assert.Equal(axis.X(cut.From) + 16, axis.X(cut.To), 6);
+        Assert.InRange(axis.X(T0.AddDays(1)), axis.X(cut.From), axis.X(cut.To));
+        Assert.Equal(1000, axis.X(now));
+        // Since the last tilt: the reconstruction finished 3 d 5 min after it, of which 35 min were not idle.
+        Assert.Equal(TimeSpan.FromMinutes(35), axis.Kept(T0.AddMinutes(15), later.AddMinutes(20)));
+
+        // No tick falls in the cut or crowds its break; the day is named after it.
+        var zone = TimeZoneInfo.Utc;
+        var ticks = WarpTomoTimeline.Ticks(axis, zone);
+        Assert.NotEmpty(ticks);
+        double breakAt = axis.X(cut.From) + 8, breakHalf = WarpTomoTimeline.LabelUnits(WarpTomoOverviewText.Span(cut.To - cut.From)) / 2;
+        Assert.All(ticks, t => Assert.True(Math.Abs(t.X - breakAt) >= breakHalf + WarpTomoTimeline.LabelUnits(t.Label) / 2, $"{t.Label} at {t.X}"));
+        Assert.Contains(ticks, t => t.Label.StartsWith(WarpTomoText.Day(later, zone)[..3]));
+
+        // A short pause stays on the axis.
+        Assert.Empty(WarpTomoTimeline.ClockAxis.Of([(T0, T0.AddMinutes(10)), (T0.AddMinutes(60), T0.AddMinutes(70))], T0, T0.AddMinutes(70)).Cuts);
+        // Waiting to complete and being held are not work: a series waiting across the weekend does not keep the days.
+        var waiting = WarpTomoTimeline.BuildRow(new WarpTomoTimelineRow(4, "TS_4", T0, T0.AddMinutes(10), null, [], null), now);
+        Assert.Contains(waiting.Bars, b => b.Cls == "wait" && b.To == now);
+        Assert.Single(WarpTomoTimeline.ClockAxis.Of(WarpTomoTimeline.Busy([waiting, built[2]]), T0, now).Cuts);
     }
 
     // Trends run in the order acquired by the mdocs' time stamps across series; an untimed item stays after the item found before it.

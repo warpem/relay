@@ -1,0 +1,58 @@
+@using Refund.Services.WarpTomo
+@using SkiaSharp
+@using Warp
+@using Warp.Headers
+@* The central XY slice of the session's prepared template map, Size px on its longer side; dimmed while the template
+   is not the one the settings name. *@
+
+<span class="template-slice @(Status?.Ready == false ? "stale" : null)" style="--size: @(Size)px" title="@_error">
+    @if (_image != null) { <img src="@_image" alt="@($"Central XY slice of {Status.Template.Name}")" /> }
+</span>
+
+@code {
+    [Parameter, EditorRequired] public WarpTomoTemplateStatus Status { get; set; }
+    [Parameter] public int Size { get; set; } = 48;
+
+    private string _key, _image, _error;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        string path = Status?.Template?.Path;
+        string key = string.IsNullOrEmpty(path) ? null : $"{path}:{Status.Template.Fingerprint}";
+        if (key == _key) return;
+        _key = key;
+        if (key == null) { (_image, _error) = (null, null); return; }
+        var (image, error) = await Task.Run(() =>
+        {
+            try { return (DataUrl(CentralSlice(path)), (string)null); }
+            catch (Exception e) { return (null, $"Can't read {System.IO.Path.GetFileName(path)}: {e.Message}"); }
+        });
+        if (_key == key) (_image, _error) = (image, error);
+    }
+
+    /// <summary>
+    /// The map's central XY slice (Z = depth / 2) as grey levels from its minimum to its maximum, rows from the top of
+    /// the image, so Y points up as in Relay's slice viewers.
+    /// </summary>
+    internal static (byte[] Pixels, int Width, int Height) CentralSlice(string path)
+    {
+        var header = MapHeader.ReadFromFile(path);
+        int w = header.Dimensions.X, h = header.Dimensions.Y;
+        using var slice = Image.FromFile(path, header.Dimensions.Z / 2);
+        float[] values = slice.GetHost(Intent.Read)[0];
+        float min = values.Min(), max = values.Max(), scale = max > min ? 255f / (max - min) : 0;
+        var pixels = new byte[w * h];
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++)
+                pixels[y * w + x] = (byte)Math.Round((values[(h - 1 - y) * w + x] - min) * scale);
+        return (pixels, w, h);
+    }
+
+    private static string DataUrl((byte[] Pixels, int Width, int Height) slice)
+    {
+        using var bitmap = new SKBitmap(new SKImageInfo(slice.Width, slice.Height, SKColorType.Gray8, SKAlphaType.Opaque));
+        System.Runtime.InteropServices.Marshal.Copy(slice.Pixels, 0, bitmap.GetPixels(), slice.Pixels.Length);
+        using var data = bitmap.Encode(SKEncodedImageFormat.Png, 100);
+        return "data:image/png;base64," + Convert.ToBase64String(data.ToArray());
+    }
+}

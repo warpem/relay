@@ -1,0 +1,80 @@
+@using Refund.DataModel
+@using Refund.DataModel.ReadOnly
+@using Refund.Services
+@using Refund.Services.WarpTomo
+@using Refund.Components.Jobs
+@inject FileService Files
+
+@* Until it has run (or after a clear) an export has nothing to show but its status. *@
+@if (Export?.Manifest == null || Export.Status is JobStatus.Failed or JobStatus.Aborted or JobStatus.Interrupted)
+{
+    <BasicJobCardContent Job="@Job" />
+}
+else
+{
+    var m = Export.Manifest; var s = m.Settings; var i = s.Import;
+    <div class="export-card">
+        <div class="samples">
+            @foreach (string thumbnail in _thumbnails)
+            {
+                <img src="@Files.GetUrl(thumbnail)" alt="" loading="lazy" />
+            }
+        </div>
+        <div class="figures">
+            @switch (m.Selection.Kind)
+            {
+                case WarpTomoExportKind.Particles:
+                    var spec = WarpTomoSession.ParticleExportSpec(s);
+                    <b class="count">@m.ParticleCount.ToString("N0")</b><span class="what">particles</span>
+                    <span>from @Count(m.Series.Count, "tomogram")</span>
+                    <span>@(spec.TiltSeries ? $"{(spec.Raw ? "Beam" : "RELION")} tilt series" : "Subtomograms"), Ø @spec.DiameterAngstrom Å</span>
+                    <span>@spec.BoxPx px box, @spec.PixelAngstrom.ToString("0.###") Å/px</span>
+                    <span title="Template and score bounds">@Origin(m)</span>
+                    break;
+                case WarpTomoExportKind.Tomograms:
+                    <b class="count">@m.Series.Count.ToString("N0")</b><span class="what">@(m.Series.Count == 1 ? "tomogram" : "tomograms")@(m.Selection.Denoised ? ", raw + denoised" : "")</span>
+                    <span>@s.Reconstruction.PixelSizeAngstrom.ToString("0.###") Å/px</span>
+                    <span>@Volume(i)</span>
+                    break;
+                default:
+                    <b class="count">@m.Series.Count.ToString("N0")</b><span class="what">tilt series</span>
+                    <span>@s.Microscope.TargetPixelSizeAngstrom?.ToString("0.###") Å/px tilts</span>
+                    <span>@Volume(i)</span>
+                    break;
+            }
+            <span class="source">@(m.Selection.MinRating is { } rating ? $"rated ≥ {rating}★ · " : "")from J@(Export.SourceWarpJobId), @WarpTomoText.Local(m.Created).ToString("MMM d HH:mm")</span>
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public ReadOnlyJob Job { get; set; }
+    private ReadOnlyWarpTomoExportJob Export => Job as ReadOnlyWarpTomoExportJob;
+    private string[] _thumbnails = [];
+    private string _key;
+
+    // Two of the exported series' tomogram thumbnails, those that exist.
+    protected override void OnParametersSet()
+    {
+        if (Export?.Manifest is not { } m) { (_key, _thumbnails) = (null, []); return; }
+        string key = $"{Export.Id}|{Export.Status}|{Export.UpdateDate.Ticks}";
+        if (key == _key) return;
+        _key = key;
+        _thumbnails = m.Series.Select(Export.ThumbnailPath).Where(p => p != null && File.Exists(p)).Take(2).ToArray();
+    }
+
+    private static string Count(int n, string unit) => $"{n:N0} {unit}{(n == 1 ? "" : "s")}";
+    private static string Volume(WarpTomoImport i) => $"{i.TomogramXAngstrom:0} × {i.TomogramYAngstrom:0} × {i.TomogramZAngstrom:0} Å";
+
+    // The template and score bounds the particles were cut from, or that they differ between series.
+    private static string Origin(WarpTomoExportManifest m)
+    {
+        var templates = m.Particles.Select(p => p.Origin.Template?.Name).Distinct().ToArray();
+        var bounds = m.Particles.Select(p => p.Origin.Bounds.Text).Distinct().ToArray();
+        return string.Join(" · ", new[]
+        {
+            templates.Length == 1 ? templates[0] : templates.Length > 1 ? $"{templates.Length} templates" : null,
+            bounds.Length == 1 ? bounds[0] : bounds.Length > 1 ? "score bounds per series" : null
+        }.Where(t => t != null));
+    }
+}

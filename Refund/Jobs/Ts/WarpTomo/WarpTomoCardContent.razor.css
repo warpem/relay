@@ -1,6 +1,8 @@
+/* Warp Tomo job card: the series by where they are beside the session figures the header shows. */
+.tomo-card { display: flex; align-items: center; gap: 14px; width: 100%; height: 100%; padding: 6px 14px; font-size: 11px; line-height: 1.25; box-sizing: border-box; }
 .tomo-card-hint { display: flex; align-items: center; justify-content: center; height: 100%; opacity: .6; }
 
-.card-stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px 12px; margin: 0; padding: 6px 14px; min-width: 0; height: 100%; align-content: center; box-sizing: border-box; font-size: 11px; line-height: 1.25; }
+.card-stats { flex: 1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px 12px; margin: 0; min-width: 0; }
 .card-stats > div { min-width: 0; }
 .card-stats dt { color: var(--colorNeutralForeground3); white-space: nowrap; }
 .card-stats dd { margin: 0; font-weight: 600; color: var(--colorNeutralForeground1); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }

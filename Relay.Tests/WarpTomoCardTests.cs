@@ -24,36 +24,49 @@ public sealed class WarpTomoCardTests
 {
     private static readonly WarpTomoSessionSummary Quiet = new(Tilts: 360, Processed: 358, Pending: 2, Outdated: 0, Failed: 0, Series: 40,
         Imported: 38, LastInputAt: DateTime.UtcNow.AddMinutes(-3), Running: false, Tomograms: 31, LastTomogramAt: DateTime.UtcNow.AddMinutes(-4),
-        Held: 0, Growing: 2, AwaitingMovies: 0, FailedSeries: [], Particles: 12_345, TiltRate: null);
+        Held: 0, Growing: 2, AwaitingMovies: 0, FailedSeries: [], Particles: 12_345, TiltRate: null,
+        ByState: new(Growing: 2, Processing: 7, Held: 0, Done: 29, Excluded: 2, Failed: 0),
+        Checkpoint: new(WarpTomoCheckpointPhase.Settled, 3, 3, 84.3, false, false, false, "", new()),
+        Denoiser: WarpTomoDenoiserStatus.Unknown with { Enabled = true, Version = 2, HasModel = true });
 
     [Fact]
-    public async Task TheCardShowsTheSessionsSeriesTomogramsAndParticles()
+    public async Task TheCardShowsTheSeriesByStateAndTheSessionsFigures()
     {
         await using var h = await Harness.CreateAsync();
 
         string html = Unscoped(await h.RenderAsync(Quiet));
 
+        // The pie's total is every series; the legend lists the states with series, in pipeline order.
+        Assert.Matches("<text[^>]*class=\"total\">40</text>", html);
+        Assert.Equal(["Growing 2", "Processing 7", "Done 29", "Excluded 2"],
+            Regex.Matches(html, "<li><i [^>]*></i><span>([^<]+)</span><b>([^<]+)</b></li>").Select(m => $"{m.Groups[1].Value} {m.Groups[2].Value}"));
         Assert.Contains("<dt>Last tilt</dt><dd>3 min ago</dd>", html);
-        Assert.Contains("<dt>Series</dt><dd>38 imported</dd>", html);
+        Assert.Contains("<dt>Tilts</dt><dd>360</dd>", html);
         Assert.Contains("<dt>Tomograms</dt><dd>31</dd>", html);
         Assert.Contains("<dt>Particles</dt><dd>12,345</dd>", html);
+        Assert.Contains("<dt>Denoiser</dt><dd>Model v2</dd>", html);
+        Assert.Contains("<dt>Tilt axis · hand</dt><dd>84.3° · not flipped</dd>", html);
         Assert.DoesNotContain("<dt>Failed</dt>", html);
         Assert.DoesNotContain("class=\"warning\"", html);
     }
 
     [Fact]
-    public async Task HeldSeriesWarnAndFailuresCountSeriesAndTiltMovies()
+    public async Task HeldSeriesAndFailuresShowInThePieAndFailuresCountSeriesAndTiltMovies()
     {
         await using var h = await Harness.CreateAsync();
 
         string html = Unscoped(await h.RenderAsync(Quiet with
         {
             Held = 3, Failed = 1, Particles = null,
-            FailedSeries = [new(4, "TS_04", "align"), new(9, "TS_09", "reconstruct")]
+            FailedSeries = [new(4, "TS_04", "align"), new(9, "TS_09", "reconstruct")],
+            ByState = new(0, 5, 3, 28, 2, 2),
+            Checkpoint = new(WarpTomoCheckpointPhase.NeedsInput, 3, 3, null, null, false, true, "", new())
         }));
 
-        Assert.Matches("<div class=\"warning\" title=\"3 held at the tilt axis & defocus handedness checkpoint\">\\s*<dt>Series</dt><dd>38 imported · 3 held</dd>", html);
+        Assert.Contains("<li><i style=\"background:#9aa0a6\"></i><span>Held</span><b>3</b></li>", html);
+        Assert.Contains("<li><i style=\"background:#d94a4a\"></i><span>Failed</span><b>2</b></li>", html);
         Assert.Contains("<div class=\"danger\"><dt>Failed</dt><dd>2 series · 1 tilt movie</dd></div>", html);
+        Assert.Contains("<div class=\"warning\" title=\"Tilt axis & defocus handedness checkpoint: needs a value\"><dt>Tilt axis · hand</dt><dd>needs a value</dd>", html);
         Assert.Contains("<dt>Particles</dt><dd>—</dd>", html);
     }
 
@@ -62,10 +75,17 @@ public sealed class WarpTomoCardTests
     {
         await using var h = await Harness.CreateAsync();
 
-        string html = Unscoped(await h.RenderAsync(Quiet with { Series = 0, Imported = 0, Tomograms = 0, LastInputAt = null, Particles = null }));
+        string html = Unscoped(await h.RenderAsync(Quiet with
+        {
+            Series = 0, Imported = 0, Tomograms = 0, LastInputAt = null, Particles = null, ByState = new(0, 0, 0, 0, 0, 0),
+            Checkpoint = WarpTomoCheckpointStatus.Unknown with { Needed = 3 }, Denoiser = WarpTomoDenoiserStatus.Unknown
+        }));
 
-        Assert.Contains("<dt>Series</dt><dd>—</dd>", html);
+        Assert.Contains("aria-label=\"No series yet\"", html);
+        Assert.DoesNotContain("<li>", html);
         Assert.Contains("<dt>Tomograms</dt><dd>—</dd>", html);
+        Assert.Contains("<dt>Denoiser</dt><dd>Off</dd>", html);
+        Assert.Contains("<dt>Tilt axis · hand</dt><dd>collecting 0 of 3</dd>", html);
     }
 
     // The markup without the attributes that scope isolated CSS, its entities decoded.

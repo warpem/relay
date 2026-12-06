@@ -41,6 +41,9 @@ public sealed partial class WarpTomoMockWorkerTests
     {
         await using var f = new Fixture(SeriesSettings);
         f.WriteSeries("A"); f.WriteSeries("B");
+        // Copied with their time stamps kept: the files say they were written six years ago.
+        foreach (string movie in Directory.EnumerateFiles(Path.Combine(f.Root, "input"), "*.mrc", SearchOption.AllDirectories))
+            File.SetLastWriteTimeUtc(movie, DateTime.UtcNow.AddYears(-6));
         await f.StartAsync(heavy: true);
         await f.UntilAsync(() => f.Session.Series.Count == 2 && f.Session.Series.All(Finished), 120);
 
@@ -106,6 +109,9 @@ public sealed partial class WarpTomoMockWorkerTests
         Assert.All(overview.Timeline, row => Assert.Contains(row.Segments, g => g.Current && g.Stages.SequenceEqual(["ctf", "reconstruct", "thumbnail"]) && g.Lane == WarpTomoSession.Live));
         Assert.Equal([WarpTomoMarkKind.Started, WarpTomoMarkKind.Checkpoint], overview.Marks.Select(m => m.Kind));
         Assert.Equal($"{axis:0.0}° · not flipped", overview.Marks[1].Text);
+        // The tilts are placed when the session found them, on the clock its runs are on, not by their files' time stamps.
+        Assert.All(overview.Timeline, row => Assert.True(row.FirstTiltAt >= overview.Marks[0].At.AddSeconds(-1) && row.LastTiltAt <= row.Segments.Max(g => g.End),
+            $"{row.Name}: tilts {row.FirstTiltAt:O}–{row.LastTiltAt:O}, started {overview.Marks[0].At:O}"));
 
         var series = f.Session.Series.ToDictionary(s => s.Name);
         await f.StopAsync();

@@ -1,0 +1,13 @@
+.status-pie { width: 104px; height: 104px; flex: none; }
+.status-pie circle { fill: none; stroke-width: 15; }
+.status-pie .ring { stroke: var(--colorNeutralStroke2); }
+/* A hairline of each sector's own colour closes the anti-aliasing seams between neighbours. */
+.status-pie path { stroke-width: .4; stroke-linejoin: round; }
+.status-pie text { text-anchor: middle; fill: var(--colorNeutralForeground1); }
+.status-pie .total { font-size: 17px; font-weight: 600; }
+.status-pie .unit { font-size: 9px; fill: var(--colorNeutralForeground3); }
+
+.status-legend { display: grid; grid-template-columns: 8px max-content max-content; column-gap: 6px; row-gap: 2px; align-items: center; margin: 0; padding: 0; list-style: none; color: var(--colorNeutralForeground2); }
+.status-legend li { display: contents; }
+.status-legend i { width: 8px; height: 8px; border-radius: 50%; }
+.status-legend b { font-weight: 600; text-align: right; color: var(--colorNeutralForeground1); font-variant-numeric: tabular-nums; }

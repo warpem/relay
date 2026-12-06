@@ -19,15 +19,16 @@ public sealed partial class WarpTomoMockWorkerTests
         var p = f.Session.Picking;
         var counted = f.Session.Series.Where(s => Matched(s) && !s.Excluded).ToArray();
         Assert.Equal(counted.Sum(s => (long)Within(p.Draft, s)), p.PicksWithinDraft);
-        int[] Bins(Func<WarpTomoSession.PickValues, float[]> values, double maximum)
+        int[] Draft(Func<WarpTomoSession.PickValues, float[]> values, WarpTomoPickMetric metric)
         {
-            var bins = new int[WarpTomoSession.PickBins];
-            foreach (var s in counted) { var v = values(Picks(s)); foreach (int i in WithinIndices(p.Draft, s)) bins[GrowingAxis.Bin(v[i], maximum, WarpTomoSession.PickBins)]++; }
+            var axis = p.Axis(metric); int n = Bins(metric, axis);
+            var bins = new int[n];
+            foreach (var s in counted) { var v = values(Picks(s)); foreach (int i in WithinIndices(p.Draft, s)) bins[GrowingAxis.Bin(v[i], axis.Maximum, n)]++; }
             return bins;
         }
-        Assert.Equal(Bins(v => v.Score, p.Score.Maximum), p.DraftScore);
-        Assert.Equal(Bins(v => v.Depth, p.Depth.Maximum), p.DraftDepth);
-        Assert.Equal(Bins(v => v.Amplitude, p.Amplitude.Maximum), p.DraftAmplitude);
+        Assert.Equal(Draft(v => v.Score, WarpTomoPickMetric.Score), p.DraftScore);
+        Assert.Equal(Draft(v => v.Depth, WarpTomoPickMetric.Depth), p.DraftDepth);
+        Assert.Equal(Draft(v => v.Amplitude, WarpTomoPickMetric.Amplitude), p.DraftAmplitude);
         // Every matched tomogram has a row, an excluded one marked, with its own picks within the draft.
         Assert.All(f.Session.Series.Where(Matched), s =>
         {

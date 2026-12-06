@@ -259,7 +259,7 @@ public sealed class WarpTomoGalleryTests
     }
 
     private static WarpTomoSessionSummary Summary(int held = 0, params WarpTomoSeriesFailure[] failed) =>
-        new(10, 10, 0, 0, 0, 4, 4, null, true, 0, null, held, 0, 0, failed, null, null);
+        new(10, 10, 0, 0, 0, 4, 4, null, true, 0, null, held, 0, 0, failed, null, null, new(0, 4 - held - failed.Length, held, 0, 0, failed.Length), WarpTomoCheckpointStatus.Unknown, WarpTomoDenoiserStatus.Unknown);
 
     private static WarpTomoCheckpointStatus Checkpoint(WarpTomoCheckpointPhase phase, int collected = 2, bool stale = false, WarpTomoCheckpointState state = null) =>
         new(phase, collected, 5, phase == WarpTomoCheckpointPhase.Settled ? -84.2 : null, null, stale, true, "", state ?? new());

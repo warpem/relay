@@ -5,8 +5,9 @@
 .export-progress { display: flex; align-items: center; gap: var(--w-space-s); color: var(--colorNeutralForeground2); }
 .export-history-title { margin-top: var(--w-space-s); }
 .export-empty { color: var(--w-muted); }
-.export-history { border-top: 1px solid var(--w-rule); }
-.export-entry { display: grid; grid-template-columns: 110px minmax(0, 1fr) 140px 120px auto; align-items: center; gap: 2px var(--w-space); min-height: 44px; padding: 4px 0; border-bottom: 1px solid var(--w-rule); }
+/* One grid for all rows, so kind, job, count, date and download line up across export kinds. */
+.export-history { display: grid; grid-template-columns: 110px minmax(0, 1fr) 140px 120px auto; column-gap: var(--w-space); border-top: 1px solid var(--w-rule); }
+.export-entry { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; align-items: center; row-gap: 2px; min-height: 44px; padding: 4px 0; border-bottom: 1px solid var(--w-rule); }
 .export-kind { font-weight: 600; }
 .export-job { min-width: 0; overflow: hidden; }
 .export-rows { text-align: right; }
@@ -23,7 +24,8 @@
 }
 /* Narrow: the kind and what it wrote, the job below, then when and the download. */
 @container (max-width: 760px) {
-    .export-entry { grid-template-columns: minmax(0, 1fr) auto; padding: 6px 0; }
+    .export-history { grid-template-columns: minmax(0, 1fr) auto; }
+    .export-entry { padding: 6px 0; }
     .export-job { grid-column: 1 / -1; grid-row: 2; }
     .export-state { grid-column: span 1; text-align: right; }
     .export-provenance { grid-column: 1 / -1; }

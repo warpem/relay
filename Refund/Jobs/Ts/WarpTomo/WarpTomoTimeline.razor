@@ -61,13 +61,15 @@
 </section>
 
 @code {
+    private static string IdleTitle(DateTime from, DateTime to) => $"Idle {WarpTomoText.Day(from)}–{WarpTomoText.Day(to)}: no tilt movies and no tasks for {WarpTomoOverviewText.Span(to - from)}";
+
     /// <summary>A bar's fill: its lane's stripes while running, the hatch while held; null for the CSS colour.</summary>
     private string Fill(Bar bar) => bar.Cls.EndsWith(" running", StringComparison.Ordinal) ? $"fill: url(#{_uid}-run-{bar.Lane})" : bar.Cls == "held" ? $"fill: url(#{_uid}-held)" : null;
 
     private RenderFragment RowsView(IReadOnlyList<WarpTomoTimelineRow> series) => __builder =>
     {
-        SetSpan(series);
         var rows = series.Select(r => BuildRow(r, Overview.At)).ToList();
+        SetSpan(rows);
         double rowPx = Math.Clamp(420.0 / rows.Count, 2, 14);
         bool all = rowPx >= 10;
         var marks = Marks();
@@ -107,9 +109,17 @@
                     }
                 </svg>
                 @foreach (var mark in marks.Where(m => m.Line)) { <i class="mark-line @mark.Cls" style="left: @(F(mark.X / 10))%" aria-hidden="true"></i> }
+                @foreach (var (from, to) in _axis.Cuts)
+                {
+                    <i class="idle-break" style="left: @(F(X(from) / 10))%; width: @(F(BreakUnits / 10))%" title="@IdleTitle(from, to)"></i>
+                }
             </div>
             <div class="axis" aria-hidden="true">
-                @foreach (var tick in Ticks(_t0, _t1)) { <span class="tick @(tick.Late ? "late" : null)" style="left: @(F(tick.X / 10))%">@tick.Label</span> }
+                @foreach (var tick in Ticks(_axis)) { <span class="tick @(tick.Late ? "late" : null)" style="left: @(F(tick.X / 10))%">@tick.Label</span> }
+                @foreach (var (from, to) in _axis.Cuts)
+                {
+                    <span class="tick idle" style="left: @(F((X(from) + BreakUnits / 2) / 10))%" title="@IdleTitle(from, to)">@WarpTomoOverviewText.Span(to - from)</span>
+                }
                 <span class="tick end" title="This computer's clock">@WarpTomoText.Day(Overview.At)</span>
             </div>
         </div>
@@ -131,9 +141,12 @@
 
     private RenderFragment ColumnsView(IReadOnlyList<WarpTomoTimelineRow> series) => __builder =>
     {
-        var rows = series.Select(r => BuildRow(r, Overview.At)).Where(r => r.Series.LastTiltAt != null).ToList();
+        var built = series.Select(r => BuildRow(r, Overview.At)).ToList();
+        SetSpan(built);
+        var rows = built.Where(r => r.Series.LastTiltAt != null).ToList();
         int n = rows.Count;
-        double Since(Row r, DateTime t) => (t - r.Series.LastTiltAt.Value).TotalMinutes;
+        // Idle stretches the wall clock cuts are left out here too.
+        double Since(Row r, DateTime t) => (t >= r.Series.LastTiltAt.Value ? _axis.Kept(r.Series.LastTiltAt.Value, t) : -_axis.Kept(t, r.Series.LastTiltAt.Value)).TotalMinutes;
         var complete = rows.Where(r => r.Series.CompletedAt != null).ToList();
         double? tomo = WarpTomoOverview.Median(complete.Where(r => r.TomogramAt != null).Select(r => Since(r, r.TomogramAt.Value)).ToArray());
         double? parts = WarpTomoOverview.Median(complete.Where(r => r.ParticlesAt != null).Select(r => Since(r, r.ParticlesAt.Value)).ToArray());
@@ -175,8 +188,9 @@
                     @if (tomo is { } tm) { <line class="median tomo" x1="0" x2="@(n * colW)" y1="@F(Y(tm))" y2="@F(Y(tm))" /> }
                     @if (parts is { } pm) { <line class="median export" x1="0" x2="@(n * colW)" y1="@F(Y(pm))" y2="@F(Y(pm))" /> }
                 </svg>
-                @if (tomo is { } t1) { <span class="median-label tomo" style="top: @(F(Y(t1)))%">@($"tomogram, median {WarpTomoOverviewText.Span(TimeSpan.FromMinutes(t1))}")</span> }
-                @if (parts is { } p1) { <span class="median-label export" style="top: @(F(Y(p1)))%">@($"particles, median {WarpTomoOverviewText.Span(TimeSpan.FromMinutes(p1))}")</span> }
+                @* Of two medians, the lower one's label hangs below its line, so the two never overlap. *@
+                @if (tomo is { } t1) { <span class="median-label tomo @(parts > t1 ? "below" : null)" style="top: @(F(Y(t1)))%">@($"tomogram, median {WarpTomoOverviewText.Span(TimeSpan.FromMinutes(t1))}")</span> }
+                @if (parts is { } p1) { <span class="median-label export @(tomo > p1 ? "below" : null)" style="top: @(F(Y(p1)))%">@($"particles, median {WarpTomoOverviewText.Span(TimeSpan.FromMinutes(p1))}")</span> }
             </div>
             <div class="axis" aria-hidden="true">
                 @foreach (var (i, cls) in ColumnLabels(rows.Select(r => r.Problem != null).ToArray()))

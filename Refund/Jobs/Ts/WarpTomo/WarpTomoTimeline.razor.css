@@ -134,6 +134,7 @@ button.mark.stop:hover { text-decoration: underline; }
 .median.tomo { stroke: var(--lane-live); }
 .median.export { stroke: var(--lane-heavy); }
 .median-label { position: absolute; right: 4px; transform: translateY(-100%); padding: 0 4px; border-radius: 2px; background: var(--w-surface); font-size: var(--w-text-s); line-height: 16px; white-space: nowrap; pointer-events: none; }
+.median-label.below { transform: none; }
 .median-label.tomo { color: color-mix(in srgb, var(--lane-live) 65%, var(--colorNeutralForeground1)); }
 .median-label.export { color: color-mix(in srgb, var(--lane-heavy) 60%, var(--colorNeutralForeground1)); }
 .timeline.latency .tick { font-size: var(--w-text-s); }
@@ -168,3 +169,8 @@ button.mark.stop:hover { text-decoration: underline; }
     .mark:not(.change)::before { content: "●"; font-size: 8px; }
     .timeline.wall .tick.late { display: none; }
 }
+
+/* An idle stretch cut from the wall clock: a gap across the rows, its length under the axis. */
+.idle-break { position: absolute; top: -1px; bottom: -1px; background: var(--w-surface); border-left: 1px dashed var(--colorNeutralForeground3); border-right: 1px dashed var(--colorNeutralForeground3); box-sizing: border-box; }
+.tick.idle { color: var(--colorNeutralForeground2); font-style: italic; }
+.tick.idle::before { content: none; }

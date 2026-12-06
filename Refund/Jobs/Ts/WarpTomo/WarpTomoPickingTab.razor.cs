@@ -41,8 +41,6 @@ public partial class WarpTomoPickingTab
     /// <summary>The draft's version as last shown: Apply applies that one.</summary>
     private int _shownVersion;
 
-    private IEnumerable<WarpTomoPickMetric> ShownMetrics => Session.Settings.TemplateMatching.FitAmplitudeAndBfactor
-        ? WarpTomoPickingModel.Metrics : WarpTomoPickingModel.Metrics.Where(m => m != WarpTomoPickMetric.Amplitude);
     private string ExportLine => WarpTomoSetupModel.Summary(WarpTomoSetupPage.ParticleExport, Session.Settings,
         new(Session.Checkpoint, Session.Template, [], [], DateTime.UtcNow));
 
@@ -66,7 +64,9 @@ public partial class WarpTomoPickingTab
         if (row == null) { (_inspect, _species, _path, _viewerError, _read) = (null, null, null, null, null); return; }
         var series = Session.Series.FirstOrDefault(s => s.Name == row.Series);
         string path = series == null ? null : WarpTomoSeriesDetailModel.ShownTomogram(series, State.Denoised), name = row.Series;
-        string key = $"{name}:{row.MatchKey}:{path}:{row.Picks}:{row.WithinDraft}:{p.DraftVersion}:{p.Score.Maximum}:{p.Depth.Maximum}:{p.Amplitude.Maximum}";
+        decimal diameter = Session.Settings.TemplateMatching.DiameterAngstrom;
+        string template = Session.Template.Template?.Path is { Length: > 0 } t ? t : null;
+        string key = $"{name}:{row.MatchKey}:{path}:{row.Picks}:{row.WithinDraft}:{p.DraftVersion}:{p.Score.Maximum}:{p.Depth.Maximum}:{p.Depth.Counts.Length}:{diameter}:{template}";
         if (key == _read) return;
         _read = key;
         var (inspect, species, error) = await Task.Run<(WarpTomoTomogramPicks, List<ParticleSpecies>, string)>(() =>
@@ -75,8 +75,11 @@ public partial class WarpTomoPickingTab
             if (picks?.Kept == null || path == null) return (picks, null, null);
             var (volume, unreadable) = WarpTomoSeriesDetailModel.ReadVolume(Session, path);
             if (volume == null) return (picks, null, unreadable);
-            List<ParticleSpecies> shown = [new() { Name = "Within the bounds", Particles = WarpTomoSeriesDetailModel.Particles(picks.Kept, volume), Color = "#0f6cbd" }];
-            if (picks.Gained.X.Length > 0) shown.Add(new() { Name = "Newly kept", Particles = WarpTomoSeriesDetailModel.Particles(picks.Gained, volume), Color = "#e8a33d" });
+            // At the template matching's diameter with the template map as their model; the kept picks in the viewer's colour.
+            ParticleSpecies Species(WarpTomoPicks shownPicks, string label, string color) => new()
+                { Name = label, Particles = WarpTomoSeriesDetailModel.Particles(shownPicks, volume), Diameter = (float)diameter, ModelVolumePath = template, Color = color };
+            List<ParticleSpecies> shown = [Species(picks.Kept, "Within the bounds", null)];
+            if (picks.Gained.X.Length > 0) shown.Add(Species(picks.Gained, "Newly kept", "#00b7c3"));
             return (picks, shown, null);
         });
         if (_read != key) return;

@@ -7,11 +7,12 @@ namespace Refund.Jobs.Ts.WarpTomo;
 /// <summary>Inspect picking's readings: the tomogram strip, the counts, the bounds bar and the kept-bounds notice.</summary>
 public static class WarpTomoPickingModel
 {
-    public static readonly WarpTomoPickMetric[] Metrics = [WarpTomoPickMetric.Score, WarpTomoPickMetric.Depth, WarpTomoPickMetric.Amplitude];
-    public static string Label(WarpTomoPickMetric m) => m switch { WarpTomoPickMetric.Score => "Score", WarpTomoPickMetric.Depth => "Depth Z", _ => "Amplitude" };
-    public static string Unit(WarpTomoPickMetric m) => m switch { WarpTomoPickMetric.Score => "σ", WarpTomoPickMetric.Depth => "Å", _ => null };
+    /// <summary>The metrics Inspect picking bounds: score and depth.</summary>
+    public static readonly WarpTomoPickMetric[] Metrics = [WarpTomoPickMetric.Score, WarpTomoPickMetric.Depth];
+    public static string Label(WarpTomoPickMetric m) => m == WarpTomoPickMetric.Score ? "Score" : "Depth Z";
+    public static string Unit(WarpTomoPickMetric m) => m == WarpTomoPickMetric.Score ? "σ" : "Å";
     /// <summary>The step the histogram's fields and handles move in.</summary>
-    public static decimal Step(WarpTomoPickMetric m) => m switch { WarpTomoPickMetric.Score => 0.05m, WarpTomoPickMetric.Depth => 10m, _ => 0.01m };
+    public static decimal Step(WarpTomoPickMetric m) => m == WarpTomoPickMetric.Score ? 0.05m : 10m;
 
     /// <summary>The bounds keep every pick: no limit and no tomogram's own minimum.</summary>
     public static bool Open(WarpTomoScoreBounds b) => b.MinScore == null && b.MaxScore == null && b.MinDepthAngstrom == null && b.MaxDepthAngstrom == null

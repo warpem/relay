@@ -1,0 +1,6 @@
+.template-slice {
+    display: inline-flex; flex: none; width: var(--size); height: var(--size); overflow: hidden;
+    border-radius: var(--borderRadiusMedium, 4px); background: #16181b;
+}
+.template-slice img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.template-slice.stale img { opacity: .45; }

@@ -36,6 +36,31 @@ public enum WarpTomoEventKind { Started, Stopped, Checkpoint, Denoiser }
 /// </summary>
 public sealed record WarpTomoSessionEvent(DateTime At, WarpTomoEventKind Kind, string Text = "");
 
+/// <summary>
+/// The series by where they are, each in the first that applies: excluded, a failed step, held at the checkpoint,
+/// growing (<see cref="WarpTomoSeries.Growing"/>), processing (not imported yet, or a step queued, running or outdated) or
+/// done: nothing left to make until a model, score bounds or the user's input arrive.
+/// </summary>
+public sealed record WarpTomoSeriesByState(int Growing, int Processing, int Held, int Done, int Excluded, int Failed)
+{
+    public int Total => Growing + Processing + Held + Done + Excluded + Failed;
+
+    internal static WarpTomoSeriesByState Of(IEnumerable<WarpTomoSeries> series)
+    {
+        int growing = 0, processing = 0, held = 0, done = 0, excluded = 0, failed = 0;
+        foreach (var s in series)
+        {
+            if (s.Excluded) excluded++;
+            else if (s.FailedStep != null) failed++;
+            else if (s.HeldAtCheckpoint) held++;
+            else if (s.Growing) growing++;
+            else if (s.State != WarpTomoSeriesState.Imported || s.Steps.Values.Any(v => v is WarpTomoStageStatus.Queued or WarpTomoStageStatus.Running or WarpTomoStageStatus.Outdated)) processing++;
+            else done++;
+        }
+        return new(growing, processing, held, done, excluded, failed);
+    }
+}
+
 /// <summary>A step's series with one status, and the Series tab filter that lists them.</summary>
 public sealed record WarpTomoStatusCount(WarpTomoStageStatus Status, int Count, string Filter);
 
@@ -98,7 +123,7 @@ public sealed record WarpTomoTimelineSegment(IReadOnlyList<string> Stages, strin
     bool Current, int Band);
 
 /// <summary>
-/// A series on the timeline: its tilts from the first to the last as the session read them in its mdoc, when it was found
+/// A series on the timeline: when the session found its first and last tilt movies, when it was found
 /// complete, its tasks, since when it is held at the checkpoint (null when it is not), the step it failed at (null when
 /// none failed) and whether it is excluded.
 /// </summary>
@@ -256,9 +281,9 @@ public sealed record WarpTomoOverview(bool EverStarted, DateTime At, IReadOnlyLi
     /// A series' row: its tilts' span and completion, and its runs. The newest finished run of a stage is current while
     /// the stage's step is done; every other run is drawn as history.
     /// </summary>
-    internal static WarpTomoTimelineRow TimelineRow(WarpTomoSeries s, DateTime now, Func<WarpTomoSeriesTilt, DateTime> writtenAt)
+    internal static WarpTomoTimelineRow TimelineRow(WarpTomoSeries s, DateTime now, Func<WarpTomoSeriesTilt, DateTime> foundAt)
     {
-        var seen = s.Tilts.Select(writtenAt).Where(t => t != default).ToArray();
+        var seen = s.Tilts.Select(foundAt).Where(t => t != default).ToArray();
         var runs = s.Runs;
         var segments = new WarpTomoTimelineSegment[runs.Count];
         var claimed = new HashSet<string>(StringComparer.Ordinal);

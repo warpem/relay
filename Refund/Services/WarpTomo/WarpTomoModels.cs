@@ -80,12 +80,14 @@ public sealed record WarpTomoCounts(int Processed, int Pending, int Outdated, in
 /// (<see cref="Failed"/> counts tilt movies that failed) and the rate they arrive at, its series and tomograms, the series
 /// held at the tilt axis &amp; defocus handedness checkpoint, growing (<see cref="WarpTomoSeries.Growing"/>), or waiting
 /// for missing movies, the series with a failed step, and the picks within the applied score bounds of the series not
-/// excluded (null without applied bounds or template matching).
+/// excluded (null without applied bounds or template matching); for the card, the series by where they are, the
+/// checkpoint's estimate (without its members) and the denoiser. A saved summary without these does not read.
 /// </summary>
 /// <param name="TiltRate">Tilt movies found per hour over the last 10 minutes of the run; null while stopped or without an estimate.</param>
 public sealed record WarpTomoSessionSummary(int Tilts, int Processed, int Pending, int Outdated, int Failed, int Series, int Imported,
     DateTime? LastInputAt, bool Running, int Tomograms, DateTime? LastTomogramAt, int Held, int Growing, int AwaitingMovies,
-    IReadOnlyList<WarpTomoSeriesFailure> FailedSeries, long? Particles, double? TiltRate);
+    IReadOnlyList<WarpTomoSeriesFailure> FailedSeries, long? Particles, double? TiltRate,
+    [property: JsonRequired] WarpTomoSeriesByState ByState, [property: JsonRequired] WarpTomoCheckpointStatus Checkpoint, [property: JsonRequired] WarpTomoDenoiserStatus Denoiser);
 
 /// <summary>A series with a failed step: its number and name, and the first step that failed (a <see cref="WarpTomoStep.Key"/>).</summary>
 public sealed record WarpTomoSeriesFailure(int Number, string Series, string Step);

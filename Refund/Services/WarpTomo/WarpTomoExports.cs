@@ -26,12 +26,12 @@ public enum WarpTomoExportKind
 public sealed record WarpTomoExportSelection(WarpTomoExportKind Kind, int? MinRating = null, bool Denoised = false);
 
 /// <summary>
-/// What a Warp Tomo export job wrote: its series, their particles, and the session settings and folders their files
-/// come from. For particles, <see cref="Particles"/> says what each series' were cut from. The job saves it with paths
-/// relative to the space (<see cref="RelativeTo"/>).
+/// What a Warp Tomo export job wrote: its series, their particles, the STAR file describing them for RELION, and the
+/// session settings and folders their files come from. For particles, <see cref="Particles"/> says what each series'
+/// were cut from. The job saves it with paths relative to the space (<see cref="RelativeTo"/>).
 /// </summary>
 public sealed record WarpTomoExportManifest(WarpTomoExportSelection Selection, DateTime Created, IReadOnlyList<string> Series, long ParticleCount,
-    WarpTomoSettings Settings, string SeriesDirectory, string FrameSeriesDirectory, string InputDirectory, string ParticlesStarPath,
+    WarpTomoSettings Settings, string SeriesDirectory, string FrameSeriesDirectory, string InputDirectory, string StarPath,
     IReadOnlyList<WarpTomoExportedSeries> Particles)
 {
     /// <summary>
@@ -63,7 +63,7 @@ public sealed record WarpTomoExportManifest(WarpTomoExportSelection Selection, D
     private WarpTomoExportManifest Map(Func<string, string> map) => this with
     {
         SeriesDirectory = map(SeriesDirectory), FrameSeriesDirectory = map(FrameSeriesDirectory), InputDirectory = map(InputDirectory),
-        ParticlesStarPath = map(ParticlesStarPath)
+        StarPath = map(StarPath)
     };
 }
 
@@ -84,6 +84,12 @@ public sealed partial class WarpTomoSession
         WarpTomoExportKind.Tomograms => "No series have current tomograms to export",
         _ => "No series have exported particles"
     } + (selection.MinRating is { } rating ? $" with a rating of at least {rating}." : ".");
+
+    /// <summary>
+    /// The STAR file an export of <paramref name="kind"/> writes in its folder: particles.star for particles, and for
+    /// tilt series and tomograms tomograms.star, RELION's tomograms table.
+    /// </summary>
+    internal static string ExportStarName(WarpTomoExportKind kind) => kind == WarpTomoExportKind.Particles ? "particles.star" : "tomograms.star";
 
     /// <summary>Under the lock: whether <paramref name="selection"/> takes the series now.</summary>
     private bool Exportable(WarpTomoSeries s, WarpTomoExportSelection selection, WarpTomoSettings settings) =>
@@ -127,9 +133,9 @@ public sealed partial class WarpTomoSession
     /// <summary>
     /// Writes the series <paramref name="selection"/> takes now into <paramref name="directory"/>, replacing a previous
     /// export there: each series' .tomostar and its metadata after the CTF, naming the session's tilt movies, and
-    /// processed_items.json; for tomograms, its own names for them under reconstruction/ (and its denoised/); for particles,
-    /// the files of each series' particle export under particles/ and particles.star combining them,
-    /// with its tomograms and optimisation set for tilt series. Its own names are hard links, or copies where the file
+    /// processed_items.json; for tilt series and tomograms, tomograms.star; for tomograms, its own names for them under
+    /// reconstruction/ (and its denoised/); for particles, the files of each series' particle export under particles/ and
+    /// particles.star combining them, with its tomograms and optimisation set for tilt series. Its own names are hard links, or copies where the file
     /// system cannot link, so they hold once the session deletes its file, as it does a denoised tomogram that another
     /// denoiser version replaced. Paths in the files are relative to
     /// <paramref name="spaceRoot"/>, which jobs run in; the returned manifest's are absolute. While the lease is held, the
@@ -168,7 +174,7 @@ public sealed partial class WarpTomoSession
         foreach (string old in new[] { TiltSeries.ReconstructionDirName, ParticlesDirName }.Select(name => Path.Combine(directory, name)).Where(Directory.Exists)) Directory.Delete(old, true);
         string dataDirectory = WarpPaths.Relative(spaceRoot, directory);
         decimal pixel = settings.Reconstruction.PixelSizeAngstrom;
-        var items = new JsonArray();
+        var items = new JsonArray(); var exported = new List<TiltSeries>();
         foreach (var row in rows)
         {
             token.ThrowIfCancellationRequested();
@@ -185,6 +191,7 @@ public sealed partial class WarpTomoSession
             series.DataDirectoryName = dataDirectory;
             series.SaveMeta();
             items.Add(series.ToMiniJson(""));
+            exported.Add(series);
             if (tomograms)
             {
                 Link(row.Tomogram, TiltSeries.ToReconstructionTomogramPath(row.Name, pixel));
@@ -193,7 +200,7 @@ public sealed partial class WarpTomoSession
             }
         }
         File.WriteAllText(Path.Combine(directory, "processed_items.json"), items.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
-        string star = particles ? WriteParticles(rows, settings, directory, token) : "";
+        string star = particles ? WriteParticles(rows, settings, directory, token) : WriteTomograms(exported, settings, directory, tomograms, tomograms && selection.Denoised);
         return new(selection with { Denoised = tomograms && selection.Denoised }, DateTime.UtcNow, rows.Select(r => r.Name).ToArray(),
             particles ? rows.Sum(r => (long)r.Particles.Particles) : 0, settings, Path.GetFullPath(SeriesDirectory), Path.GetFullPath(FrameSeriesDirectory),
             Path.GetFullPath(InputLinkDirectory), star, particles ? rows.Select(r => r.Particles).ToArray() : []);
@@ -204,6 +211,38 @@ public sealed partial class WarpTomoSession
             Directory.CreateDirectory(Path.GetDirectoryName(link)!);
             HardLinks.LinkOrCopy(target, link);
         }
+    }
+
+    /// <summary>
+    /// Writes tomograms.star as the particle export writes its tomograms table: a global block with a row per series, and
+    /// each series' per-tilt projections and CTF in a block named after its .tomostar, at the reconstruction's pixel size
+    /// and over its volume, with the dummy tilt series RELION expects. With <paramref name="tomograms"/>, each row names
+    /// the job's tomogram (and its denoised one). Paths are relative to the space, as the particle export's.
+    /// </summary>
+    private string WriteTomograms(IReadOnlyList<TiltSeries> exported, WarpTomoSettings settings, string directory, bool tomograms, bool denoised)
+    {
+        var o = SeriesOptions(settings); decimal pixel = settings.Reconstruction.PixelSizeAngstrom;
+        o.Tasks.TomoSubReconstructPixel = pixel;
+        var options = o.GetProcessingTomoSubReconstruction();
+        string star = Path.Combine(directory, ExportStarName(WarpTomoExportKind.TiltSeries)), relativeTo = ParticlePathsRelativeTo;
+        string Named(string relative) => global::Warp.Tools.Helper.MakePathRelativeTo(Path.Combine(directory, relative), relativeTo);
+        string dummy = Path.Combine(directory, "dummy_tiltseries.mrc");
+        using (var image = new Image(new int3(2, 2, 2))) image.WriteMRC16b(dummy);
+        var rows = new List<Star>(); var tilts = new Dictionary<string, Star>();
+        foreach (var series in exported)
+        {
+            var row = ParticleSeriesStar.TomogramGeneralTable(series, options, rows.Count + 1);
+            if (tomograms) row.AddColumn("rlnTomoReconstructedTomogram", Named(TiltSeries.ToReconstructionTomogramPath(series.RootName, pixel)));
+            if (denoised) row.AddColumn("rlnTomoReconstructedTomogramDenoised", Named(TiltSeries.ToReconstructionDenoisedTomogramPath(series.RootName, pixel)));
+            rows.Add(row);
+            tilts.Add(series.RootName + ".tomostar", ParticleSeriesStar.TomogramTiltSeriesTable(series, options));
+        }
+        var global = new Star(rows.ToArray());
+        global.ModifyAllValuesInColumn("rlnTomoTiltSeriesName", _ => global::Warp.Tools.Helper.MakePathRelativeTo(dummy, relativeTo));
+        var tables = new Dictionary<string, Star> { ["global"] = global };
+        foreach (var (name, table) in tilts) tables.Add(name, table);
+        Star.SaveMultitable(star, tables);
+        return star;
     }
 
     /// <summary>The folder of an export job holding its own names for the series' particle files.</summary>

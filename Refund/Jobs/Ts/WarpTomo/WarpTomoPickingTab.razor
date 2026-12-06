@@ -6,7 +6,7 @@
 @using Refund.Components.Histogram
 @using M = WarpTomoPickingModel
 @* Inspect picking, laid out as Relay's particle selection: the template, the matched tomograms, the grid All tomograms |
-   lock | this tomogram over score, depth and amplitude, beside the tomogram with the picks within the bounds shown,
+   lock | this tomogram over score and depth, beside the tomogram with the picks within the bounds shown,
    and the bounds bar that applies the draft. *@
 
 @{
@@ -19,6 +19,7 @@
 <div class="picking">
     <div class="picking-body">
         <div class="template-line">
+            <WarpTomoTemplateSlice Status="Session.Template" Size="40" />
             <span class="what">Template</span>
             <b class="name">@WarpTomoSetupModel.TemplateText(tm, Session.Template)</b>
             <span class="facts">⌀ @tm.DiameterAngstrom.ToString("0.#") Å · @tm.Symmetry</span>
@@ -64,7 +65,7 @@
                         <span class="counts" id="picking-tomogram">@M.Counts(row.Picks, row.WithinDraft, row.WithinReference, p)@(row.Excluded ? " · excluded, not counted" : "")</span>
                     }
                 </div>
-                @foreach (var metric in ShownMetrics)
+                @foreach (var metric in WarpTomoPickingModel.Metrics)
                 {
                     var m = metric;
                     var axis = p.Axis(m); double maximum = axis.Maximum;
@@ -117,10 +118,6 @@
                     </div>
                 }
             </div>
-            @if (!tm.FitAmplitudeAndBfactor)
-            {
-                <p class="metrics-note">Amplitude needs Fit amplitude and B-factor in <button type="button" class="link" @onclick="@(() => OpenSetup.InvokeAsync(WarpTomoSetupPage.TemplateMatching))">Setup › Template matching ›</button></p>
-            }
         </section>
 
         <figure class="viewer-area">

@@ -79,14 +79,14 @@
         if (key == _read) return;
         _read = key;
         if (applied == null) { _species = null; _within = null; _error = null; return; }
-        double maximum = Session.TomogramPicking(name)?.Score.Maximum ?? 0;
+        var axis = Session.TomogramPicking(name)?.Score; double maximum = axis?.Maximum ?? 0; int bins = Math.Max(1, axis?.Counts.Length ?? 0);
         var (species, within, error) = await Task.Run<(List<ParticleSpecies>, decimal[], string)>(() =>
         {
             WarpTomoPicks picks;
             try { picks = Session.PicksWithinBounds(name); }
             catch (ArgumentException) { return (null, null, null); }
             if (picks == null) return (null, null, null);
-            decimal[] counts = WarpTomoSeriesDetailModel.Counts(picks.Score, maximum, WarpTomoSession.PickBins).Select(c => (decimal)c).ToArray();
+            decimal[] counts = WarpTomoSeriesDetailModel.Counts(picks.Score, maximum, bins).Select(c => (decimal)c).ToArray();
             var (volume, unreadable) = WarpTomoSeriesDetailModel.ReadVolume(Session, path);
             List<ParticleSpecies> shown = volume == null ? null : [new ParticleSpecies { Name = "Within the bounds", Particles = WarpTomoSeriesDetailModel.Particles(picks, volume), Color = "#0f6cbd" }];
             return (shown, counts, unreadable);

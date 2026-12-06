@@ -27,7 +27,10 @@ public abstract class WarpTomoExportJob : LiveSessionExportJob
 
     internal abstract WarpTomoExportKind Kind { get; }
     public virtual WarpTomoExportSelection Selection => new(Kind, MinRating);
-    public override int2 CardSquareCount { get; set; } = new(1, 1);
+    /// <summary>The STAR file the export writes: particles.star for particles, tomograms.star otherwise.</summary>
+    public string StarPath => Path.Combine(DirectoryPath, WarpTomoSession.ExportStarName(Kind));
+    public override int2 CardSquareCount { get; set; } = new(3, 1);
+    public override Type CardViewType => typeof(WarpTomoExportCardContent);
     public override string TypeDescription => "A Warp Tomo session's series, written when the job runs";
     protected override string SourceKind => "Warp Tomo";
     internal override bool IsSource(LiveSessionJob job) => job is WarpTomoJob;
@@ -96,6 +99,12 @@ public abstract class WarpTomoExportJob : LiveSessionExportJob
     }
     private static string Template(WarpTomoTemplateIdentity t) => t == null ? "unknown"
         : $"{t.Source} ({t.Name}, SHA-256 {t.Hash[..Math.Min(16, t.Hash.Length)]}, {t.PixelSizeAngstrom:0.###} Å/px{(t.Flipped ? ", flipped" : "")})";
+
+    /// <summary>
+    /// The tomogram thumbnail of an exported series: linked in the job's folder for tomogram exports, in the session's
+    /// otherwise; null until the job has run.
+    /// </summary>
+    public string ThumbnailPath(string series) => ExportedTomograms(linked: Kind == WarpTomoExportKind.Tomograms)?.ToTomogramThumbnailPath(series);
 
     /// <summary>The exported series as tilt series: their metadata in the job's folder, their tilts and stacks in the session's.</summary>
     protected TiltSeriesSet ExportedTiltSeries()
@@ -206,7 +215,6 @@ public class WarpTomoParticlesExportJob : WarpTomoExportJob
     public override string TypeName => "Warp Tomo particles";
     public override string TypeNameShort => "Warp Tomo particles";
     internal override WarpTomoExportKind Kind => WarpTomoExportKind.Particles;
-    public string StarPath => Path.Combine(DirectoryPath, "particles.star");
     public WarpTomoParticlesExportJob()
     {
         var output = new PortOut(this, typeof(ParticleSet), "Particles", "Particles", _ => ExportedParticles());
