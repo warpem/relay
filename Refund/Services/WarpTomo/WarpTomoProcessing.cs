@@ -113,8 +113,10 @@ public sealed partial class WarpTomoSession
         var p = Processing(s, widthPx, heightPx);
         // EER frame groups apply only to EER movies; patterns that may match either kind keep them.
         bool eerGroups = !MovieCommands.IsNotEerPattern(s.Input.MoviePattern);
+        // The flips orient the camera references, so without one they change nothing.
+        bool references = p.CorrectGain || p.CorrectDefects;
         var raw = new { p.PixelSizeAngstrom, p.TargetPixelSizeAngstrom, EerGroups = eerGroups ? p.EerGroups : 0, Gain = p.CorrectGain ? gain ?? "" : "",
-            Defects = p.CorrectDefects ? defects ?? "" : "", Flips = p.CorrectGain || p.CorrectDefects ? new[] { p.GainFlipX, p.GainFlipY, p.GainTranspose } : [] };
+            Defects = p.CorrectDefects ? defects ?? "" : "", GainFlipX = references && p.GainFlipX, GainFlipY = references && p.GainFlipY, GainTranspose = references && p.GainTranspose };
         object Own(string stage) => stage switch
         {
             "motion" => new { raw, p.MotionMinAngstrom, p.MotionMaxAngstrom, p.MotionBfactor, p.MotionGridX, p.MotionGridY, p.MotionGridZ },

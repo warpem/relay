@@ -33,6 +33,17 @@ public sealed class WarpTomoStageTests
         Assert.Null(WarpTomoSession.ReconstructionVoxels(partial));
     }
 
+    // The flips orient the camera references: without one they leave the tilts' keys alone, with the gain they redo them.
+    [Fact]
+    public void CameraFlipsOutdateTiltsOnlyWithAReference()
+    {
+        ulong Motion(WarpTomoSettings s) => WarpTomoSession.StageKeys(s, "gain-revision", "", 4096, 4096)!["motion"];
+        WarpTomoSettings Flipped(WarpTomoSettings s) => s with { Microscope = s.Microscope with { GainFlipY = true } };
+        Assert.Equal(Motion(Base), Motion(Flipped(Base)));
+        var gain = Base with { Microscope = Base.Microscope with { CorrectGain = true, GainPath = "/gain.mrc" } };
+        Assert.NotEqual(Motion(gain), Motion(Flipped(gain)));
+    }
+
     // A node per 500 nm of field of view along each axis (rounded down), and per e⁻/Å² of the tilt's dose (rounded up).
     [Fact]
     public void MotionGridFollowsEachAxisFieldOfViewAndTheDose()
