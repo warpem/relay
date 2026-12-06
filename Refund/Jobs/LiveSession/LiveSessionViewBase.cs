@@ -106,6 +106,11 @@ public abstract class LiveSessionViewBase<TJob, TSession> : LoadingExpandedViewB
     private string _path;
     // Whether the URL gave the view as it opened, which then wins over the one saved.
     private bool _viewFromUrl;
+    // The query last written or navigated to: the browser's location takes a moment to follow a write, and a render
+    // meanwhile would write it again.
+    private string _shownQuery;
+    // The queries written whose location changes have not come back yet, oldest first: those changes are the view's own.
+    private readonly List<string> _written = [];
     private string StateQuery() => QueryString.Create(new[] { ("view", CurrentView) }.Concat(LocationState()).Where(p => !string.IsNullOrEmpty(p.Item2))
         .Select(p => new KeyValuePair<string, string>(p.Item1, p.Item2))).ToUriComponent();
     private static string QueryOf(string uri) => uri.IndexOf('?') is var i and >= 0 ? uri[i..].Split('#')[0] : "";
@@ -123,16 +128,22 @@ public abstract class LiveSessionViewBase<TJob, TSession> : LoadingExpandedViewB
     // view opened at without its state.
     private void WriteLocation()
     {
-        string query = StateQuery(), current = QueryOf(Navigation.Uri);
+        string query = StateQuery(), current = _shownQuery ?? QueryOf(Navigation.Uri);
         if (query == current || RelaySession.PathOf(Navigation.Uri) != _path) return;
-        Navigation.NavigateTo(_path + query, new NavigationOptions { ReplaceHistoryEntry = !Parse(Navigation.Uri).ContainsKey("view") });
+        bool replace = !Parse(current).ContainsKey("view");
+        _shownQuery = query; _written.Add(query);
+        Navigation.NavigateTo(_path + query, new NavigationOptions { ReplaceHistoryEntry = replace });
     }
     private void LocationChanged(object sender, LocationChangedEventArgs e)
     {
         if (Disposed || RelaySession.PathOf(e.Location) != _path) return;
         _ = InvokeAsync(() =>
         {
-            if (Disposed || Session == null || QueryOf(e.Location) == StateQuery()) return;
+            string query = QueryOf(e.Location);
+            int own = _written.IndexOf(query);
+            if (own >= 0) { _written.RemoveRange(0, own + 1); return; }
+            _shownQuery = query;
+            if (Disposed || Session == null || query == StateQuery()) return;
             if (!Restore(e.Location)) { _view = DefaultView; RestoreLocation(new Dictionary<string, string>()); }
             StateHasChanged();
         });
