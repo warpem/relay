@@ -753,6 +753,12 @@ public class RelaySession : IAsyncDisposable
         return "/" + string.Join('/', path.Split('?', '#')[0].Split('/', StringSplitOptions.RemoveEmptyEntries));
     }
 
+    /// <summary>
+    /// The path of the place open, which the browser's location shows once it follows: <see cref="NavigateToAsync"/> takes
+    /// the place at once, the location a moment later.
+    /// </summary>
+    public string Path => BuildUrl();
+
     private string BuildUrl()
     {
         return BuildUrl(new NavigationRequest

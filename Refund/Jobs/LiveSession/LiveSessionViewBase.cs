@@ -23,6 +23,7 @@ public abstract class LiveSessionViewBase<TJob, TSession> : LoadingExpandedViewB
     [Inject] protected ExpandedJobViewService ExpandedViewService { get; set; }
     [Inject] protected IJSRuntime Js { get; set; }
     [Inject] protected NavigationManager Navigation { get; set; }
+    [Inject] private RelaySession Relay { get; set; }
 
     protected TJob Job { get; private set; }
     /// <summary>The leased session; null until leased, or while it cannot be (<see cref="LeaseError"/> says why).</summary>
@@ -102,7 +103,8 @@ public abstract class LiveSessionViewBase<TJob, TSession> : LoadingExpandedViewB
     /// <summary>Takes up the state a URL's query gives (a link, a reload, the browser's back or forward); a key it lacks clears that state.</summary>
     protected virtual void RestoreLocation(IReadOnlyDictionary<string, string> query) { }
 
-    // The job's path, as the view opened on it; a location elsewhere is the view closing.
+    // The job's path. A view opened from the board opens before the browser's location reaches it; a location elsewhere
+    // after that is the view closing.
     private string _path;
     // Whether the URL gave the view as it opened, which then wins over the one saved.
     private bool _viewFromUrl;
@@ -144,6 +146,8 @@ public abstract class LiveSessionViewBase<TJob, TSession> : LoadingExpandedViewB
             if (own >= 0) { _written.RemoveRange(0, own + 1); return; }
             _shownQuery = query;
             if (Disposed || Session == null || query == StateQuery()) return;
+            // The location reaching the job's page as the view opens: the view's state goes into it.
+            if (!Parse(query).ContainsKey("view")) { WriteLocation(); return; }
             if (!Restore(e.Location)) { _view = DefaultView; RestoreLocation(new Dictionary<string, string>()); }
             StateHasChanged();
         });
@@ -155,7 +159,7 @@ public abstract class LiveSessionViewBase<TJob, TSession> : LoadingExpandedViewB
         if (Disposed) return Task.CompletedTask;
         Job = ExpandedViewService.CurrentJob as TJob;
         if (Job == null) return Task.CompletedTask;
-        _path = RelaySession.PathOf(Navigation.Uri);
+        _path = Relay.Path;
         Navigation.LocationChanged += LocationChanged;
         LoadFailure(); JobChanged();
         ExpandedViewService.OnJobUpdated += JobUpdated;

@@ -67,6 +67,21 @@ public sealed class WarpExpandedViewTests
         Assert.True(start.Disabled);
     }
 
+    // A click on the board's card opens the view before the browser's location reaches the job's page.
+    [Fact]
+    public async Task AViewOpenedFromTheBoardKeepsItsStateInTheUrl()
+    {
+        await using var h = await Harness.CreateAsync(fromBoard: true);
+        await h.OpenAsync();
+        await h.Dispatch(() => { h.Navigation.NavigateTo(h.Relay.Path); return Task.CompletedTask; });
+        await h.CallAsync(h.View, "StateHasChanged");
+        Assert.Equal($"https://relay.test{h.Relay.Path}?view=Setup", h.Navigation.Uri);
+
+        await h.CallAsync(h.View, "ChangeView", "Movies");
+        await h.CallAsync(h.View, "WriteLocation");
+        Assert.Equal($"https://relay.test{h.Relay.Path}?view=Movies", h.Navigation.Uri);
+    }
+
     // Training starts once enough movies have current training halves (TrainingReady), not CTF results alone.
     [Fact]
     public async Task SetupReportsTrainingReadinessFromTrainingHalves()
@@ -636,11 +651,13 @@ public sealed class WarpExpandedViewTests
         /// <summary>Every component created since the list was last cleared.</summary>
         public List<IComponent> Created => _activator.Created;
         public RelaySession Relay { get; private set; } = null!;
+        public NavigationManager Navigation { get; private set; } = null!;
         /// <summary>The session the view shows.</summary>
         public WarpSession Session => Property<WarpSession>(View, "Session");
 
         /// <param name="execute">Keep the execution daemon, so queued jobs run; otherwise the tests drive the session themselves.</param>
-        public static async Task<Harness> CreateAsync(bool execute = false)
+        /// <param name="fromBoard">Open the view while the browser's location is still the board's, as a click on its card does.</param>
+        public static async Task<Harness> CreateAsync(bool execute = false, bool fromBoard = false)
         {
             var h = new Harness { _f = await WarpFacade.Create(execute) };
             await h.Manager.ApplyWarpSettings(h.User, h.Job, new WarpSettings { InputPath = h.Root, TrainCount = 4 });
@@ -656,7 +673,8 @@ public sealed class WarpExpandedViewTests
             services.AddSingleton(new ExpandedJobViewService(h.Manager, session, NullLogger<ExpandedJobViewService>.Instance));
             services.AddSingleton(new FileService(NullLogger<FileService>.Instance));
             services.AddSingleton<IJSRuntime, NoJsRuntime>();
-            services.AddSingleton<NavigationManager>(new TestNavigation());
+            string board = RelaySession.BuildUrl(new NavigationRequest { ProjectId = session.ProjectId, SpaceId = session.SpaceId, ViewId = session.ViewId });
+            services.AddSingleton<NavigationManager>(h.Navigation = new TestNavigation(fromBoard ? board : session.Path));
             services.AddSingleton<ScatterHighlightService>();
             services.AddSingleton<GlobalTooltipService>();
             services.AddSingleton<IComponentActivator>(h._activator);
@@ -666,10 +684,10 @@ public sealed class WarpExpandedViewTests
             return h;
         }
 
-        /// <summary>The browser's location at the job's page, following what the view navigates to.</summary>
+        /// <summary>The browser's location, following what is navigated to.</summary>
         private sealed class TestNavigation : NavigationManager
         {
-            public TestNavigation() => Initialize("https://relay.test/", "https://relay.test/P1/S1/V1/J1");
+            public TestNavigation(string path) => Initialize("https://relay.test/", "https://relay.test" + path);
             protected override void NavigateToCore(string uri, NavigationOptions options)
             {
                 Uri = ToAbsoluteUri(uri).ToString();
