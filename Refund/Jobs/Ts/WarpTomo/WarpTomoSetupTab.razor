@@ -343,6 +343,7 @@
         var prepared = status.Template;
         return @<section class="template-card @(drafted ? "drafted" : null)" aria-label="Template">
             <div class="template-head">
+                @if (prepared != null) { <WarpTomoTemplateSlice Status="status" Size="64" /> }
                 <div class="template-name">
                     <b>@TemplateText(tm, status)</b>
                     @if (tm.TemplateSource is { } source) { <span class="muted">@WarpTomoSetupCatalog.ChoiceLabel(source)</span> }

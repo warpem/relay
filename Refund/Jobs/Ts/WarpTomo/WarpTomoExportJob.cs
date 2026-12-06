@@ -113,6 +113,7 @@ public abstract class WarpTomoExportJob : LiveSessionExportJob
         var m = Manifest.ResolvedIn(Space.RootDirectory); var s = m.Settings; var mic = s.Microscope; var import = s.Import;
         decimal pixel = mic.PixelSizeAngstrom!.Value, target = mic.TargetPixelSizeAngstrom!.Value;
         string frames = m.FrameSeriesDirectory, series = m.SeriesDirectory;
+        var (gain, defects) = WarpTomoSession.CameraReferences(s);
         var micrographs = new MicrographSet
         {
             DataSetFs = new DataSetFs
@@ -120,7 +121,7 @@ public abstract class WarpTomoExportJob : LiveSessionExportJob
                 DataDirectory = m.InputDirectory, FileSearchPattern = s.Input.MoviePattern, DoRecursiveSearch = false,
                 PixelSize = pixel, BinFactor = target / pixel, OverallExposure = mic.DosePerTiltElectronsPerA2,
                 Voltage = mic.VoltageKv, Cs = mic.CsMillimeter, AmplitudeContrast = mic.AmplitudeContrast, EerFrames = mic.EerFrameGroups,
-                GainPath = mic.CorrectGain ? mic.GainPath : "", DefectsPath = WarpTomoSession.CorrectsDefects(s) ? mic.DefectsPath : "",
+                GainPath = gain, DefectsPath = defects,
                 GainFlipX = mic.GainFlipX, GainFlipY = mic.GainFlipY, GainTranspose = mic.GainTranspose
             },
             HasMovies = true, HasMotion = true, HasCtf = true, HasMetadata = true, MetadataDirectory = frames,

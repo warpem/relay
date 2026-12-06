@@ -306,7 +306,7 @@ public static class WarpTomoSetupModel
             case WarpTomoSetupPage.Lanes:
                 return string.Join(" · ", context.Lanes.Select(l => $"{l.Lane} {l.Workers}"));
             case WarpTomoSetupPage.History:
-                return context.History.Count == 0 ? "none yet" : Join(Count(context.History.Count, "change"), $"latest {Age(context.Now - context.History[^1].At)}");
+                return context.History.Count == 0 ? "none yet" : Join(Count(context.History.Count, "change"), $"latest {Refund.Jobs.LiveSession.SessionText.Age(context.Now - context.History[^1].At)}");
             default:
                 return "";
         }
@@ -360,6 +360,4 @@ public static class WarpTomoSetupModel
     public static bool ReestimatesCheckpoint(WarpTomoImpact impact) => impact.Checkpoint is WarpTomoCheckpointEffect.Restarts or WarpTomoCheckpointEffect.StartsEstimating
         or WarpTomoCheckpointEffect.HandednessReestimated;
 
-    public static string Age(TimeSpan age) => age < TimeSpan.FromMinutes(1) ? "just now" : age < TimeSpan.FromHours(1) ? $"{(int)age.TotalMinutes} min ago"
-        : age < TimeSpan.FromDays(1) ? $"{(int)age.TotalHours} h ago" : $"{(int)age.TotalDays} d ago";
 }

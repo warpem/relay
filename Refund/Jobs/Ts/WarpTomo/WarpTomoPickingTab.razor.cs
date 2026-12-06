@@ -68,7 +68,7 @@ public partial class WarpTomoPickingTab
         string path = series == null ? null : WarpTomoSeriesDetailModel.ShownTomogram(series, State.Denoised), name = row.Series;
         decimal diameter = Session.Settings.TemplateMatching.DiameterAngstrom;
         string template = Session.Template.Template?.Path is { Length: > 0 } t ? t : null;
-        string key = $"{name}:{row.MatchKey}:{path}:{row.Picks}:{row.WithinDraft}:{p.DraftVersion}:{p.Score.Maximum}:{p.Depth.Maximum}:{p.Depth.Counts.Length}:{diameter}:{template}";
+        string key = $"{name}:{row.MatchKey}:{path}:{row.Picks}:{row.WithinDraft}:{p.DraftVersion}:{p.Score.Maximum}:{p.Depth.Maximum}:{p.Depth.Counts.Length}:{p.Amplitude.Maximum}:{diameter}:{template}";
         if (key == _read) return;
         _read = key;
         var (inspect, species, error) = await Task.Run<(WarpTomoTomogramPicks, List<ParticleSpecies>, string)>(() =>

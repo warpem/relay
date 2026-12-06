@@ -112,7 +112,7 @@ else
     var last = Setup.History.LastOrDefault();
     <div class="changes-bar" role="region" aria-label="Settings">
         <div class="row row1">
-            <span class="clean-line" id="changes-clean">@("All settings applied")@if (last != null) { @($" · last change {Age(DateTime.UtcNow - last.At)} ")<WarpTomoAppliedBy Name="@last.By" /> }</span>
+            <span class="clean-line" id="changes-clean">@("All settings applied")@if (last != null) { @($" · last change {Refund.Jobs.LiveSession.SessionText.Age(last.At)} ")<WarpTomoAppliedBy Name="@last.By" /> }</span>
             @if (Setup.History.Count > 0) { <button class="link" @onclick="@(() => OnOpen.InvokeAsync(WarpTomoSetupPage.History))">Applied changes ›</button> }
             @if (primary != null)
             {

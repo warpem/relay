@@ -393,7 +393,7 @@ public sealed partial class WarpTomoSession
                 var t = new WarpTomoTilt
                 {
                     Id = id, Name = name, InputPath = path, ProcessingPath = metadata.Path, MetadataPath = metadata.XMLPath, AveragePath = metadata.AveragePath,
-                    ThumbnailPath = metadata.ThumbnailsPath, SourceLength = source.Length, SourceWriteTicks = source.WriteTicks, DiscoveredAt = DateTime.UtcNow
+                    ThumbnailPath = metadata.ThumbnailsPath, SourceLength = source.Length, SourceWriteTicks = source.WriteTicks, DiscoveredAt = Clock()
                 };
                 lock (_sync) if (_byInput.TryAdd(path, t)) { t.Index = _tilts.Count; _tilts.Add(t); _changedRows.Add(t.Index); _movieListing.Forget(path); LastInputAt = DateTime.UtcNow; if (Running) _arrivals.Add(LastInputAt.Value); }
             }

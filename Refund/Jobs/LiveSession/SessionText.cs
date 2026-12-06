@@ -32,13 +32,11 @@ public static class SessionText
     /// <summary>Fewer workers run than the target, or execution reports a problem.</summary>
     public static bool WorkersShort(ReadOnlyLiveSessionJob job) => job.PoolWorkersRunning < job.PoolDesiredSize || !string.IsNullOrWhiteSpace(job.ExecutionWarning);
 
-    /// <summary>How long ago, e.g. "3 min ago"; "waiting" before the first event.</summary>
-    public static string Age(DateTime? timestamp)
-    {
-        if (!timestamp.HasValue) return "waiting";
-        var age = DateTime.UtcNow - timestamp.Value;
-        return age.TotalMinutes >= 1 ? $"{(int)age.TotalMinutes} min ago" : $"{Math.Max(0, (int)age.TotalSeconds)} s ago";
-    }
+    /// <summary>How long ago, e.g. "3 min ago" or "2 d ago"; "waiting" before the first event.</summary>
+    public static string Age(DateTime? timestamp) => timestamp.HasValue ? Age(DateTime.UtcNow - timestamp.Value) : "waiting";
+    /// <summary>"40 s ago", "3 min ago", "5 h ago", "2 d ago".</summary>
+    public static string Age(TimeSpan age) => age < TimeSpan.FromMinutes(1) ? $"{Math.Max(0, (int)age.TotalSeconds)} s ago"
+        : age < TimeSpan.FromHours(1) ? $"{(int)age.TotalMinutes} min ago" : age < TimeSpan.FromDays(1) ? $"{(int)age.TotalHours} h ago" : $"{(int)age.TotalDays} d ago";
 
     /// <summary>
     /// The backlog, e.g. "12 waiting"; "caught up" while running with nothing left, which automation waits for. Run
