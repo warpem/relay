@@ -1723,15 +1723,15 @@ function setCanvasSize(panel, w, h) {
 }
 
 function fitToViewport(state) {
-    const { dims, container } = state;
+    const { dims } = state;
     if (dims.x === 0) return;
 
-    const rect = container.getBoundingClientRect();
-    const toolbarHeight = 62;
+    // The viewport is what the toolbar leaves, however many rows it wraps onto.
+    const rect = state._viewport.getBoundingClientRect();
     const gutter = 10;
     const sliderSpace = SLIDER_THICKNESS + SLIDER_GAP;
     const viewW = rect.width - gutter;
-    const viewH = rect.height - toolbarHeight - 2 * gutter;
+    const viewH = rect.height - 2 * gutter;
 
     // Left column width includes vertical slider; height includes horizontal slider
     const scaleX = (viewW - sliderSpace) / (dims.x + dims.z + gutter);
@@ -2567,36 +2567,12 @@ function initModelWebGL(state) {
         color:      gl.getUniformLocation(program, 'uColor')
     };
 
-    // Create instance buffer (shared across LODs)
-    m.instanceBuffer = gl.createBuffer();
-
-    // Create VAO — per-vertex attrs (loc 0-4) will be bound per-LOD via bindLODToVAO
-    // Per-instance attrs (loc 5-8) are bound once here.
+    // Create VAO — per-vertex attrs (loc 0-4) are bound per geometry (bindLODToVAO, bindPrimitiveGeomToVAO),
+    // per-instance attrs (loc 5-8) to the drawn species' instance buffer (bindSpeciesInstances).
     m.vao = gl.createVertexArray();
     gl.bindVertexArray(m.vao);
-
-    // Enable per-vertex attribute slots (bound later via bindLODToVAO)
-    for (let i = 0; i <= 4; i++) gl.enableVertexAttribArray(i);
-
-    // Per-instance: translation (loc 5) + rotation mat3 columns (loc 6,7,8)
-    // Stride = 48 bytes (3 + 9 = 12 floats)
-    gl.bindBuffer(gl.ARRAY_BUFFER, m.instanceBuffer);
-    gl.enableVertexAttribArray(5);
-    gl.vertexAttribPointer(5, 3, gl.FLOAT, false, 48, 0);
-    gl.vertexAttribDivisor(5, 1);
-
-    gl.enableVertexAttribArray(6);
-    gl.vertexAttribPointer(6, 3, gl.FLOAT, false, 48, 12);
-    gl.vertexAttribDivisor(6, 1);
-
-    gl.enableVertexAttribArray(7);
-    gl.vertexAttribPointer(7, 3, gl.FLOAT, false, 48, 24);
-    gl.vertexAttribDivisor(7, 1);
-
-    gl.enableVertexAttribArray(8);
-    gl.vertexAttribPointer(8, 3, gl.FLOAT, false, 48, 36);
-    gl.vertexAttribDivisor(8, 1);
-
+    for (let i = 0; i <= 8; i++) gl.enableVertexAttribArray(i);
+    for (let i = 5; i <= 8; i++) gl.vertexAttribDivisor(i, 1);
     gl.bindVertexArray(null);
 
     // ── ID buffer program (for contour rendering) ──
@@ -2753,6 +2729,23 @@ function precomputeSpeciesRotations(species) {
     species.model.instanceRotations = data;
     species.model._filterBuffer = new Float32Array(particles.length * 12);
     species.model._instanceBufferCapacity = 0;
+}
+
+// ── Instance buffer binding ─────────────────────────────────────────────────
+
+/**
+ * Points the VAO's per-instance attributes at the species' instance buffer, sized for all its particles:
+ * translation (loc 5) and the rotation's columns (loc 6-8), 12 floats per particle. Leaves the VAO and the buffer bound.
+ */
+function bindSpeciesInstances(gl, m, sm, particleCount) {
+    if (!sm.instanceBuffer) sm.instanceBuffer = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, sm.instanceBuffer);
+    if (sm._instanceBufferCapacity !== particleCount) {
+        gl.bufferData(gl.ARRAY_BUFFER, particleCount * 48, gl.DYNAMIC_DRAW);
+        sm._instanceBufferCapacity = particleCount;
+    }
+    gl.bindVertexArray(m.vao);
+    for (let i = 0; i < 4; i++) gl.vertexAttribPointer(5 + i, 3, gl.FLOAT, false, 48, i * 12);
 }
 
 // ── LOD VAO binding ─────────────────────────────────────────────────────────
@@ -3830,16 +3823,7 @@ function renderModelsOrthoslice(state) {
         const color = parseHexColor(settings.color);
         gl.uniform3f(m.uniforms.color, color[0], color[1], color[2]);
 
-        // Ensure instance buffer
-        if (!sm.instanceBuffer) sm.instanceBuffer = gl.createBuffer();
-        const particleCount = sp.particles.length;
-        if (particleCount > 0 && sm._instanceBufferCapacity !== particleCount) {
-            gl.bindBuffer(gl.ARRAY_BUFFER, sm.instanceBuffer);
-            gl.bufferData(gl.ARRAY_BUFFER, particleCount * 48, gl.DYNAMIC_DRAW);
-            sm._instanceBufferCapacity = particleCount;
-        }
-
-        gl.bindVertexArray(m.vao);
+        bindSpeciesInstances(gl, m, sm, sp.particles.length);
         for (const planeType of ['xy', 'xz', 'zy']) {
             renderSpeciesModelPanel(state, sp, gl, m, planeType, w, h, vertexCount, m.uniforms);
         }
@@ -3944,23 +3928,11 @@ function renderSpeciesParticles3D(state, species, gl, m, projMatrix, viewMatrix,
     const color = parseHexColor(settings.color);
     gl.uniform3f(m.uniforms.color, color[0], color[1], color[2]);
 
-    gl.bindVertexArray(m.vao);
-
     // Upload all particles (no slab filtering in 3D mode)
     const rotData = sm.instanceRotations;
     if (!rotData) return;
-
-    if (!sm.instanceBuffer) {
-        sm.instanceBuffer = gl.createBuffer();
-    }
     const particleCount = species.particles.length;
-    if (particleCount > 0 && sm._instanceBufferCapacity !== particleCount) {
-        gl.bindBuffer(gl.ARRAY_BUFFER, sm.instanceBuffer);
-        gl.bufferData(gl.ARRAY_BUFFER, particleCount * 48, gl.DYNAMIC_DRAW);
-        sm._instanceBufferCapacity = particleCount;
-    }
-
-    gl.bindBuffer(gl.ARRAY_BUFFER, sm.instanceBuffer);
+    bindSpeciesInstances(gl, m, sm, particleCount);
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, rotData);
 
     gl.drawArraysInstanced(gl.TRIANGLES, 0, vertexCount, particleCount);
@@ -3997,16 +3969,7 @@ function renderSpeciesParticlesId3D(state, species, gl, m, projMatrix, viewMatri
 
     const rotData = sm.instanceRotations;
     if (!rotData) return;
-
-    if (!sm.instanceBuffer) {
-        sm.instanceBuffer = gl.createBuffer();
-    }
     const particleCount = species.particles.length;
-    if (particleCount > 0 && sm._instanceBufferCapacity !== particleCount) {
-        gl.bindBuffer(gl.ARRAY_BUFFER, sm.instanceBuffer);
-        gl.bufferData(gl.ARRAY_BUFFER, particleCount * 48, gl.DYNAMIC_DRAW);
-        sm._instanceBufferCapacity = particleCount;
-    }
 
     // ── Pass 1: render IDs to offscreen FBO ──
     ensureIdBuffer(gl, m, w, h);
@@ -4022,8 +3985,7 @@ function renderSpeciesParticlesId3D(state, species, gl, m, projMatrix, viewMatri
     gl.uniform3f(m.idUniforms.halfDims,
         state.dims.x * 0.5, state.dims.y * 0.5, state.dims.z * 0.5);
 
-    gl.bindVertexArray(m.vao);
-    gl.bindBuffer(gl.ARRAY_BUFFER, sm.instanceBuffer);
+    bindSpeciesInstances(gl, m, sm, particleCount);
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, rotData);
     gl.drawArraysInstanced(gl.TRIANGLES, 0, vertexCount, particleCount);
     gl.bindVertexArray(null);

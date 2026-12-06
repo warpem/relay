@@ -363,7 +363,7 @@ const subTab = async id => {
     await detailPane().locator(`.sub-tab.selected[data-tab="${id}"]`).waitFor();
 };
 const historyRuns = () => detailPane().locator('.history-table tbody tr').evaluateAll(rows => rows.map(r => ({
-    stages: r.cells[0]?.textContent.trim(), attempt: Number(r.cells[2]?.textContent.trim()), outcome: r.cells[6]?.textContent.trim().split(' ')[0], detail: r.cells[7]?.textContent.trim()
+    stages: r.cells[0]?.textContent.trim(), attempt: Number(r.cells[2]?.textContent.trim()), outcome: r.cells[6]?.textContent.trim().split(' ')[0], detail: r.querySelector('.detail-col')?.textContent.trim() ?? ''
 })).filter(r => r.stages));
 async function seriesSubTabs(name) {
     const d = detailPane();
@@ -395,17 +395,13 @@ async function seriesSubTabs(name) {
     await page.waitForFunction(b => document.querySelector('.series-detail .tilt-slider .tilt-label')?.textContent.trim() !== b.trim(), before, { timeout: 10000 });
     const after = await label();
     await d.locator('.spectrum-view canvas').first().waitFor({ timeout: 30000 });
-    await button(d.locator('.spectrum-controls'), 'Tilt CTF').click();
-    await d.locator('.spectrum-controls fluent-button.selected', { hasText: 'Tilt CTF' }).waitFor();
-    await d.locator('.spectrum-view canvas').first().waitFor({ timeout: 30000 });
-    assert.equal(await label(), after, 'Switching the fit moved the tilt');
+    assert.equal(await d.locator('.spectrum-controls').count(), 0, 'The spectrum still offers the tilt CTF');
     assert.match(after, / · tilt \d+ of \d+ used$/);
     const reading = async term => (await d.locator('dl.readings div', { has: page.locator('dt', { hasText: new RegExp(`^${term}$`) }) }).locator('dd').innerText()).trim();
     assert.match(await reading('Astigmatism'), /^(—|\d+\.\d{3} µm( at -?\d+°)?)$/);
     assert.match(await reading('Dose before'), /^\d+\.\d e⁻\/Å²$/);
-    await button(d.locator('.spectrum-controls'), 'TS CTF').click();
     await shot('detail-tsctf');
-    console.log(`PASS: the TS CTF slider moved from "${before}" to "${after}" and the spectrum switched to the tilt's own fit and back`);
+    console.log(`PASS: the TS CTF slider moved from "${before}" to "${after}" and the series fit's spectrum followed`);
 
     await subTab('alignment');
     await d.locator('.alignment-grid').waitFor();
@@ -424,13 +420,13 @@ async function seriesSubTabs(name) {
     await d.locator('.slab-viewer canvas').first().waitFor({ timeout: 30000 });
     // Raw or denoised, once the denoiser made one.
     await page.waitForFunction(() => {
-        const b = [...document.querySelectorAll('.series-detail .tomogram-grid .segmented fluent-button')].find(x => /^Denoised/.test(x.textContent.trim()));
+        const b = [...document.querySelectorAll('.series-detail .slab .segmented fluent-button')].find(x => /^Denoised/.test(x.textContent.trim()));
         return b && !b.hasAttribute('disabled');
     }, null, { timeout: 300000 });
-    const shown = async () => (await d.locator('.tomogram-grid .segmented fluent-button.selected').innerText()).trim();
+    const shown = async () => (await d.locator('.slab .segmented fluent-button.selected').innerText()).trim();
     const firstId = await viewer.getAttribute('id');
     const first = await shown();
-    await button(d.locator('.tomogram-grid .segmented'), first.startsWith('Raw') ? 'Denoised v\\d+' : 'Raw').click();
+    await button(d.locator('.slab .segmented'), first.startsWith('Raw') ? 'Denoised v\\d+' : 'Raw').click();
     await page.waitForFunction(id => { const v = document.querySelector('.series-detail .slab-viewer > div[id]'); return v && v.id !== id && v.querySelector('canvas'); }, firstId, { timeout: 30000 });
     const second = await shown();
     assert.notEqual(second, first);
@@ -439,12 +435,12 @@ async function seriesSubTabs(name) {
     console.log(`PASS: the tomogram viewer switched from ${first} to ${second}`);
 
     await subTab('picking');
-    await page.waitForFunction(() => document.querySelector('.series-detail .score-side svg, .series-detail .score-empty'), null, { timeout: 30000 });
+    await page.waitForFunction(() => document.querySelector('.series-detail .score svg, .series-detail .score-empty'), null, { timeout: 30000 });
     const waits = await d.locator('.bounds-wait').count();
     if (waits) assert.equal((await d.locator('.bounds-wait').innerText()).trim(), 'Picks wait for score bounds');
     else await d.locator('.pick-view .slab-viewer canvas').first().waitFor({ timeout: 30000 });
     await shot('detail-picking');
-    console.log(`PASS: Picking shows the score histogram${waits ? ' and waits for score bounds' : ' beside the picks within the bounds'}`);
+    console.log(`PASS: Picking shows the score histogram${waits ? ' and waits for score bounds' : ' and the picks within the bounds'}`);
 
     await subTab('history');
     const runs = await historyRuns();

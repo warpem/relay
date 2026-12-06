@@ -65,7 +65,8 @@
     bool spectrum = selected.Movie is { } m && double.IsFinite(m.CtfAngstrom) && m.MetadataPath.Length > 0;
     <div class="tilt-evidence @(spectrum ? "with-spectrum" : null)">
         <figure class="tilt-preview">
-            <div class="preview-image image-well">
+            @* The well takes the movie's frame shape, so the fitted image fills it. *@
+            <div class="preview-image image-well" style="@(selected.Movie is { WidthPx: > 0, HeightPx: > 0 } frame ? $"aspect-ratio: {frame.WidthPx} / {frame.HeightPx}" : null)">
                 @if (Averaged(selected.Movie) && selected.Movie is var movie)
                 {
                     <MicrographViewer @key="movie.Id" MicrographPath="@movie.AveragePath" PreviewPath="@WarpSession.ExistingPreview(movie.AveragePath)" ResultRevision="movie.AverageRevision" ThumbnailPath="@movie.ThumbnailPath"

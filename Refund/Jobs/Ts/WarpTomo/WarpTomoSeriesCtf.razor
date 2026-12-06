@@ -1,7 +1,7 @@
 @using Refund.Services.WarpTomo
 @using Refund.Components.FourierSpace
-@* Series › TS CTF: the series fit, Relay's power-spectrum viewer with a slider over the fit's tilts, showing the series
-   fit at that tilt or the tilt movie's own Motion & CTF fit, and defocus and fit resolution per tilt. *@
+@* Series › TS CTF: the series fit, Relay's power-spectrum viewer on the series fit with a slider over the fit's tilts,
+   and defocus and fit resolution per tilt beside the tilt movies' own Motion & CTF fits. *@
 
 @{
     var ctf = WarpTomoText.Status(Series, "ctf");
@@ -12,7 +12,6 @@
     // The slider runs over the tilts the fit used; a tilt it left out, picked in a plot, puts it at the used tilt nearest in angle.
     int slider = shown == null || used.Count == 0 ? 0 : used.IndexOf(used.MinBy(t => Math.Abs(t.AngleDegrees - shown.AngleDegrees)));
     var movie = shown != null && shown.Index < movies.Count ? movies[shown.Index] : null;
-    bool seriesFit = !_movie && Evidence.CtfSeriesPath != null;
     var range = WarpTomoSeriesDetailModel.AngleRange(Series.Tilts.Select(t => (double)t.AngleDegrees));
     var fitted = Series.CtfFittedWith;
 }
@@ -36,15 +35,6 @@
 else
 {
     <div class="ctf-grid">
-        <div class="spectrum-controls">
-            <span class="segmented-label" id="@_fitLabel">Spectrum</span>
-            <div class="segmented" role="group" aria-labelledby="@_fitLabel">
-                <FluentButton Class="@(seriesFit ? "selected" : null)" Appearance="ButtonAppearance.Subtle" aria-pressed="@(seriesFit ? "true" : "false")" Disabled="@(Evidence.CtfSeriesPath == null)"
-                              Title="@(Evidence.CtfSeriesPath == null ? "No power spectra kept with this fit" : "The series fit at this tilt")" OnClick="@(() => _movie = false)">TS CTF</FluentButton>
-                <FluentButton Class="@(!seriesFit ? "selected" : null)" Appearance="ButtonAppearance.Subtle" aria-pressed="@(!seriesFit ? "true" : "false")"
-                              Title="The tilt movie's own fit" OnClick="@(() => _movie = true)">Tilt CTF</FluentButton>
-            </div>
-        </div>
         <div class="tilt-slider">
             <FluentSlider TValue="int" Min="0" Max="@(Math.Max(1, used.Count - 1))" Step="1" Value="@slider" Disabled="@(used.Count < 2)"
                           ValueChanged="@(v => _tilt = used.Count == 0 ? null : used[Math.Clamp(v, 0, used.Count - 1)].Index)" aria-label="Tilt used by the fit" />
@@ -59,19 +49,14 @@ else
             <div><dt>Dose before</dt><dd>@WarpTomoSeriesDetailModel.Reading(shown.DoseElectronsPerA2, "0.0", " e⁻/Å²")</dd></div>
         </dl>
         <div class="spectrum-view">
-            @if (seriesFit)
+            @if (Evidence.CtfSeriesPath != null)
             {
                 <AmplitudeSpectrumViewer FitWidth="true" @key="@($"ts:{Evidence.CtfSeriesPath}:{Revision}")" TiltSeriesPath="@Evidence.CtfSeriesPath" TiltIndex="shown.Index"
                                          FittingRangeMin="(fitted ?? Session.Settings.SeriesCtf).LowResolutionAngstrom" FittingRangeMax="(fitted ?? Session.Settings.SeriesCtf).HighResolutionAngstrom" />
             }
-            else if (movie is { MetadataPath.Length: > 0 } && double.IsFinite(movie.CtfAngstrom))
-            {
-                <AmplitudeSpectrumViewer FitWidth="true" @key="@($"tilt:{movie.Id}")" MovieFilePath="@movie.MetadataPath" ResultRevision="movie.CtfRevision"
-                                         FittingRangeMin="Session.Settings.MotionAndCtf.CtfLowResolutionAngstrom" FittingRangeMax="Session.Settings.MotionAndCtf.CtfHighResolutionAngstrom" />
-            }
             else
             {
-                <div class="spectrum-placeholder image-well"><div class="empty-evidence">@(movie == null ? "This tilt's movie is not the current import's" : "No Motion & CTF fit for this tilt")</div></div>
+                <div class="spectrum-placeholder image-well"><div class="empty-evidence">No power spectra kept with this fit</div></div>
             }
         </div>
         <div class="ctf-plots">
@@ -96,8 +81,6 @@ else
 
     /// <summary>The shown tilt, by its index in the fit's metadata; null shows the used tilt nearest 0°.</summary>
     private int? _tilt;
-    private bool _movie;
-    private readonly string _fitLabel = $"fit-{Guid.NewGuid():N}";
 
     private static readonly IReadOnlyList<(string, string, string)> CtfKeys = [("used", "TS CTF", null), ("ref", "Tilt CTF", null)];
     private static readonly IReadOnlyList<(string, string, string)> CtfKeysWithUnused = [("used", "TS CTF", null), ("excluded", "not used", null), ("ref", "Tilt CTF", null)];
