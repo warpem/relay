@@ -12,8 +12,8 @@ public static class WarpTomoSetupModel
     /// <summary>
     /// A page in the rail: its title and key values; how many of its settings the draft changes; its first issue (by
     /// kind: an error before a missing value before a note); whether its stage is off; and how many results of its stage
-    /// the draft redoes, of tilts or series. <see cref="Branch"/> pages sit on the line beside the trunk: Completion beside
-    /// Motion &amp; CTF, Template matching and Particle export after Reconstruction, beside Denoising.
+    /// the draft redoes, of tilts or series. A <see cref="Branch"/> page sits on the line beside the trunk: Denoising, a dead
+    /// end off Reconstruction, beside Template matching and Particle export.
     /// </summary>
     public sealed record RailEntry(WarpTomoSetupPage Page, string Title, string Summary, int Changed, WarpTomoSettingIssue Issue, bool Off, int Redo, bool RedoTilts,
         bool Branch, bool Checkpoint);
@@ -25,7 +25,7 @@ public static class WarpTomoSetupModel
         WarpTomoSetupPage.Input => ("Input", ""),
         WarpTomoSetupPage.Microscope => ("Microscope", ""),
         WarpTomoSetupPage.MotionAndCtf => (StepName("tilts"), "tilts"),
-        WarpTomoSetupPage.Completion => ("Completion", ""),
+        WarpTomoSetupPage.Completion => ("Completion criteria", ""),
         WarpTomoSetupPage.Import => (StepName("import"), "import"),
         WarpTomoSetupPage.Alignment => (StepName("align"), "align"),
         WarpTomoSetupPage.Checkpoint => ("Axis & defocus handedness", ""),
@@ -35,7 +35,7 @@ public static class WarpTomoSetupModel
         WarpTomoSetupPage.Denoising => (StepName("denoise"), "denoise"),
         WarpTomoSetupPage.TemplateMatching => (StepName("match"), "match"),
         WarpTomoSetupPage.ParticleExport => (StepName("export"), "export"),
-        WarpTomoSetupPage.Lanes => ("Lanes & workers", ""),
+        WarpTomoSetupPage.Lanes => ("Queues & workers", ""),
         WarpTomoSetupPage.History => ("Applied changes", ""),
         _ => (page.ToString(), "")
     };
@@ -72,7 +72,7 @@ public static class WarpTomoSetupModel
             var (title, step) = Describe(page);
             var r = redo.GetValueOrDefault(step);
             return new RailEntry(page, title, summary(page), changed.GetValueOrDefault(page), issues.GetValueOrDefault(page), Off(s, page), r.Count, r.Tilts,
-                page is WarpTomoSetupPage.Completion or WarpTomoSetupPage.TemplateMatching or WarpTomoSetupPage.ParticleExport, page == WarpTomoSetupPage.Checkpoint);
+                page == WarpTomoSetupPage.Denoising, page == WarpTomoSetupPage.Checkpoint);
         }).ToArray();
     }
 
@@ -140,20 +140,24 @@ public static class WarpTomoSetupModel
     };
 
     /// <summary>
-    /// What applying does, in one line: the series whose results are replaced (from their first redone step) and the
-    /// tilts redone, with their lanes; the series only exported anew when nothing else is redone; the stages turned on, with
-    /// the series they run for and their lanes; the series left waiting
-    /// or held, the checkpoint, the score bounds, the denoiser and the tasks left out.
+    /// What applying does, one consequence per line: the series whose results are replaced (from their first redone step)
+    /// and the tilts redone, with their queues; the series only exported anew when nothing else is redone; the stages turned
+    /// on, with the series they run for and their queues; the series left waiting or held, the checkpoint, the score
+    /// bounds, the denoiser and the tasks left out.
     /// </summary>
-    public static string ImpactSentence(WarpTomoImpact impact)
+    public static IReadOnlyList<string> ImpactLines(WarpTomoImpact impact) => ImpactParts(impact).Select(Capitalized).ToArray();
+    /// <summary>What applying does, in one line: <see cref="ImpactLines"/> joined.</summary>
+    public static string ImpactSentence(WarpTomoImpact impact) => Capitalized(string.Join(" · ", ImpactParts(impact)));
+    private static string Capitalized(string text) => char.ToUpperInvariant(text[0]) + text[1..];
+    private static List<string> ImpactParts(WarpTomoImpact impact)
     {
         var parts = new List<string>();
         if (impact.RedoneTilts > 0) parts.Add($"redoes {StepName("tilts")} of {Count(impact.RedoneTilts, "tilt")}");
         var series = impact.Redo.Where(r => !r.Tilts && r.Stage != "export").ToArray();
         if (series.Length > 0)
         {
-            var lanes = series.Select(r => r.Lane).Where(l => l.Length > 0).Distinct().ToArray();
-            parts.Add($"redoes {Count(impact.ReplacedSeries, "series", "series")} from {StepName(StepOf(series[0]))}" + (lanes.Length > 0 ? $" on {string.Join(", ", lanes)}" : ""));
+            var queues = series.Select(r => r.Lane).Where(l => l.Length > 0).Distinct().ToArray();
+            parts.Add($"redoes {Count(impact.ReplacedSeries, "series", "series")} from {StepName(StepOf(series[0]))}" + (queues.Length > 0 ? $" on {string.Join(", ", queues)}" : ""));
         }
         else if (impact.ReexportedSeries > 0) parts.Add($"exports {Count(impact.ReexportedSeries, "series", "series")} anew");
         foreach (var start in impact.Starts) parts.Add($"runs {StepName(StepOf(start))} for {Count(start.Count, "series", "series")} on {start.Lane}");
@@ -164,8 +168,7 @@ public static class WarpTomoSetupModel
         if (impact.RetrainsDenoiser) parts.Add("the denoiser trains anew");
         if (impact.DiscardedTasks > 0) parts.Add($"discards {Count(impact.DiscardedTasks, "running task")}");
         if (parts.Count == 0) parts.Add("redoes nothing");
-        string text = string.Join(" · ", parts);
-        return char.ToUpperInvariant(text[0]) + text[1..];
+        return parts;
     }
 
     /// <summary>
@@ -175,8 +178,8 @@ public static class WarpTomoSetupModel
     /// </summary>
     public static string ConfirmLabel(WarpTomoImpact impact) => !impact.AsksFirst ? null : impact.Checkpoint switch
     {
-        WarpTomoCheckpointEffect.Restarts => "Apply and re-estimate",
-        WarpTomoCheckpointEffect.StartsEstimating or WarpTomoCheckpointEffect.HandednessReestimated => "Apply and re-estimate the defocus handedness",
+        WarpTomoCheckpointEffect.Restarts => ReestimateBoth,
+        WarpTomoCheckpointEffect.StartsEstimating or WarpTomoCheckpointEffect.HandednessReestimated => ReestimateHandedness,
         _ when impact.RetrainsDenoiser => "Apply and retrain",
         _ when impact.ReplacedSeries > 0 => $"Apply and redo {Count(impact.ReplacedSeries, "series", "series")}",
         _ when impact.RedoneTilts > 0 => $"Apply and redo {Count(impact.RedoneTilts, "tilt")}",
@@ -184,7 +187,7 @@ public static class WarpTomoSetupModel
     };
     /// <summary>The checkpoint's Re-estimate confirm button: the defocus handedness alone when the tilt axis is known.</summary>
     public static string ReestimateLabel(WarpTomoImpact impact) =>
-        impact.Checkpoint == WarpTomoCheckpointEffect.HandednessReestimated ? "Re-estimate the defocus handedness" : "Re-estimate";
+        impact.Checkpoint == WarpTomoCheckpointEffect.HandednessReestimated ? "Re-estimate the defocus handedness" : "Re-estimate the axis & handedness";
 
     /// <summary>A setting as a message names it: "Particle export · Box size".</summary>
     public static string SettingName(string setting) =>
@@ -197,13 +200,14 @@ public static class WarpTomoSetupModel
         if (changed.AppliedBy != null) parts.Add(changed.AppliedBy.Length > 0 ? $"{changed.AppliedBy} applied settings" : "settings were applied");
         return $"Not applied: {(parts.Count == 0 ? "the changes were edited" : string.Join(" and ", parts))} meanwhile. Review what applying does now and apply again.";
     }
-    /// <summary>A conflict as the bar and its field show it: the draft's value and the applied one, formatted, and who applied it when.</summary>
-    public sealed record ConflictLine(string Setting, string Name, string Mine, string Applied, string ByAt);
+    /// <summary>A conflict as the bar and its field show it: the draft's value and the applied one, formatted, who applied it
+    /// ("" when unnamed) and at what time.</summary>
+    public sealed record ConflictLine(string Setting, string Name, string Mine, string Applied, string By, string At);
     public static ConflictLine Conflict(WarpTomoDraftConflict c)
     {
         var field = WarpTomoSetupCatalog.Field(c.Setting);
         return new(c.Setting, SettingName(c.Setting), WarpTomoSetupCatalog.Format(field, c.Mine), WarpTomoSetupCatalog.Format(field, c.Applied),
-            (c.By.Length > 0 ? $"by {c.By} " : "") + $"at {WarpTomoText.Clock(c.At)}");
+            c.By, $"at {WarpTomoText.Clock(c.At)}");
     }
     public static string ConflictsText(int n) => n == 1 ? "1 conflict blocks Apply" : $"{n:N0} conflicts block Apply";
 
@@ -227,15 +231,19 @@ public static class WarpTomoSetupModel
     }
     private static string Refused(WarpTomoSetupStatus setup) => setup.Conflicts.Count > 0 ? ConflictsText(setup.Conflicts.Count)
         : setup.DraftProblem is { Length: > 0 } problem ? problem : setup.RunningRefusal is { Length: > 0 } refusal ? refusal : null;
-    /// <summary>"Apply and re-estimate", where the draft's checkpoint effect offers it; null otherwise.</summary>
+    private const string ReestimateBoth = "Apply and re-estimate the axis & handedness", ReestimateHandedness = "Apply and re-estimate the defocus handedness";
+    /// <summary>
+    /// Apply with a re-estimate, where the draft's checkpoint effect offers it; null otherwise. A restart with the tilt axis
+    /// known re-estimates the defocus handedness alone.
+    /// </summary>
     public static SetupAction Reestimate(WarpTomoSetupStatus setup) =>
         setup.Draft == null || setup.Impact.Checkpoint != WarpTomoCheckpointEffect.OffersReestimate ? null
-        : new(ActionKind.Apply, "Apply and re-estimate", Refused(setup));
+        : new(ActionKind.Apply, setup.Draft.Checkpoint.TiltAxis == WarpTomoAxisSource.Known ? ReestimateHandedness : ReestimateBoth, Refused(setup));
 
     private static string N(decimal value) => value.ToString("0.###");
     private static string Leaf(string path) => string.IsNullOrWhiteSpace(path) ? "" : Path.GetFileName(path.TrimEnd('/', '\\')) is { Length: > 0 } name ? name : path;
 
-    /// <summary>What a page's key values show in the rail, beside the settings: the checkpoint and template as published, the lanes' workers, the applied changes.</summary>
+    /// <summary>What a page's key values show in the rail, beside the settings: the checkpoint and template as published, the queues' workers, the applied changes.</summary>
     public sealed record SummaryContext(WarpTomoCheckpointStatus Checkpoint, WarpTomoTemplateStatus Template, IReadOnlyList<(string Lane, int Workers)> Lanes,
         IReadOnlyList<WarpTomoAppliedChange> History, DateTime Now);
 
@@ -316,7 +324,7 @@ public static class WarpTomoSetupModel
         : picking.Kept is { } kept ? ("Kept, not applied", kept.Text, true)
         : ("None", "particle export waits until they are applied", true);
 
-    /// <summary>A redone step as the impact details list it: the step's title, how many tilts or series, and the lane.</summary>
+    /// <summary>A redone step as the impact details list it: the step's title, how many tilts or series, and the queue.</summary>
     public sealed record RedoRow(string Step, int Count, bool Tilts, string Lane);
     public static IReadOnlyList<RedoRow> RedoRows(WarpTomoImpact impact) => impact.Redo.GroupBy(StepOf)
         .OrderBy(g => WarpTomoSession.Steps.ToList().FindIndex(s => s.Key == g.Key))

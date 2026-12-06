@@ -100,7 +100,8 @@ public sealed class WarpTomoSetupModelTests
         Assert.Equal((6, false), (rail[WarpTomoSetupPage.SeriesCtf].Redo, rail[WarpTomoSetupPage.SeriesCtf].RedoTilts));
         Assert.Equal(2, rail[WarpTomoSetupPage.Alignment].Redo);
         Assert.Equal(0, rail[WarpTomoSetupPage.Denoising].Redo);
-        Assert.Equal([WarpTomoSetupPage.Completion, WarpTomoSetupPage.TemplateMatching, WarpTomoSetupPage.ParticleExport], rail.Values.Where(e => e.Branch).Select(e => e.Page));
+        Assert.Equal([WarpTomoSetupPage.Denoising], rail.Values.Where(e => e.Branch).Select(e => e.Page));
+        Assert.Equal(("Completion criteria", "Queues & workers"), (Title(WarpTomoSetupPage.Completion), Title(WarpTomoSetupPage.Lanes)));
         Assert.True(rail[WarpTomoSetupPage.Checkpoint].Checkpoint);
     }
 
@@ -124,8 +125,8 @@ public sealed class WarpTomoSetupModelTests
         Assert.Equal("", ChangeLines(changes[..4]).More);
     }
 
-    // One line says what applying does: tilts, series from their first step with lanes, stages turned on, the checkpoint,
-    // bounds and discards.
+    // One sentence, or one line per consequence, says what applying does: tilts, series from their first step with
+    // queues, stages turned on, the checkpoint, bounds and discards.
     [Fact]
     public void TheImpactSentenceNamesWhatApplyingRedoesAndDiscards()
     {
@@ -141,6 +142,10 @@ public sealed class WarpTomoSetupModelTests
             ImpactSentence(Impact([new("stack", false, "", 1)], series: 1, checkpoint: WarpTomoCheckpointEffect.Restarts)));
         Assert.StartsWith("Score bounds kept, not applied", ImpactSentence(Impact(keepsBounds: true)));
         Assert.Equal("Runs Template matching for 13 series on Heavy", ImpactSentence(Impact() with { Starts = [new("match", false, "Heavy", 13)] }));
+        Assert.Equal(["Redoes nothing"], ImpactLines(Impact()));
+        Assert.Equal(["Redoes Motion & CTF of 40 tilts", "Redoes 6 series from TS CTF on Heavy", "Discards 3 running tasks"],
+            ImpactLines(Impact([new("tilts", true, "Live", 40), new("ctf", false, "Heavy", 6), new("reconstruct", false, "Heavy", 6)],
+                discards: [new("CTF", false, "Heavy", 2), new("motion → average → CTF", true, "Live", 1)], series: 6, tilts: 40)));
     }
 
     // Apply applies at once unless the session asks first; then its confirm names the most consequential outcome: the
@@ -154,11 +159,11 @@ public sealed class WarpTomoSetupModelTests
         Assert.Equal("Apply and redo 1 series", ConfirmLabel(Impact([new("reconstruct", false, "Heavy", 1)], series: 1, asks: true)));
         Assert.Equal("Apply and redo 40 tilts", ConfirmLabel(Impact([new("tilts", true, "Live", 40)], tilts: 40, asks: true)));
         Assert.Equal("Apply and retrain", ConfirmLabel(Impact([new("denoise", false, "Denoiser", 4)], series: 4, retrains: true, asks: true)));
-        Assert.Equal("Apply and re-estimate", ConfirmLabel(Impact([new("stack", false, "", 2)], series: 2, checkpoint: WarpTomoCheckpointEffect.Restarts, asks: true)));
+        Assert.Equal("Apply and re-estimate the axis & handedness", ConfirmLabel(Impact([new("stack", false, "", 2)], series: 2, checkpoint: WarpTomoCheckpointEffect.Restarts, asks: true)));
         Assert.Equal("Apply and re-estimate the defocus handedness",
             ConfirmLabel(Impact([new("ctf", false, "Heavy", 2)], series: 2, checkpoint: WarpTomoCheckpointEffect.HandednessReestimated, asks: true)));
         Assert.Equal("Re-estimate the defocus handedness", ReestimateLabel(Impact(checkpoint: WarpTomoCheckpointEffect.HandednessReestimated)));
-        Assert.Equal("Re-estimate", ReestimateLabel(Impact(checkpoint: WarpTomoCheckpointEffect.Restarts)));
+        Assert.Equal("Re-estimate the axis & handedness", ReestimateLabel(Impact(checkpoint: WarpTomoCheckpointEffect.Restarts)));
     }
 
     // A conflict reads with both values formatted and who applied the other one; it blocks Apply. A refused Apply says
@@ -169,7 +174,7 @@ public sealed class WarpTomoSetupModelTests
         var at = new DateTime(2026, 12, 4, 9, 30, 0, DateTimeKind.Utc);
         var conflict = new WarpTomoDraftConflict("ParticleExport.BoxPx", "256", "200", "ana", at);
         var line = Conflict(conflict);
-        Assert.Equal(("Particle export · Box size", "256 px", "200 px", $"by ana at {at.ToLocalTime():HH:mm}"), (line.Name, line.Mine, line.Applied, line.ByAt));
+        Assert.Equal(("Particle export · Box size", "256 px", "200 px", "ana", $"at {at.ToLocalTime():HH:mm}"), (line.Name, line.Mine, line.Applied, line.By, line.At));
         var setup = Setup(Impact(), Base, conflicts: [conflict]);
         Assert.Equal("1 conflict blocks Apply", Primary(setup, true, null).Blocked);
         Assert.Equal("2 conflicts block Apply", ConflictsText(2));
@@ -203,14 +208,17 @@ public sealed class WarpTomoSetupModelTests
         Assert.Equal(ActionKind.Apply, Primary(Setup(Impact(), Base), false, null).Kind);
     }
 
-    // "Apply and re-estimate" is offered only with a draft whose checkpoint effect offers it, refused like Apply.
+    // Apply with a re-estimate is offered only with a draft whose checkpoint effect offers it, refused like Apply; it names
+    // the defocus handedness alone when the tilt axis is known.
     [Fact]
     public void ReestimateIsOfferedWhereTheDraftOffersIt()
     {
         var offers = Impact(checkpoint: WarpTomoCheckpointEffect.OffersReestimate);
         Assert.Null(Reestimate(Setup(Impact(), Base)));
         Assert.Null(Reestimate(Setup(offers)));
-        Assert.Equal(new SetupAction(ActionKind.Apply, "Apply and re-estimate", null), Reestimate(Setup(offers, Base)));
+        Assert.Equal(new SetupAction(ActionKind.Apply, "Apply and re-estimate the axis & handedness", null), Reestimate(Setup(offers, Base)));
+        var knownAxis = Base with { Checkpoint = Base.Checkpoint with { TiltAxis = WarpTomoAxisSource.Known } };
+        Assert.Equal("Apply and re-estimate the defocus handedness", Reestimate(Setup(offers, knownAxis)).Label);
         Assert.Equal("Stop processing first.", Reestimate(Setup(offers, Base, refusal: "Stop processing first.")).Blocked);
     }
 

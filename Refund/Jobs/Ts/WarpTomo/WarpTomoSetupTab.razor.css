@@ -45,9 +45,6 @@
 .seg.split { left: 9px; top: calc(var(--node-y) - 1px); bottom: 0; width: 11px; box-sizing: border-box; border-left: 0; border-top: 2px solid var(--rail-line); border-right: 2px solid var(--rail-line); border-top-right-radius: 8px; }
 .seg.split.redo { border-top-style: dashed; border-right-style: dashed; border-color: var(--w-warn); }
 .seg.split.off { border-top-style: dashed; border-right-style: dashed; border-color: var(--w-muted); }
-.seg.merge { left: 9px; top: 0; height: calc(var(--node-y) + 1px); width: 11px; box-sizing: border-box; border-left: 0; border-bottom: 2px solid var(--rail-line); border-right: 2px solid var(--rail-line); border-bottom-right-radius: 8px; }
-.seg.merge.redo { border-bottom-style: dashed; border-right-style: dashed; border-color: var(--w-warn); }
-.seg.merge.off { border-bottom-style: dashed; border-right-style: dashed; border-color: var(--w-muted); }
 
 /* Nodes: needs input a hollow amber ring, an error a red dot, off hollow muted. */
 .node { position: absolute; top: calc(var(--node-y) - 4px); width: 8px; height: 8px; box-sizing: border-box; border-radius: 50%; background: var(--colorNeutralForeground3); z-index: 1; }
@@ -81,8 +78,6 @@
 .setup-now b { color: var(--colorNeutralForeground1); margin-right: 4px; }
 .setup-page ::deep .confirm { margin-bottom: var(--w-space-s); }
 .setup-page-body { flex: 1; min-width: 0; padding-bottom: var(--w-space-l); }
-.revert { flex: none; width: 22px; height: 22px; padding: 0; border: 0; border-radius: var(--borderRadiusMedium); background: none; color: var(--w-warn); cursor: pointer; font-size: 15px; line-height: 1; }
-.revert:hover { background: var(--colorSubtleBackgroundHover); }
 .tag { flex: none; padding: 0 6px; border-radius: 9px; font-size: 11px; line-height: 16px; white-space: nowrap; }
 .tag.neutral { background: var(--w-surface); color: var(--colorNeutralForeground2); box-shadow: inset 0 0 0 1px var(--w-rule); }
 .issue-error { color: var(--w-bad); }
@@ -100,20 +95,22 @@
 
 /* Label | control | revert; rows share the group's columns. */
 .field-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(112px, 168px) 22px; column-gap: var(--w-space-s); row-gap: var(--w-space-s); align-items: center; }
-.setting-row { display: contents; }
+.setting-row { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; row-gap: var(--w-space-s); align-items: center; }
 .setting-row > label { grid-column: 1; min-width: 0; color: var(--colorNeutralForeground2); overflow-wrap: anywhere; }
 .setting-control { grid-column: 2; min-width: 0; min-height: 32px; display: flex; align-items: center; }
 .setting-control.wide { grid-column: 1 / 3; }
-.setting-revert { grid-column: 3; display: flex; align-items: center; }
+.setting-revert { grid-column: 3; display: flex; align-items: center; justify-content: center; }
 .setting-note { grid-column: 1 / 3; margin-top: calc(-1 * var(--w-space-xs)); font-size: var(--w-text-s); color: var(--w-muted); overflow-wrap: anywhere; }
 .setting-note.issue-error { color: var(--w-bad); }
 .setting-note.issue-needs { color: var(--w-warn); }
 .setting-note.locked { color: var(--colorNeutralForeground2); }
 .boolean-setting > .setting-control { justify-content: flex-end; }
 .boolean-setting ::deep fluent-switch { margin-inline-end: 0; }
-/* Paths are long: the label above a full-width field. */
-.path-row > label { grid-column: 1 / -1; }
-.path-row > .setting-control { grid-column: 1 / 3; }
+/* Paths and choices with long options: the label above a full-width control. */
+.path-row > label, .wide-row > label { grid-column: 1 / -1; margin-bottom: calc(-1 * var(--w-space-xs)); }
+.path-row > .setting-control, .wide-row > .setting-control { grid-column: 1 / 3; }
+/* UiPathView tops its browse button against a taller field and lifts it 4 px; here it is centred on the bordered field. */
+.path-row > .setting-control ::deep fluent-button { align-self: center; margin-bottom: 0 !important; margin-inline-start: var(--w-space-xs); }
 .setting-control ::deep > * { width: 100%; min-width: 0; }
 .boolean-setting > .setting-control ::deep > * { width: auto; }
 .setting-control ::deep fluent-text-input, .setting-control ::deep fluent-number-field, .setting-control ::deep fluent-select { width: 100%; min-width: 0; }
@@ -125,9 +122,7 @@
 .setting-row.refused > .setting-control ::deep fluent-text-input::part(root) { border-color: var(--w-bad-line) !important; }
 .setting-row.issue-error > .setting-control ::deep fluent-text-input::part(root) { border-color: var(--w-bad-line) !important; }
 
-.setup-page-footer { margin: var(--w-space-m) 0 0; font-size: var(--w-text-s); color: var(--w-muted); }
-
-/* Summary, history, lanes. */
+/* Summary, history, queues. */
 .summary-table { width: 100%; border-collapse: collapse; }
 .summary-table tr { cursor: pointer; }
 .summary-table tr:hover { background: var(--colorSubtleBackgroundHover); }
@@ -139,14 +134,17 @@
 .history { list-style: none; margin: 0; padding: 0; }
 .history > li { padding: var(--w-space-s) 0; border-bottom: 1px solid var(--w-rule); display: flex; flex-direction: column; gap: 2px; }
 .history-head { display: flex; align-items: center; flex-wrap: wrap; gap: var(--w-space-s); }
-.history-changes { margin: 0; padding-left: 16px; }
+.history-changes, .history-impact { margin: 0; padding-left: 16px; }
+.history-impact { list-style: none; }
 .item-path { color: var(--colorNeutralForeground2); }
 .old { color: var(--w-muted); }
 .new { font-weight: 600; }
 .lanes-table-wrap { overflow-x: auto; }
 .lanes-table, .members { border-collapse: collapse; min-width: 100%; }
+/* The row heads keep their width; the queues share the rest equally. */
+.lanes-table { table-layout: fixed; width: 100%; min-width: 560px; }
+.lanes-table col.row-head { width: 168px; }
 .lanes-table th, .lanes-table td, .members th, .members td { padding: 6px 10px; border-bottom: 1px solid var(--w-rule); text-align: left; vertical-align: top; }
-.lanes-table td { min-width: 160px; }
 .lanes-table tbody th { color: var(--colorNeutralForeground2); font-weight: 400; white-space: nowrap; }
 .members .num { text-align: right; font-variant-numeric: tabular-nums; }
 .lane-detail { font-size: var(--w-text-s); color: var(--w-muted); }

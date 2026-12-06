@@ -9,25 +9,22 @@
 .changes-bar.warning { border-top: 2px solid var(--w-warn-line); }
 .changes-bar.danger { background: var(--w-bad-bg); border-top: 2px solid var(--w-bad-line); }
 .row { display: flex; align-items: center; flex-wrap: wrap; gap: 2px var(--w-space-s); min-height: 22px; min-width: 0; }
-.row1 { flex-wrap: nowrap; min-height: 32px; }
-@container (max-width: 900px) {
-    .row1 { flex-wrap: wrap; }
-    .row1 .summary { flex-basis: calc(100% - 160px); }
-}
+.row1 { min-height: 32px; }
 .muted { color: var(--w-muted); }
 .tone-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--w-warn); }
 .danger .tone-dot { background: var(--w-bad); }
 .count { flex: none; font-size: var(--w-text); font-weight: 600; color: var(--w-warn); white-space: nowrap; }
 .danger .count { color: var(--w-bad); }
-/* Wraps rather than truncates: the discarded tasks at its end matter on every Apply. */
-.summary { flex: 1 1 auto; min-width: 0; color: var(--colorNeutralForeground1); line-height: 18px; }
-.summary.issue-error { color: var(--w-bad); }
+/* What applying does, a consequence per line; each wraps rather than truncates. */
+.consequences { list-style: none; margin: 0; padding: 0 0 2px 16px; color: var(--colorNeutralForeground1); line-height: 18px; }
+.consequences > li { overflow-wrap: anywhere; }
+.consequences.issue-error { color: var(--w-bad); }
 .actions { flex: none; display: flex; align-items: center; flex-wrap: wrap; gap: var(--w-space-xs); margin-left: auto; }
 .clean-line { flex: 1; min-width: 0; color: var(--colorNeutralForeground2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .link { flex: none; border: 0; background: none; padding: 0; font: inherit; color: var(--colorBrandForegroundLink); cursor: pointer; white-space: nowrap; }
 .link:hover { text-decoration: underline; }
 
-/* Items: "Page · Setting   old → new   ↺"; the path gives way before the values. */
+/* Items: "Page · Setting   old → new   revert"; the path gives way before the values. */
 .items { list-style: none; margin: 0; padding: 0 0 0 16px; display: grid; grid-template-columns: minmax(0, 1fr); column-gap: var(--w-space-l); }
 @container (min-width: 900px) { .items { grid-template-columns: repeat(2, minmax(0, 1fr)); } .items > li:only-child { grid-column: 1 / -1; } }
 .item { display: flex; align-items: center; gap: 6px; min-width: 0; min-height: 22px; }
@@ -39,16 +36,11 @@
 .new { color: var(--colorNeutralForeground1); font-weight: 600; }
 .tag { flex: none; padding: 0 6px; border-radius: 9px; font-size: 11px; line-height: 16px; white-space: nowrap; }
 .tag.amber { background: var(--w-surface); color: var(--w-warn); box-shadow: inset 0 0 0 1px var(--w-warn-line); }
-.revert { flex: none; width: 20px; height: 20px; padding: 0; border: 0; border-radius: var(--borderRadiusMedium); background: none; color: var(--w-warn); cursor: pointer; font-size: 14px; line-height: 1; }
-.revert:hover { background: var(--colorSubtleBackgroundHover); }
 .tail { padding-left: 16px; color: var(--colorNeutralForeground2); }
 
-/* Details: what applying does, above the bar. */
-.details {
-    position: absolute; bottom: calc(100% - 4px); right: var(--w-space-m); z-index: 20; width: 520px; max-width: calc(100% - 32px); max-height: 70vh; overflow-y: auto;
-    padding: var(--w-space-m); background: var(--colorNeutralBackground1); color: var(--colorNeutralForeground1); border: 1px solid var(--colorNeutralStroke1);
-    border-radius: var(--borderRadiusMedium); box-shadow: var(--shadow16); font-size: var(--w-text);
-}
+/* Details: what applying does, a popover above the bar's actions. */
+.details { width: 520px; max-width: calc(100vw - 32px); max-height: 70vh; overflow-y: auto; padding: var(--w-space-m); box-sizing: border-box;
+    color: var(--colorNeutralForeground1); font-size: var(--w-text); line-height: 20px; }
 .details:focus { outline: none; }
 .details-head { display: flex; align-items: center; gap: var(--w-space-s); margin-bottom: var(--w-space-s); }
 .details-head b { flex: 1; }
@@ -65,5 +57,5 @@
 .conflicts .item { gap: var(--w-space-s); }
 .conflicts .item-path { color: var(--w-warn); font-weight: 600; }
 /* The confirm: the details opened by an Apply the session asks about first, with its decision at the end. */
-.details.confirm { border-color: var(--w-warn-line); }
+.details.confirm { box-shadow: inset 0 3px 0 var(--w-warn-line); }
 .details-actions { display: flex; justify-content: flex-end; gap: var(--w-space-s); margin-top: var(--w-space-m); }

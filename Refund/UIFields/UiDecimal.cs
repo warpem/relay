@@ -61,6 +61,9 @@ public class UiDecimal : UiFieldBase
     /// - "kV" for voltage parameters
     /// </remarks>
     public string Unit;
+
+    /// <summary>Shows as many decimals as the step and the value need, rather than at least 2.</summary>
+    public bool DecimalsFromStep;
     
     /// <summary>
     /// Gets the Blazor component type used to render this field (UiDecimalView)

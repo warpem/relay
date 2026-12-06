@@ -40,7 +40,7 @@ public partial class WarpTomoSetupTab
     [Parameter] public string StartBlocked { get; set; }
     /// <summary>Starts processing, applying the draft of the given version first where the start gate says so.</summary>
     [Parameter, EditorRequired] public Func<int, Task> Start { get; set; }
-    /// <summary>The lanes the applied settings or the draft give work, and any that still has a worker group.</summary>
+    /// <summary>The queues (lanes) the applied settings or the draft give work, and any that still has a worker group.</summary>
     [Parameter] public IReadOnlyList<WarpTomoLaneControl.LaneView> Lanes { get; set; } = [];
     [Parameter] public Func<string, int, Task> Resize { get; set; }
     [Parameter] public Func<int, string> QueueName { get; set; }
@@ -108,8 +108,8 @@ public partial class WarpTomoSetupTab
     }
     private static UiFieldBase NewDescription(WarpTomoSetupField f) => f.Control switch
     {
-        WarpTomoSetupControl.Decimal => new UiDecimal(f.Setting, f.FullLabel, f.Min, f.Max, f.Step, f.Unit, f.Help),
-        WarpTomoSetupControl.OptionalDecimal => new UiDecimalNullable(f.Setting, f.FullLabel, f.Min, f.Max, f.Step, f.Unit, f.Help) { Placeholder = Placeholder(f) },
+        WarpTomoSetupControl.Decimal => new UiDecimal(f.Setting, f.FullLabel, f.Min, f.Max, f.Step, f.Unit, f.Help) { DecimalsFromStep = true },
+        WarpTomoSetupControl.OptionalDecimal => new UiDecimalNullable(f.Setting, f.FullLabel, f.Min, f.Max, f.Step, f.Unit, f.Help) { Placeholder = Placeholder(f), DecimalsFromStep = true },
         WarpTomoSetupControl.Int => new UiInt(f.Setting, f.FullLabel, (int)f.Min, (int)f.Max, Math.Max(1, (int)f.Step), f.Unit, f.Help),
         WarpTomoSetupControl.OptionalInt => new UiIntNullable(f.Setting, f.FullLabel, (int)f.Min, (int)f.Max, Math.Max(1, (int)f.Step), f.Unit, f.Help) { Placeholder = Placeholder(f) },
         WarpTomoSetupControl.Folder => new UiPath(f.Setting, f.FullLabel, SelectionMode.SingleFolder, helpText: f.Help) { Placeholder = Placeholder(f) },
@@ -119,6 +119,10 @@ public partial class WarpTomoSetupTab
         WarpTomoSetupControl.Healpix => new UiHealpix(f.Setting, f.FullLabel, f.Help) { MaxOrder = WarpTomoSession.MaxHealpixOrder },
         _ => new UiString(f.Setting, f.FullLabel, f.Help)
     };
+    /// <summary>A choice whose longest option outgrows the control column: its select spans the row, under its label.</summary>
+    private bool LongChoices(WarpTomoSetupField f) =>
+        Description(f) is UiEnum e && e.EnumType.GetEnumNames().Max(n => e.GetOptionLabel(n).Length) > LongChoiceLabel;
+    private const int LongChoiceLabel = 17;
     private static string Placeholder(WarpTomoSetupField f) => f.Placeholder.Length > 0 ? f.Placeholder : f.Control is WarpTomoSetupControl.Folder or WarpTomoSetupControl.File ? "Use button to browse" : "None";
 
     /// <summary>A setting's value as its field edits it: a list is comma-separated text.</summary>
@@ -206,11 +210,11 @@ public partial class WarpTomoSetupTab
         ["IsDisabled"] = false
     };
 
-    // The Live lane's queue, and the Heavy and Denoiser lanes', where "Live lane's queue" leaves the lane on the Live lane's.
-    private static readonly UiQueue LiveQueueField = new("Queue") { IncludeLocal = false, WarpWorkerQueuesOnly = true };
-    private static readonly UiQueue LaneQueueField = new("Queue") { LocalText = "Live lane's queue", WarpWorkerQueuesOnly = true };
+    // The Live queue's cluster queue, and the Heavy and Denoiser queues', where "Same as Live" leaves the queue on Live's.
+    private static readonly UiQueue LiveQueueField = new("Cluster queue") { IncludeLocal = false, WarpWorkerQueuesOnly = true };
+    private static readonly UiQueue LaneQueueField = new("Cluster queue") { LocalText = "Same as Live", WarpWorkerQueuesOnly = true };
     private LiveSessionLane LaneSetup(string lane) => Job.WorkerLanes.First(l => l.Name == lane);
-    /// <summary>The queue a lane is set to: the Live lane's own, a later lane's own or null for the Live lane's.</summary>
+    /// <summary>The cluster queue a lane is set to: the Live lane's own, a later lane's own or null for the Live lane's.</summary>
     private int? OwnQueue(string lane) => lane == WarpTomoSession.Live ? Job.PoolQueueId
         : (lane == WarpTomoSession.Heavy ? Job.Lanes.Heavy : Job.Lanes.Denoiser).QueueId;
     /// <summary>Keeps a lane's worker setup on the job at once; it changes only while processing is stopped.</summary>

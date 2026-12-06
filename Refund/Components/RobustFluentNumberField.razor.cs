@@ -26,6 +26,8 @@ public partial class RobustFluentNumberField<TValue> : BufferedInputBase<TValue>
     [Parameter] public bool Immediate { get; set; }
     [Parameter] public int ImmediateDelay { get; set; } = 200;
     [Parameter] public string? AutoComplete { get; set; }
+    /// <summary>Shows the decimals the step and the value need, without Fluent's minimum of 2.</summary>
+    [Parameter] public bool DecimalsFromStep { get; set; }
     /// <summary>Passed to the input, e.g. aria-label and title.</summary>
     [Parameter(CaptureUnmatchedValues = true)] public IReadOnlyDictionary<string, object>? AdditionalAttributes { get; set; }
 
@@ -65,14 +67,14 @@ public partial class RobustFluentNumberField<TValue> : BufferedInputBase<TValue>
 
     /// <summary>
     /// Fluent's number input rounds to its culture's decimals, 2 by default, so a field couldn't hold 0.005 even
-    /// with a step of 0.000001. A field now keeps at least those 2 decimals, and more where its step or its
-    /// current value has them.
+    /// with a step of 0.000001. A field keeps at least those 2 decimals (none with <see cref="DecimalsFromStep"/>),
+    /// and more where its step or its current value has them.
     /// </summary>
     private FluentNumberInputCultureInfo DisplayCulture
     {
         get
         {
-            int digits = DisplayDecimals(Step, EditingValue);
+            int digits = DisplayDecimals(Step, EditingValue, DecimalsFromStep ? 0 : DefaultDecimals);
             lock (Cultures)
             {
                 // Same separators as Fluent's default: "." for decimals and no group separator.
@@ -83,8 +85,8 @@ public partial class RobustFluentNumberField<TValue> : BufferedInputBase<TValue>
         }
     }
 
-    internal static int DisplayDecimals(string? step, object? value) =>
-        Math.Max(DefaultDecimals, Math.Max(StepDecimals(step), Decimals(value)));
+    internal static int DisplayDecimals(string? step, object? value, int minimum = DefaultDecimals) =>
+        Math.Max(minimum, Math.Max(StepDecimals(step), Decimals(value)));
 
     internal static int StepDecimals(string? step) =>
         decimal.TryParse(step, NumberStyles.Float, CultureInfo.InvariantCulture, out var value) ? StepDecimals(value) : 0;
