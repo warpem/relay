@@ -24,7 +24,7 @@ public sealed partial class WarpTomoMockWorkerTests
     }
 
     // On two matched and exported series: each draft says what it redoes; the score bounds are kept when the matching is
-    // made anew; settings of where tilts are found are refused while running.
+    // made anew; another place to find the tilts is listed anew while running.
     [Fact]
     public async Task EachDraftSaysWhatItRedoes()
     {
@@ -58,10 +58,11 @@ public sealed partial class WarpTomoMockWorkerTests
         setup = Drafted(f, settings with { TemplateMatching = settings.TemplateMatching with { BatchOrientations = 8 } });
         Assert.Empty(setup.Impact.Redo); Assert.False(setup.Impact.AsksFirst);
 
-        // Where the tilts are found cannot change while running.
+        // Another movie pattern lists the tilt movies anew, and redoes nothing found already.
         setup = Drafted(f, settings with { Input = settings.Input with { MoviePattern = "*.tif" } });
-        Assert.Equal("Stop processing to change where the tilt movies are found.", setup.RunningRefusal);
-        Assert.Equal(setup.RunningRefusal, Assert.Throws<InvalidOperationException>(() => f.Session.Apply(setup.Draft)).Message);
+        Assert.Equal("", setup.RunningRefusal);
+        Assert.Equal(["tilt movies"], setup.Impact.Relisted);
+        Assert.Empty(setup.Impact.Redo);
 
         // Applied, the export box redoes the exports from the same matching.
         var before = f.Session.Series.ToDictionary(s => s.Name, s => s.Completed);
@@ -79,6 +80,66 @@ public sealed partial class WarpTomoMockWorkerTests
         var change = f.Session.Setup.History[1];
         Assert.Equal(("tester", false), (change.By, change.Reestimated));
         Assert.Equal(impact.Changes, change.Impact.Changes);
+    }
+
+    // Another movie folder applied while running is listed from the next pass: its movies are processed, a movie that comes
+    // to the old folder afterwards is not, and the tilts found there stay.
+    [Fact]
+    public async Task AnotherMovieFolderAppliedWhileRunningIsListed()
+    {
+        await using var f = new Fixture();
+        f.WriteMovie("t0.mrc"); f.WriteMovie("t1.mrc");
+        await f.StartAsync();
+        await f.UntilAsync(() => f.Session.Counts.Processed == 2);
+
+        string moved = Path.Combine(f.Root, "moved");
+        f.WriteMovie("../moved/u0.mrc");
+        var settings = f.Session.Settings with { Input = f.Session.Settings.Input with { MovieFolder = moved } };
+        var setup = Drafted(f, settings);
+        // The mdocs are found with the movies unless they have a folder of their own.
+        Assert.Equal("", setup.RunningRefusal);
+        Assert.Equal(["tilt movies", "mdocs"], setup.Impact.Relisted);
+        Assert.Empty(setup.Impact.Redo);
+        f.Session.Apply(settings, appliedBy: "tester");
+
+        await f.UntilAsync(() => f.Session.Counts.Processed == 3);
+        f.WriteMovie("t2.mrc"); f.WriteMovie("../moved/u1.mrc");
+        await f.UntilAsync(() => f.Session.Counts.Processed == 4);
+        await f.PassesAsync();
+        Assert.Equal(["t0.mrc", "t1.mrc", "u0.mrc", "u1.mrc"], f.Session.Tilts.Select(t => t.Name).Order());
+    }
+
+    // Gain correction and the defect map are both camera references: each, turned on with its file, redoes the same
+    // stages of the same tilts; turned on without one, it is a missing setting that blocks Apply.
+    [Fact]
+    public async Task GainAndDefectCorrectionRedoTheSameStages()
+    {
+        await using var f = new Fixture();
+        f.WriteMovie("t0.mrc"); f.WriteMovie("t1.mrc");
+        string gain = Path.Combine(f.Root, "gain.mrc"), defects = Path.Combine(f.Root, "defects.txt");
+        File.WriteAllText(gain, "g"); File.WriteAllText(defects, "d");
+        await f.StartAsync();
+        await f.UntilAsync(() => f.Session.Counts.Processed == 2);
+        var s = f.Session.Settings; var m = s.Microscope;
+
+        var withGain = Drafted(f, s with { Microscope = m with { CorrectGain = true, GainPath = gain } }).Impact;
+        var withDefects = Drafted(f, s with { Microscope = m with { CorrectDefects = true, DefectsPath = defects } }).Impact;
+        Assert.NotEmpty(Redone(withGain));
+        Assert.Equal(Redone(withGain), Redone(withDefects));
+        Assert.Equal((2, withGain.AsksFirst), (withDefects.RedoneTilts, withDefects.AsksFirst));
+        // Applied and made, another file of the reference redoes the same.
+        var motion = f.Session.Tilts.ToDictionary(t => t.Id, t => t.Completed["motion"]);
+        f.Session.Apply(s with { Microscope = m with { CorrectDefects = true, DefectsPath = defects } }, appliedBy: "tester");
+        await f.UntilAsync(() => f.Session.Counts.Processed == 2 && f.Session.Tilts.All(t => t.Completed.TryGetValue("motion", out ulong k) && k != motion[t.Id]));
+        string otherDefects = Path.Combine(f.Root, "other-defects.txt"); File.WriteAllText(otherDefects, "e");
+        var moved = Drafted(f, f.Session.Settings with { Microscope = f.Session.Settings.Microscope with { DefectsPath = otherDefects } }).Impact;
+        Assert.Equal(Redone(withDefects), Redone(moved));
+
+        var noGain = Drafted(f, s with { Microscope = m with { CorrectGain = true } });
+        var noDefects = Drafted(f, s with { Microscope = m with { CorrectDefects = true } });
+        Assert.Contains(new WarpTomoSettingIssue("Microscope.GainPath", WarpTomoIssueKind.NeedsInput, "Select the gain reference."), noGain.Issues);
+        Assert.Contains(new WarpTomoSettingIssue("Microscope.DefectsPath", WarpTomoIssueKind.NeedsInput, "Select the defect map."), noDefects.Issues);
+        Assert.Equal(("Select the gain reference.", "Select the defect map."), (noGain.DraftProblem, noDefects.DraftProblem));
     }
 
     // Settings applied elsewhere rebase the draft: an edit they make too leaves it, an edit they override becomes a conflict
@@ -285,8 +346,6 @@ public sealed partial class WarpTomoMockWorkerTests
         Assert.Empty(applied.Redo);
         Assert.Equal(settings, job.Settings);
         Assert.Equal("Owner", f.Session.Setup.History[^1].By);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => facade.Manager.ApplyWarpTomoSettings(facade.User, job, settings with { Input = settings.Input with { MovieSubfolders = false } }));
-        Assert.Equal(settings, job.Settings);
 
         var dm = facade.Manager; var user = facade.User;
         await dm.ExcludeWarpTomoSeries(user, job, "B", true); await dm.RateWarpTomoSeries(user, job, "A", 4);
@@ -331,7 +390,8 @@ public sealed partial class WarpTomoMockWorkerTests
     sealed class ImpactComparer : IEqualityComparer<WarpTomoImpact>
     {
         public bool Equals(WarpTomoImpact? a, WarpTomoImpact? b) => a != null && b != null && a.Changes.SequenceEqual(b.Changes) && a.Redo.SequenceEqual(b.Redo)
-            && a.Discards.SequenceEqual(b.Discards) && a with { Changes = b.Changes, Redo = b.Redo, Discards = b.Discards } == b;
+            && a.Discards.SequenceEqual(b.Discards) && a.Relisted.SequenceEqual(b.Relisted)
+            && a with { Changes = b.Changes, Redo = b.Redo, Discards = b.Discards, Relisted = b.Relisted } == b;
         public int GetHashCode(WarpTomoImpact impact) => impact.ReplacedSeries;
     }
 
@@ -462,7 +522,7 @@ public sealed partial class WarpTomoMockWorkerTests
         Assert.Equal(["halves", "reconstruct"], Stages(denoising));
         Assert.Equal((10, 2, 10), (Redone(denoising)[0].Count, denoising.ReplacedSeries, denoising.RedoneTilts));
         // Without the tomogram's depth the series wait for it rather than be made again.
-        var cleared = Draft(settings with { Import = settings.Import with { TomogramZAngstrom = null } });
+        var cleared = Draft(settings with { Import = settings.Import with { TomogramZPx = null } });
         Assert.Equal((2, 0, 0, true), (cleared.WaitingSeries, cleared.HeldSeries, cleared.ReplacedSeries, cleared.AsksFirst));
         Assert.Empty(cleared.Redo);
 

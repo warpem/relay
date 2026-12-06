@@ -64,7 +64,21 @@ public sealed partial class WarpTomoSession
     private static bool ExportsHalves(WarpTomoSettings s) => s.Denoising.Enabled && s.Reconstruction.HalvesFrom == WarpTomoHalves.Frames;
     /// <summary>EER movies are rendered without the defect map, so workers need not load it.</summary>
     internal static bool CorrectsDefects(WarpTomoSettings s) => s.Microscope.CorrectDefects && !MovieCommands.IsEerPattern(s.Input.MoviePattern);
+    /// <summary>
+    /// The camera references tilts are rendered with, by path, "" for one that is not: the gain reference while gain
+    /// correction is on, the defect map while defect correction is (<see cref="CorrectsDefects"/>). The flips apply to both.
+    /// </summary>
+    internal static (string Gain, string Defects) CameraReferences(WarpTomoSettings s) =>
+        (s.Microscope.CorrectGain ? s.Microscope.GainPath ?? "" : "", CorrectsDefects(s) ? s.Microscope.DefectsPath ?? "" : "");
+    /// <summary>A camera reference the settings apply that Relay cannot read; null when there is none.</summary>
+    internal static string UnreadableReference(WarpTomoSettings s)
+    {
+        var (gain, defects) = CameraReferences(s);
+        return MovieCommands.UnreadableReference(gain.Length > 0, gain, defects.Length > 0, defects);
+    }
 
+    /// <summary>The chromatic aberration commands that need one take: Warp's own.</summary>
+    private static readonly decimal WarpCc = new OptionsCTF().Cc;
     /// <summary>
     /// What a tilt's commands take of <paramref name="s"/>: the movie's commands, with the tilt's motion grid and the fixed
     /// CTF grid.
@@ -72,19 +86,19 @@ public sealed partial class WarpTomoSession
     internal static MovieProcessing Processing(WarpTomoSettings s, int widthPx, int heightPx)
     {
         var m = s.Microscope; var mc = s.MotionAndCtf; decimal pixel = m.PixelSizeAngstrom!.Value, target = m.TargetPixelSizeAngstrom!.Value;
-        var grid = MotionGrid(s, widthPx, heightPx);
+        var grid = MotionGrid(s, widthPx, heightPx); var (gain, defects) = CameraReferences(s);
         return new()
         {
             PixelSizeAngstrom = pixel, TargetPixelSizeAngstrom = target, BinTimes = (decimal)Math.Log2((double)(target / pixel)),
             EerGroups = m.EerFrameGroups, DosePerMovie = m.DosePerTiltElectronsPerA2,
-            CorrectGain = m.CorrectGain, GainPath = m.GainPath, CorrectDefects = CorrectsDefects(s), DefectsPath = m.DefectsPath,
+            CorrectGain = gain.Length > 0, GainPath = gain, CorrectDefects = defects.Length > 0, DefectsPath = defects,
             GainFlipX = m.GainFlipX, GainFlipY = m.GainFlipY, GainTranspose = m.GainTranspose,
             MotionMinAngstrom = mc.MotionLowResolutionAngstrom, MotionMaxAngstrom = mc.MotionHighResolutionAngstrom, MotionBfactor = mc.MotionBfactorA2,
             MotionGridX = grid.X, MotionGridY = grid.Y, MotionGridZ = grid.Z,
             SkipFirst = mc.SkipFirstGroups, SkipLast = mc.SkipLastGroups,
             CtfWindowPx = mc.CtfWindowPx, CtfMinAngstrom = mc.CtfLowResolutionAngstrom, CtfMaxAngstrom = mc.CtfHighResolutionAngstrom,
             DefocusMinMicrometer = mc.DefocusMinMicrometer, DefocusMaxMicrometer = mc.DefocusMaxMicrometer,
-            VoltageKv = m.VoltageKv, CsMillimeter = m.CsMillimeter, CcMillimeter = m.CcMillimeter, Amplitude = m.AmplitudeContrast,
+            VoltageKv = m.VoltageKv, CsMillimeter = m.CsMillimeter, CcMillimeter = WarpCc, Amplitude = m.AmplitudeContrast,
             FitPhase = m.PhasePlate, FitThickness = false, CtfGridX = CtfGrid, CtfGridY = CtfGrid
         };
     }
@@ -100,7 +114,7 @@ public sealed partial class WarpTomoSession
         // EER frame groups apply only to EER movies; patterns that may match either kind keep them.
         bool eerGroups = !MovieCommands.IsNotEerPattern(s.Input.MoviePattern);
         var raw = new { p.PixelSizeAngstrom, p.TargetPixelSizeAngstrom, EerGroups = eerGroups ? p.EerGroups : 0, Gain = p.CorrectGain ? gain ?? "" : "",
-            Defects = p.CorrectDefects ? defects ?? "" : "", p.GainFlipX, p.GainFlipY, p.GainTranspose };
+            Defects = p.CorrectDefects ? defects ?? "" : "", Flips = p.CorrectGain || p.CorrectDefects ? new[] { p.GainFlipX, p.GainFlipY, p.GainTranspose } : [] };
         object Own(string stage) => stage switch
         {
             "motion" => new { raw, p.MotionMinAngstrom, p.MotionMaxAngstrom, p.MotionBfactor, p.MotionGridX, p.MotionGridY, p.MotionGridZ },
@@ -135,9 +149,9 @@ public sealed partial class WarpTomoSession
     /// </summary>
     public void ReviseReferences(WarpTomoSettings s)
     {
-        var m = s.Microscope; ReferenceRevision gain, defects;
+        var (gainPath, defectsPath) = CameraReferences(s); ReferenceRevision gain, defects;
         lock (_sync) (gain, defects) = (_gainRevision, _defectsRevision);
-        var revised = new[] { m.CorrectGain ? ReferenceRevision.Revise(gain, m.GainPath) : null, CorrectsDefects(s) ? ReferenceRevision.Revise(defects, m.DefectsPath) : null };
+        var revised = new[] { gainPath.Length > 0 ? ReferenceRevision.Revise(gain, gainPath) : null, defectsPath.Length > 0 ? ReferenceRevision.Revise(defects, defectsPath) : null };
         lock (_sync) foreach (var r in revised) if (r?.Path is { Length: > 0 } path) _revised[path] = r;
     }
     /// <summary>
@@ -147,12 +161,12 @@ public sealed partial class WarpTomoSession
     /// </summary>
     private (ReferenceRevision Gain, ReferenceRevision Defects) References(WarpTomoSettings s)
     {
-        var m = s.Microscope;
         ReferenceRevision Take(ReferenceRevision previous, string path) =>
             string.IsNullOrEmpty(path) || Running && previous?.Path == path ? previous
             : _revised.TryGetValue(path, out var revised) ? revised
             : previous?.Path == path ? previous : new(path, path + "|unmeasured", 0, 0, null);
-        return (m.CorrectGain ? Take(_gainRevision, m.GainPath) : _gainRevision, CorrectsDefects(s) ? Take(_defectsRevision, m.DefectsPath) : _defectsRevision);
+        var (gain, defects) = CameraReferences(s);
+        return (Take(_gainRevision, gain), Take(_defectsRevision, defects));
     }
     private Dictionary<string, ulong> KeysOf(int widthPx, int heightPx)
     {
@@ -173,7 +187,7 @@ public sealed partial class WarpTomoSession
 
     public async Task RunAsync(WarpTomoSettings settings, CancellationToken cancellationToken)
     {
-        string unreadable = MovieCommands.UnreadableReference(settings.Microscope.CorrectGain, settings.Microscope.GainPath, CorrectsDefects(settings), settings.Microscope.DefectsPath);
+        string unreadable = UnreadableReference(settings);
         if (unreadable == null) ReviseReferences(settings);
         lock (_sync)
         {
@@ -273,6 +287,17 @@ public sealed partial class WarpTomoSession
     private Exception HeartbeatFailure => _dispatchers.Values.Select(d => d.HeartbeatFailure).FirstOrDefault(f => f != null);
 
     /// <summary>Where discovery looks for tilt movies, as the settings say; the session's own folder is never listed.</summary>
+    /// <summary>
+    /// On the processing loop: the listing looks where the settings say, dropping the pass under way and starting over
+    /// only when that changed, also while processing runs. Rows found already stay.
+    /// </summary>
+    private void Follow<TRow>(FileListing<TRow> listing, Func<WarpTomoSettings, ListedFolder> folderOf) where TRow : class
+    {
+        ListedFolder folder;
+        lock (_sync) folder = folderOf(Settings);
+        if (folder == listing.Folder) return;
+        listing.EndPass(); listing.Folder = folder; listing.NextPass = DateTime.MinValue;
+    }
     private ListedFolder MovieFolder(WarpTomoSettings s) => new(s.Input.MovieFolder, s.Input.MoviePattern, s.Input.MovieSubfolders, (long)(s.Input.MinimumFileSizeMb * 1000000), Identity.SessionDirectory);
     private ListedFolder MdocFolder(WarpTomoSettings s) => new(s.Input.MdocDirectory, s.Input.MdocPattern, s.Input.MdocSubfolders, 0, Identity.SessionDirectory);
     private static KnownFile Listed(WarpTomoTilt t) => new(t.InputPath, t.Name, new(t.SourceLength, t.SourceWriteTicks), t.InputReady);
@@ -307,6 +332,7 @@ public sealed partial class WarpTomoSession
 
     private void DiscoverMovies(CancellationToken token)
     {
+        Follow(_movieListing, MovieFolder);
         if (_movieListing.FolderChanged) { _toAdd.Clear(); _movieListing.ClearRecheck(); }
         // A pass starts once the last one's tilts are all added.
         if (_toAdd.Count == 0 && _movieListing.PassDue)
@@ -409,6 +435,7 @@ public sealed partial class WarpTomoSession
     private void DiscoverMdocs(CancellationToken token)
     {
         List<(string Path, string Name, FileStats Source, WarpTomoMdoc Moved)> found;
+        Follow(_mdocListing, MdocFolder);
         if (_mdocListing.PassDue)
         {
             if (_mdocListing.List(token) is not { } pass) return;

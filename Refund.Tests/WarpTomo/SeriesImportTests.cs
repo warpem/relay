@@ -49,8 +49,8 @@ public sealed class SeriesImportTests : IDisposable
 
     static SeriesImport.Request Request(Dictionary<WarpTomoTiltIdentity, SeriesImport.TiltSource> sources, WarpTomoImport import,
         Dictionary<WarpTomoTiltIdentity, WarpTomoTiltExclusion> dropped = null, IEnumerable<WarpTomoTiltIdentity> deselected = null, decimal? trim = null) =>
-        new("L03_Pos12", Tilts(), sources, dropped ?? [], (deselected ?? []).ToHashSet(), trim, import, 2.5m);
-    static readonly WarpTomoImport Dimensions = new() { TomogramXAngstrom = 4000, TomogramYAngstrom = 5000, TomogramZAngstrom = 1500, MinUsableTilts = 1 };
+        new("L03_Pos12", Tilts(), sources, dropped ?? [], (deselected ?? []).ToHashSet(), trim, import, 2.5m, (4000, 5000, 1500));
+    static readonly WarpTomoImport Dimensions = new() { TomogramXPx = 4000, TomogramYPx = 5000, TomogramZPx = 1500, MinUsableTilts = 1 };
 
     // Every exclusion keeps its reason; WarpLib's selection comes first, the session's filters after it.
     [Fact]
@@ -165,7 +165,7 @@ public sealed class SeriesImportTests : IDisposable
     public void TheMissingSettingsAreTheTomogramDimensions()
     {
         Assert.NotNull(SeriesImport.MissingSettings(new()));
-        Assert.NotNull(SeriesImport.MissingSettings(Dimensions with { TomogramZAngstrom = null }));
+        Assert.NotNull(SeriesImport.MissingSettings(Dimensions with { TomogramZPx = null }));
         Assert.Null(SeriesImport.MissingSettings(Dimensions));
         Assert.True(SeriesImport.Trimmed(Id(-18), 16)); Assert.False(SeriesImport.Trimmed(Id(15), 16)); Assert.False(SeriesImport.Trimmed(Id(21), null));
     }

@@ -26,9 +26,11 @@ public static class ParticleExportRules
         return box;
     }
 
-    /// <summary>The box for a diameter: the smallest even, FFT-friendly size holding 1.5 × the diameter at the pixel size.</summary>
+    /// <summary>How many diameters the box for a diameter holds (<see cref="DefaultBox"/>).</summary>
+    public const int DiametersPerBox = 2;
+    /// <summary>The box for a diameter: the smallest even, FFT-friendly size holding <see cref="DiametersPerBox"/> × the diameter at the pixel size.</summary>
     public static int DefaultBox(decimal diameterAngstrom, decimal pixelAngstrom) =>
-        FftFriendlyEven((int)Math.Ceiling(1.5m * diameterAngstrom / pixelAngstrom));
+        FftFriendlyEven((int)Math.Ceiling(DiametersPerBox * diameterAngstrom / pixelAngstrom));
 
     /// <summary>Why a box cannot be exported, or null.</summary>
     public static string BoxProblem(int box) => box < 2 || box % 2 != 0 ? $"The box must be an even number of pixels; {box} is not." : null;

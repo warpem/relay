@@ -68,7 +68,7 @@ public class WarpTomoJob : LiveSessionJob
         string name = Lane(lane).Name;
         if (name == WarpTomoSession.Live)
         {
-            PoolQueueId = queueId ?? throw new ArgumentNullException(nameof(queueId), "The Live lane needs a queue of its own.");
+            PoolQueueId = queueId ?? throw new ArgumentNullException(nameof(queueId), "Live workers need a cluster queue of their own.");
             NGpus = workers; PerDevice = processesPerWorker; MemoryPerWorker = memoryPerProcessGb;
             Lanes = Lanes with { LiveGpuMemoryGb = gpuMemoryGb ?? Lanes.LiveGpuMemoryGb };
             return;

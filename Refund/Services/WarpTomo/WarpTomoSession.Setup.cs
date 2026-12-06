@@ -63,6 +63,8 @@ public sealed record WarpTomoImpact(IReadOnlyList<WarpTomoSettingChange> Changes
     public static readonly WarpTomoImpact None = new([], [], [], 0, 0, 0, 0, 0, WarpTomoCheckpointEffect.None, false, false, false);
     /// <summary>The stages the change turns on, each with the imported series it runs for.</summary>
     public IReadOnlyList<WarpTomoStageImpact> Starts { get; init; } = [];
+    /// <summary>The input whose location the change moves, "tilt movies" or "mdocs": it is listed anew there; what was found stays.</summary>
+    public IReadOnlyList<string> Relisted { get; init; } = [];
     public int DiscardedTasks => Discards.Sum(d => d.Count);
 }
 
@@ -191,29 +193,14 @@ public sealed partial class WarpTomoSession
         return changes;
     }
 
-    /// <summary>The settings that decide where the input is found, which processing must stop to change, by what they find.</summary>
-    private static readonly (string Reason, string[] Settings, Func<WarpTomoInput, WarpTomoInput, bool> Changed)[] InputLocations =
-    [
-        ("Stop processing to change where the tilt movies are found.", ["Input.MovieFolder", "Input.MoviePattern", "Input.MovieSubfolders"],
-            (a, b) => a.MovieFolder != b.MovieFolder || a.MoviePattern != b.MoviePattern || a.MovieSubfolders != b.MovieSubfolders),
-        ("Stop processing to change where the mdocs are found.", ["Input.MdocFolder", "Input.MdocPattern", "Input.MdocSubfolders"],
-            (a, b) => a.MdocDirectory != b.MdocDirectory || a.MdocPattern != b.MdocPattern || a.MdocSubfolders != b.MdocSubfolders)
-    ];
-    /// <summary>Why the setting cannot change while processing runs or its start is queued; null when it can.</summary>
-    public static string StopReason(string setting) => InputLocations.FirstOrDefault(l => l.Settings.Contains(setting)).Reason;
-
     /// <summary>
     /// Under the lock: why these settings cannot be applied while processing runs or its start is queued (the job has an
-    /// execution attempt), with the settings that concern it; null when they can. A lane the attempt has no workers for
+    /// execution attempt), with the settings that concern it; null when they can. A queue the attempt has no workers for
     /// refuses the stages that would run on it.
     /// </summary>
     private (string Reason, string[] Settings)? RunningRefusal(WarpTomoSettings draft)
     {
-        var lanes = AttemptLanes?.Invoke();
-        if (!Running && lanes == null) return null;
-        foreach (var location in InputLocations)
-            if (location.Changed(Settings.Input, draft.Input)) return (location.Reason, location.Settings);
-        if (lanes == null) return null;
+        if (AttemptLanes?.Invoke() is not { } lanes) return null;
         if (LaneHasWork(draft, Heavy) && !lanes.Contains(Heavy))
             return ("Stop processing to turn on MissAlignment or template matching: this run has no Heavy workers.",
                 [.. new[] { ("MissAlignment.Enabled", draft.MissAlignment.Enabled), ("TemplateMatching.Enabled", draft.TemplateMatching.Enabled) }.Where(x => x.Item2).Select(x => x.Item1)]);
@@ -357,7 +344,11 @@ public sealed partial class WarpTomoSession
             .Where(x => x.Count > 0).ToArray();
         return new(SettingChanges(settings, draft), redo, left, replaced, reexported, redoneTilts.Count, held, waiting, effect, keepsBounds, dropsDenoiser,
             redo.Any(r => r.Tilts || r.Stage != "export") || waiting > 0 || dropsDenoiser
-            || effect is WarpTomoCheckpointEffect.Restarts or WarpTomoCheckpointEffect.StartsEstimating or WarpTomoCheckpointEffect.HandednessReestimated) { Starts = starts };
+            || effect is WarpTomoCheckpointEffect.Restarts or WarpTomoCheckpointEffect.StartsEstimating or WarpTomoCheckpointEffect.HandednessReestimated)
+        {
+            Starts = starts,
+            Relisted = [.. new[] { ("tilt movies", MovieFolder(settings) != MovieFolder(draft)), ("mdocs", MdocFolder(settings) != MdocFolder(draft)) }.Where(x => x.Item2).Select(x => x.Item1)]
+        };
     }
     /// <summary>A task in flight by its stages, as the tilts and series show what they make.</summary>
     private static string TaskLabel(LaneTask task) => task switch

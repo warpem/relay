@@ -336,8 +336,7 @@ public sealed partial class WarpTomoSession
             TomoPixelSize = (double)s.Reconstruction.PixelSizeAngstrom, TemplatePixelSize = template.PixelSizeAngstrom,
             TemplateDiameter = (int)Math.Round(tm.DiameterAngstrom), PeakDistance = tm.PeakDistanceAngstrom is { } distance ? (int)Math.Round(distance) : null,
             Symmetry = tm.Symmetry, HealpixOrder = tm.SamplingHealpixOrder, BatchAngles = tm.BatchOrientations, NResults = tm.MaxCandidatesPerTomogram,
-            Tophat = tm.TophatFilter, MatchTopK = tm.OrientationsPerVoxel, RefineStarts = tm.RefinementStartsPerPeak, RefineFitBfactor = tm.FitAmplitudeAndBfactor,
-            RefineFitHighpass = (double)tm.EnvelopeHighpassAngstrom, RefineExportTiltSpectra = tm.ExportTiltSpectra,
+            Tophat = tm.TophatFilter, MatchTopK = tm.OrientationsPerVoxel, RefineStarts = tm.RefinementStartsPerPeak,
             OptimizePosesAngPix = (double?)tm.PoseRefinementPixelSizeAngstrom, TiltRange = (double?)tm.TiltRangeDegrees, MaxMissingTilts = tm.MaxMissingTilts ?? -1,
             Lowpass = (double)tm.LowpassNyquist, LowpassSigma = (double)tm.LowpassSigmaNyquist
         });

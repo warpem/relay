@@ -179,9 +179,7 @@ public sealed partial class WarpTomoSession
         }
         if (_picking.Members.Count == 0)
         {
-            var i = Settings.Import;
-            double depth = Settings.Microscope.PixelSizeAngstrom == null || i.TomogramXAngstrom == null || i.TomogramYAngstrom == null || i.TomogramZAngstrom == null
-                ? 1 : Math.Max(1, PickDepthAngstrom(Settings));
+            double depth = TomogramAngstrom(Settings) == null ? 1 : Math.Max(1, PickDepthAngstrom(Settings));
             if (_picking.ScoreMaximum != FirstScoreMaximum || _picking.DepthMaximum != depth || _picking.AmplitudeMaximum != FirstAmplitudeMaximum)
             {
                 _picking.ScoreMaximum = FirstScoreMaximum; _picking.DepthMaximum = depth; _picking.AmplitudeMaximum = FirstAmplitudeMaximum; changed = true;

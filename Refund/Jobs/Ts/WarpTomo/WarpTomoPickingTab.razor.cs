@@ -41,8 +41,7 @@ public partial class WarpTomoPickingTab
     /// <summary>The draft's version as last shown: Apply applies that one.</summary>
     private int _shownVersion;
 
-    private IEnumerable<WarpTomoPickMetric> ShownMetrics => Session.Settings.TemplateMatching.FitAmplitudeAndBfactor
-        ? WarpTomoPickingModel.Metrics : WarpTomoPickingModel.Metrics.Where(m => m != WarpTomoPickMetric.Amplitude);
+    private IEnumerable<WarpTomoPickMetric> ShownMetrics => WarpTomoPickingModel.Metrics.Where(m => m != WarpTomoPickMetric.Amplitude);
     private string ExportLine => WarpTomoSetupModel.Summary(WarpTomoSetupPage.ParticleExport, Session.Settings,
         new(Session.Checkpoint, Session.Template, [], [], DateTime.UtcNow));
 

@@ -15,7 +15,7 @@ public sealed partial class WarpTomoMockWorkerTests
     {
         Completion = new() { MinimumTilts = SeriesAngles.Length, QuietFloorMinutes = .05m },
         // 64 voxels along each axis: the denoiser's training window.
-        Import = new() { TomogramXAngstrom = 256, TomogramYAngstrom = 256, TomogramZAngstrom = 256, MinUsableTilts = 3 },
+        Import = new() { TomogramXPx = 256, TomogramYPx = 256, TomogramZPx = 256, MinUsableTilts = 3 },
         Alignment = new() { AlignmentPixelSizeAngstrom = 4 },
         Checkpoint = new() { SeriesForEstimate = 2 },
         Reconstruction = new() { PixelSizeAngstrom = 4 }

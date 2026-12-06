@@ -157,7 +157,8 @@ public static class WarpTomoSetupModel
         }
         else if (impact.ReexportedSeries > 0) parts.Add($"exports {Count(impact.ReexportedSeries, "series", "series")} anew");
         foreach (var start in impact.Starts) parts.Add($"runs {StepName(StepOf(start))} for {Count(start.Count, "series", "series")} on {start.Lane}");
-        if (impact.WaitingSeries > 0) parts.Add($"{Count(impact.WaitingSeries, "series", "series")} wait for the tomogram dimensions");
+        foreach (string input in impact.Relisted) parts.Add($"looks for {input} in the new location");
+        if (impact.WaitingSeries > 0) parts.Add($"{Count(impact.WaitingSeries, "series", "series")} wait for the tomogram size");
         if (impact.HeldSeries > 0) parts.Add($"{Count(impact.HeldSeries, "series", "series")} held at the checkpoint");
         if (CheckpointText(impact.Checkpoint) is { } checkpoint) parts.Add(checkpoint);
         if (impact.KeepsScoreBounds) parts.Add("score bounds kept, not applied: particle export waits until they are applied again in Inspect picking");
@@ -259,7 +260,7 @@ public static class WarpTomoSetupModel
                 return Join($"≥ {c.MinimumTilts} tilts", c.ExpectedTilts is { } expected ? $"{expected} expected" : null, $"quiet ≥ {N(c.QuietFloorMinutes)} min");
             case WarpTomoSetupPage.Import:
                 var i = s.Import;
-                return Join(i is { TomogramXAngstrom: { } x, TomogramYAngstrom: { } y, TomogramZAngstrom: { } z } ? $"{N(x)} × {N(y)} × {N(z)} Å" : "tomogram dimensions not set",
+                return Join(i is { TomogramXPx: { } x, TomogramYPx: { } y, TomogramZPx: { } z } ? $"{x} × {y} × {z} unbinned px" : "tomogram size not set",
                     i.InvertTiltAngles ? "invert" : null, $"≤ {N(i.MaxTiltDegrees)}°");
             case WarpTomoSetupPage.Alignment:
                 var a = s.Alignment;

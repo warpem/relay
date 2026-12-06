@@ -14,7 +14,7 @@ public sealed class WarpTomoSetupModelTests
         Input = new() { MovieFolder = "/frames", MoviePattern = "*.tif" },
         Microscope = new() { PixelSizeAngstrom = 1, BinnedPixelSizeAngstrom = 2, DosePerTiltElectronsPerA2 = 2.5m },
         MotionAndCtf = new() { CtfHighResolutionAngstrom = 5 },
-        Import = new() { TomogramXAngstrom = 4000, TomogramYAngstrom = 4000, TomogramZAngstrom = 1500 },
+        Import = new() { TomogramXPx = 4000, TomogramYPx = 4000, TomogramZPx = 1500 },
         Denoising = new() { Enabled = false },
         TemplateMatching = new() { Enabled = true, TemplateSource = WarpTomoTemplateSource.Emdb, EmdbEntry = 1234, DiameterAngstrom = 300 }
     };
@@ -111,7 +111,7 @@ public sealed class WarpTomoSetupModelTests
         WarpTomoSettingChange[] changes =
         [
             new("ParticleExport.BoxPx", "240", "256"), new("SeriesCtf.HighResolutionAngstrom", "7", "5"), new("Denoising.Enabled", "false", "true"),
-            new("Input.MovieFolder", "\"/data/a/frames\"", "\"/data/b/frames\""), new("SeriesCtf.LowResolutionAngstrom", "40", "30"), new("Import.TomogramZAngstrom", "1500", "1800"),
+            new("Input.MovieFolder", "\"/data/a/frames\"", "\"/data/b/frames\""), new("SeriesCtf.LowResolutionAngstrom", "40", "30"), new("Import.TomogramZPx", "1500", "1800"),
             new("ParticleExport.MaxTilts", "null", "30")
         ];
         var (shown, more) = ChangeLines(changes);

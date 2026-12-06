@@ -92,7 +92,7 @@ static async Task Seed(string bootstrapFile)
                 Microscope = new() { PixelSizeAngstrom = 1, BinnedPixelSizeAngstrom = 2, DosePerTiltElectronsPerA2 = 2.5m },
                 MotionAndCtf = new() { CtfHighResolutionAngstrom = 5, CtfWindowPx = 64 },
                 Completion = new() { MinimumTilts = tilts.GetProperty("minimumTilts").GetInt32(), QuietFloorMinutes = .05m },
-                Import = new() { TomogramXAngstrom = 256, TomogramYAngstrom = 256, TomogramZAngstrom = 256, MinUsableTilts = 3 },
+                Import = new() { TomogramXPx = 256, TomogramYPx = 256, TomogramZPx = 256, MinUsableTilts = 3 },
                 Alignment = new() { AlignmentPixelSizeAngstrom = 4 },
                 Checkpoint = new() { SeriesForEstimate = 2 },
                 Reconstruction = new() { PixelSizeAngstrom = 4 },
