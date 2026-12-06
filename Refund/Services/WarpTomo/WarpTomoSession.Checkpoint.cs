@@ -178,12 +178,16 @@ public sealed partial class WarpTomoSession
         foreach (var (series, stage) in beside)
             if (!queued.TryGetValue(series, out var stages)) queued[series] = [stage];
             else stages.Add(stage);
-        // The stages a worker had claimed at the latest look are running; the others in flight are queued.
+        // The stage a worker is in is running, and those it has finished are done; the others in flight are queued.
         var running = new HashSet<(string Series, string Stage)>();
-        foreach (var (_, task) in ClaimedTasks())
+        var made = new HashSet<(string Series, string Stage)>();
+        foreach (var (lane, id, task) in ClaimedTasks())
             switch (task)
             {
-                case SeriesTask st: foreach (var stage in st.Stages) running.Add((st.Series.Name, stage.Stage)); break;
+                case SeriesTask st:
+                    var (finished, current) = TaskProgress(lane, id, st);
+                    running.Add((st.Series.Name, current.Stage)); made.UnionWith(finished.Select(stage => (st.Series.Name, stage.Stage)));
+                    break;
                 case MatchTask mt: running.Add((mt.Series.Name, "match")); break;
                 case ExportTask et: running.Add((et.Series.Name, "export")); break;
             }
@@ -220,7 +224,8 @@ public sealed partial class WarpTomoSession
             s.ExportReason = StageOff(settings, "export") ? "" : s.Excluded ? "excluded" : !exportCurrent && _picking.Applied == null ? "waiting for score bounds" : "";
             s.Stages = SeriesStageNames.ToDictionary(stage => stage, stage =>
                 StageOff(settings, stage) || stage == "export" && s.Excluded ? WarpTomoStageStatus.Off
-                : active?.Contains(stage) == true ? (running.Contains((s.Name, stage)) ? WarpTomoStageStatus.Running : WarpTomoStageStatus.Queued)
+                : active?.Contains(stage) == true ? (running.Contains((s.Name, stage)) ? WarpTomoStageStatus.Running
+                    : made.Contains((s.Name, stage)) ? WarpTomoStageStatus.Done : WarpTomoStageStatus.Queued)
                 // Results after the alignment are decided once the checkpoint's values are in.
                 : AfterAlign(stage) && holds ? WarpTomoStageStatus.Held
                 : stage == "export" && exportCurrent ? WarpTomoStageStatus.Done

@@ -2,6 +2,8 @@ using System.Globalization;
 using Refund.Services.WarpTomo;
 using Warp;
 using Warp.Tools;
+using Warp.Workers;
+using Warp.Workers.Queue;
 
 namespace Refund.Tests.WarpTomo;
 
@@ -32,6 +34,47 @@ public sealed partial class WarpTomoMockWorkerTests
             .All(x => x.Value is WarpTomoStageStatus.Done or WarpTomoStageStatus.DoneWithWarning or WarpTomoStageStatus.Off);
     static TiltSeries Metadata(Fixture f, string name) => new(Path.Combine(f.Session.SeriesDirectory, name + ".tomostar"));
     static TiltSeries Snapshot(Fixture f, string name, string stage) => new(Path.Combine(f.Session.SeriesDirectory, "stages", $"{name}.{stage}.tomostar"));
+
+    // A worker runs a task's commands in order, its log showing each one it finished: the stage it is in is running, those
+    // before done and those after queued; the lane's load names the stage.
+    [Fact]
+    public async Task ATaskShowsTheStageItsWorkerIsIn()
+    {
+        await using var f = new Fixture(s => SeriesSettings(s) with { MissAlignment = new() { Enabled = false }, Denoising = new() { Enabled = false } });
+        f.WriteSeries("A"); f.WriteSeries("B");
+        await f.StartAsync();
+        await f.UntilAsync(() => f.Session.Series.Count == 2 && f.Session.Series.All(Finished) && f.Session.Checkpoint.Phase == WarpTomoCheckpointPhase.Settled, 120);
+        await f.StopAsync();
+        await f.StartAsync(worker: false);
+        f.Session.Apply(f.Session.Settings with { SeriesCtf = f.Session.Settings.SeriesCtf with { HighResolutionAngstrom = 8 } }, appliedBy: "tester");
+        var layout = new QueueLayout(f.Identity.LaneQueue("live"));
+        await f.UntilAsync(() => Directory.EnumerateFiles(layout.Pending).Count() == 2 && f.Session.Series.All(s => s.ActiveStage.Length > 0));
+        string pending = Directory.EnumerateFiles(layout.Pending).Single(p => Path.GetFileName(p).Contains("-A-")), id = Path.GetFileNameWithoutExtension(pending);
+        var task = TaskItem.FromJson(File.ReadAllText(pending));
+        var commands = task.Main.Select(c => c.Name).ToArray();
+        string claim = Path.Combine(layout.Running, "worker-0", Path.GetFileName(pending)), log = Path.Combine(f.Identity.LaneLogs("live"), id + ".log");
+        Directory.CreateDirectory(Path.GetDirectoryName(claim)!); Directory.CreateDirectory(Path.GetDirectoryName(log)!);
+        File.Move(pending, claim);
+        WarpTomoStageStatus[] Shown() { var a = Named(f, "A"); return [a.Stages["ctf"], a.Stages["reconstruct"], a.Stages["thumbnail"]]; }
+        await f.PassesAsync();
+        Assert.Equal([WarpTomoStageStatus.Running, WarpTomoStageStatus.Queued, WarpTomoStageStatus.Queued], Shown());
+
+        // Past the CTF's commands (its fit, then the wait for its writes), with an init and an output line between.
+        int ctfCommands = Array.IndexOf(commands, WorkerCommandNames.TomoProcessCTF) + 2;
+        Assert.Equal(WorkerCommandNames.WaitAsyncTasks, commands[ctfCommands - 1]);
+        File.WriteAllLines(log, [
+            "2026-12-06 11:00:00.000 [time] init:LoadStack 12 ms", "2026-12-06 11:00:00.100 Fitting 41 tilts",
+            .. commands.Take(ctfCommands).Select((c, i) => $"2026-12-06 11:00:{i + 1:00}.000 [time] {c} 1500 ms")]);
+        await f.UntilAsync(() => Shown()[0] == WarpTomoStageStatus.Done);
+        Assert.Equal([WarpTomoStageStatus.Done, WarpTomoStageStatus.Running, WarpTomoStageStatus.Queued], Shown());
+        Assert.Equal($"A · {WarpTomoSession.StageName("reconstruct")}", Assert.Single(f.Session.Overview.Lanes.Single(l => l.Lane == WarpTomoSession.Live).Running));
+
+        // A read while the worker writes the log anew finds it shorter: the stage shown stays.
+        File.WriteAllText(log, "");
+        await f.PassesAsync();
+        Assert.Equal([WarpTomoStageStatus.Done, WarpTomoStageStatus.Running, WarpTomoStageStatus.Queued], Shown());
+        await f.StopAsync();
+    }
 
     // Two series estimate the tilt axis from their searched alignments and the defocus handedness from their alignments
     // with that axis fixed; then both go through MissAlignment, the CTF, reconstruction and the slab thumbnail. Loaded

@@ -23,9 +23,35 @@ public sealed partial class WarpTomoSession
     private readonly Dictionary<string, TaskDispatcher<LaneTask>> _dispatchers = [];
     // Under the lock: each lane's tasks a worker had claimed at the processing loop's latest look, read outside the lock.
     private Dictionary<string, HashSet<string>> _claimed = [];
-    /// <summary>Under the lock: the tasks in flight a worker had claimed at the latest look, with their lane.</summary>
-    private IEnumerable<(string Lane, LaneTask Task)> ClaimedTasks() => _dispatchers.SelectMany(d => _claimed.TryGetValue(d.Key, out var ids)
-        ? d.Value.InFlight.Where(t => ids.Contains(t.Key)).Select(t => (d.Key, t.Value)) : []);
+    /// <summary>Under the lock: the tasks in flight a worker had claimed at the latest look, with their lane and id.</summary>
+    private IEnumerable<(string Lane, string Id, LaneTask Task)> ClaimedTasks() => _dispatchers.SelectMany(d => _claimed.TryGetValue(d.Key, out var ids)
+        ? d.Value.InFlight.Where(t => ids.Contains(t.Key)).Select(t => (d.Key, t.Key, t.Value)) : []);
+    // Under the lock: the claimed series tasks of more than one stage, by lane and id, with the commands their workers had
+    // finished at the latest look, read outside the lock.
+    private Dictionary<(string Lane, string Id), int> _finishedCommands = [];
+    /// <summary>
+    /// Under the lock: takes up the finished commands read of the claimed series tasks of more than one stage, never fewer
+    /// than read before (a read can catch the worker writing its log), and returns those tasks, whose logs the next look reads.
+    /// </summary>
+    private (string Lane, string Id)[] KeepFinishedCommands(Dictionary<(string Lane, string Id), int> read)
+    {
+        var kept = new Dictionary<(string Lane, string Id), int>();
+        foreach (var (lane, id, task) in ClaimedTasks())
+            if (task is SeriesTask { Stages.Length: > 1 })
+                kept[(lane, id)] = Math.Max(_finishedCommands.GetValueOrDefault((lane, id)), read.GetValueOrDefault((lane, id)));
+        _finishedCommands = kept;
+        return [.. kept.Keys];
+    }
+    /// <summary>
+    /// Under the lock: the stages of a series task its worker has finished, as its log shows them, and the one it is in;
+    /// none and the first until a worker claims it. The task's results are taken once all of it is done.
+    /// </summary>
+    private (TaskStage[] Finished, TaskStage Current) TaskProgress(string lane, string id, SeriesTask task)
+    {
+        int finished = _finishedCommands.GetValueOrDefault((lane, id));
+        var done = task.Stages.TakeWhile(s => s.End <= finished).ToArray();
+        return (done, task.Stages[Math.Min(done.Length, task.Stages.Length - 1)]);
+    }
     private readonly ModelVersions _models;
     private readonly FileListing<WarpTomoTilt> _movieListing;
     private readonly FileListing<WarpTomoMdoc> _mdocListing;
@@ -218,6 +244,7 @@ public sealed partial class WarpTomoSession
             // A queue that cannot be made (permissions, a file in its place) must not leave the session running.
             foreach (var dispatcher in _dispatchers.Values) dispatcher.Start(_runCancellation);
             var queueFailures = new QueueFailures(Identity.Key, _logger);
+            (string Lane, string Id)[] progressed = [];
             while (true)
             {
                 token.ThrowIfCancellationRequested();
@@ -232,7 +259,8 @@ public sealed partial class WarpTomoSession
                     RefreshTemplate(token);
                     UpdateTrainingProgress();
                     var claimed = _dispatchers.ToDictionary(d => d.Key, d => d.Value.Claimed());
-                    lock (_sync) { token.ThrowIfCancellationRequested(); _claimed = claimed; TrackRuns(); IssueTasks(token); IssueTraining(); DecideSeries(Clock()); if (WithdrawOutdated()) DecideSeries(Clock()); }
+                    var finished = progressed.ToDictionary(t => t, t => _dispatchers[t.Lane].FinishedCommands(t.Id));
+                    lock (_sync) { token.ThrowIfCancellationRequested(); _claimed = claimed; progressed = KeepFinishedCommands(finished); TrackRuns(); IssueTasks(token); IssueTraining(); DecideSeries(Clock()); if (WithdrawOutdated()) DecideSeries(Clock()); }
                     ImportSeries(token);
                     IssueSeriesTasks(token);
                     IssueMatching(token);
@@ -269,7 +297,7 @@ public sealed partial class WarpTomoSession
             var unclaimed = new List<(TaskDispatcher<LaneTask> Dispatcher, string[] Ids)>();
             lock (_sync)
             {
-                Running = false; _claimed = []; EndRuns(); _movieListing.EndPass(); _mdocListing.EndPass(); _toAdd.Clear();
+                Running = false; _claimed = []; _finishedCommands = []; EndRuns(); _movieListing.EndPass(); _mdocListing.EndPass(); _toAdd.Clear();
                 foreach (var dispatcher in _dispatchers.Values)
                 {
                     foreach (var task in dispatcher.InFlight.Values)

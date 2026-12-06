@@ -42,6 +42,26 @@ internal sealed class TaskDispatcher<TTask>
         catch(Exception ex) when(ex is IOException or UnauthorizedAccessException){}
         return ids;
     }
+    /// <summary>
+    /// How many of a claimed task's main commands its worker has finished, as the worker's log of the task shows them: a
+    /// "{yyyy-MM-dd HH:mm:ss.fff} [time] {command} {ms} ms" line after each, "[time] init:" for its init commands. It reads the log, so outside
+    /// the session's lock; 0 for a log that is not there or cannot be read. The worker writes the whole log anew with each
+    /// line, so a read can find fewer lines than the one before.
+    /// </summary>
+    public int FinishedCommands(string id)
+    {
+        const string Stamp="yyyy-MM-dd HH:mm:ss.fff ";
+        try
+        {
+            using var stream=new FileStream(LogFile(id),FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete);
+            using var reader=new StreamReader(stream);
+            int finished=0;
+            for(string line;(line=reader.ReadLine())!=null;)
+                if(line.Length>Stamp.Length&&line.AsSpan(Stamp.Length).StartsWith("[time] ")&&!line.AsSpan(Stamp.Length+7).StartsWith("init:"))finished++;
+            return finished;
+        }
+        catch(Exception ex) when(ex is IOException or UnauthorizedAccessException){return 0;}
+    }
     /// <summary>Writes the task for workers, then records it as in flight: one that cannot be written is not.</summary>
     public void Enqueue(TaskItem task,TTask record){_queue.Enqueue(task);_inflight[task.TaskId]=record;}
     /// <summary>A collected task is no longer in flight.</summary>

@@ -93,7 +93,7 @@ public sealed partial class WarpTomoSession
         {
             var claimed = _claimed.GetValueOrDefault(l.Name);
             var tasks = _dispatchers[l.Name].InFlight.Select(p => (Step: TaskStep(p.Value), Series: p.Value is TiltTask t ? tiltSeries.GetValueOrDefault(t.Tilt) : SeriesOf(p.Value)?.Name,
-                Label: RunLabel(p.Value), Claimed: claimed?.Contains(p.Key) == true, Waited: now - _inFlightSince.GetValueOrDefault((l.Name, p.Key), now))).ToArray();
+                Label: RunLabel(l.Name, p.Key, p.Value), Claimed: claimed?.Contains(p.Key) == true, Waited: now - _inFlightSince.GetValueOrDefault((l.Name, p.Key), now))).ToArray();
             var due = series.Where(s => s.State == WarpTomoSeriesState.Imported && s.ActiveStage.Length == 0 && s.PendingStages.Length > 0 && RunsOn(s.PendingStages[0]) == l.Name
                 || s.MatchDue && RunsOn("match") == l.Name || s.ExportDue && RunsOn("export") == l.Name).Select(s => s.Name);
             return WarpTomoOverview.LaneLoad(l.Name, tasks, due);
@@ -108,10 +108,11 @@ public sealed partial class WarpTomoSession
         HandTask => "handedness",
         _ => "training"
     };
-    /// <summary>Under the lock: what a task makes, with the series or tilt it makes it of.</summary>
-    private string RunLabel(LaneTask task) => task switch
+    /// <summary>Under the lock: what a worker's task makes, with the series or tilt it makes it of; of a series task, the stage it is in.</summary>
+    private string RunLabel(string lane, string id, LaneTask task) => task switch
     {
         TiltTask t => $"{_tilts[t.Tilt].Name} · {TaskLabel(task)}",
+        SeriesTask s => $"{s.Series.Name} · {StageName(TaskProgress(lane, id, s).Current.Stage)}",
         _ when SeriesOf(task) is { } s => $"{s.Name} · {TaskLabel(task)}",
         _ => TaskLabel(task)
     };
