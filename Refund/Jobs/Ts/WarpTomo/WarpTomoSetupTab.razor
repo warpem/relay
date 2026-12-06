@@ -234,7 +234,6 @@
         bool isChanged = changed.Contains(f.Setting), refused = setup.RefusedSettings.Contains(f.Setting);
         var conflict = conflicts.GetValueOrDefault(f.Setting);
         var issue = issues.GetValueOrDefault(f.Setting);
-        bool disabled = false;
         string note = f.Note?.Invoke(editing);
         string id = "setting-" + f.Setting.Replace('.', '-');
         var kind = f.Control switch
@@ -249,11 +248,11 @@
             <div class="setting-control" id="@id">
                 @if (f.Control == WarpTomoSetupControl.Switch)
                 {
-                    <FluentSwitch Value="@((bool)WarpTomoSettingPaths.Get(editing, f.Setting))" ValueChanged="@(v => Edit(f.Setting, v))" Disabled="disabled" aria-label="@f.Label" />
+                    <FluentSwitch Value="@((bool)WarpTomoSettingPaths.Get(editing, f.Setting))" ValueChanged="@(v => Edit(f.Setting, v))" aria-label="@f.Label" />
                 }
                 else
                 {
-                    <DynamicComponent @key="f.Setting" Type="Description(f).ViewType" Parameters="FieldParameters(f, editing, disabled)" />
+                    <DynamicComponent @key="f.Setting" Type="Description(f).ViewType" Parameters="FieldParameters(f, editing)" />
                 }
             </div>
             <span class="setting-revert">

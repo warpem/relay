@@ -1,8 +1,12 @@
 using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Routing;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.JSInterop;
 using Refund.Components.Jobs.ExpandedView;
 using Refund.DataModel;
 using Refund.Services;
+using Refund.Services.Core.Session;
 using Refund.Services.LiveSession;
 
 namespace Refund.Jobs.LiveSession;
@@ -10,13 +14,15 @@ namespace Refund.Jobs.LiveSession;
 /// <summary>
 /// An expanded view of a live session: it keeps the job's session leased while open, follows the job's updates (leasing
 /// again when a clear replaced the session, or once one that could not be leased can be), redraws when the session
-/// changes, and remembers the open view.
+/// changes, and remembers the open view. The open view and its own state (<see cref="LocationState"/>) are kept in the URL's
+/// query, so the browser's back and forward step through them and a link or reload opens them again.
 /// </summary>
 public abstract class LiveSessionViewBase<TJob, TSession> : LoadingExpandedViewBase, IAsyncDisposable
     where TJob : ReadOnlyLiveSessionJob where TSession : class, ILiveSession
 {
     [Inject] protected ExpandedJobViewService ExpandedViewService { get; set; }
     [Inject] protected IJSRuntime Js { get; set; }
+    [Inject] protected NavigationManager Navigation { get; set; }
 
     protected TJob Job { get; private set; }
     /// <summary>The leased session; null until leased, or while it cannot be (<see cref="LeaseError"/> says why).</summary>
@@ -91,6 +97,46 @@ public abstract class LiveSessionViewBase<TJob, TSession> : LoadingExpandedViewB
     /// <summary>Runs once after the first render with a session, before the saved view is restored.</summary>
     protected virtual Task ClientReadyAsync() => Task.CompletedTask;
     protected virtual ValueTask DisposeViewAsync() => ValueTask.CompletedTask;
+    /// <summary>The open view's own state for the URL's query, beside its <c>view</c>: e.g. the series or page open. Empty values are left out.</summary>
+    protected virtual IEnumerable<(string Key, string Value)> LocationState() => [];
+    /// <summary>Takes up the state a URL's query gives (a link, a reload, the browser's back or forward); a key it lacks clears that state.</summary>
+    protected virtual void RestoreLocation(IReadOnlyDictionary<string, string> query) { }
+
+    // The job's path, as the view opened on it; a location elsewhere is the view closing.
+    private string _path;
+    // Whether the URL gave the view as it opened, which then wins over the one saved.
+    private bool _viewFromUrl;
+    private string StateQuery() => QueryString.Create(new[] { ("view", CurrentView) }.Concat(LocationState()).Where(p => !string.IsNullOrEmpty(p.Item2))
+        .Select(p => new KeyValuePair<string, string>(p.Item1, p.Item2))).ToUriComponent();
+    private static string QueryOf(string uri) => uri.IndexOf('?') is var i and >= 0 ? uri[i..].Split('#')[0] : "";
+    private static Dictionary<string, string> Parse(string uri) =>
+        QueryHelpers.ParseQuery(QueryOf(uri)).ToDictionary(p => p.Key, p => p.Value.ToString(), StringComparer.Ordinal);
+    private bool Restore(string uri)
+    {
+        var query = Parse(uri);
+        if (!query.TryGetValue("view", out var view) || !Views.Contains(view)) return false;
+        _view = view;
+        RestoreLocation(query);
+        return true;
+    }
+    // Writes the state into the URL after each render that changed it: a new history entry, or in place of the URL the
+    // view opened at without its state.
+    private void WriteLocation()
+    {
+        string query = StateQuery(), current = QueryOf(Navigation.Uri);
+        if (query == current || RelaySession.PathOf(Navigation.Uri) != _path) return;
+        Navigation.NavigateTo(_path + query, new NavigationOptions { ReplaceHistoryEntry = !Parse(Navigation.Uri).ContainsKey("view") });
+    }
+    private void LocationChanged(object sender, LocationChangedEventArgs e)
+    {
+        if (Disposed || RelaySession.PathOf(e.Location) != _path) return;
+        _ = InvokeAsync(() =>
+        {
+            if (Disposed || Session == null || QueryOf(e.Location) == StateQuery()) return;
+            if (!Restore(e.Location)) { _view = DefaultView; RestoreLocation(new Dictionary<string, string>()); }
+            StateHasChanged();
+        });
+    }
 
     protected override Task InitializeViewAsync()
     {
@@ -98,11 +144,14 @@ public abstract class LiveSessionViewBase<TJob, TSession> : LoadingExpandedViewB
         if (Disposed) return Task.CompletedTask;
         Job = ExpandedViewService.CurrentJob as TJob;
         if (Job == null) return Task.CompletedTask;
+        _path = RelaySession.PathOf(Navigation.Uri);
+        Navigation.LocationChanged += LocationChanged;
         LoadFailure(); JobChanged();
         ExpandedViewService.OnJobUpdated += JobUpdated;
         if (Job.Status is JobStatus.Clearing or JobStatus.Deleted) return Task.CompletedTask;
         try { Session = Lease(Job); } catch (Exception ex) { LeaseError = LeaseMessage(ex); return Task.CompletedTask; }
         SessionLeased(opening: true);
+        _viewFromUrl = Restore(Navigation.Uri);
         _view ??= DefaultView;
         Session.Changed += Updated;
         return Task.CompletedTask;
@@ -130,13 +179,15 @@ public abstract class LiveSessionViewBase<TJob, TSession> : LoadingExpandedViewB
     });
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (_clientReady || Session == null || Disposed) return;
+        if (Session == null || Disposed) return;
+        if (_clientReady) { WriteLocation(); return; }
         _clientReady = true;
         try {
             await ClientReadyAsync();
             if (Disposed) return;
-            var saved = await Js.InvokeAsync<string>("localStorage.getItem", ViewStorageKey);
+            var saved = _viewFromUrl ? null : await Js.InvokeAsync<string>("localStorage.getItem", ViewStorageKey);
             if (Views.Contains(saved)) { _view = saved; StateHasChanged(); }
+            else WriteLocation();
         } catch (JSDisconnectedException) { } catch (JSException) { }
     }
     // Sessions report each change; the view redraws once for all that arrive before it gets to.
@@ -151,5 +202,5 @@ public abstract class LiveSessionViewBase<TJob, TSession> : LoadingExpandedViewB
         });
     }
     protected async Task ChangeView(string view) { _view = view; ViewChanged(); if (_clientReady) try { await Js.InvokeVoidAsync("localStorage.setItem", ViewStorageKey, view); } catch (JSException) { } }
-    public async ValueTask DisposeAsync() { if (Disposed) return; Disposed = true; _lease?.Dispose(); _lease = null; if (Session != null) Session.Changed -= Updated; ExpandedViewService.OnJobUpdated -= JobUpdated; await DisposeViewAsync(); }
+    public async ValueTask DisposeAsync() { if (Disposed) return; Disposed = true; _lease?.Dispose(); _lease = null; if (Session != null) Session.Changed -= Updated; Navigation.LocationChanged -= LocationChanged; ExpandedViewService.OnJobUpdated -= JobUpdated; await DisposeViewAsync(); }
 }

@@ -124,7 +124,7 @@ var pickingGate = PickingGate(Session, picking);
         else if (CurrentView == "Setup")
         {
             <WarpTomoSetupTab Session="Session" Job="Job" State="_setupState" ExecutionActive="ExecutionActive" Busy="_busy" Run="Run" StartBlocked="@StartBlockedReason"
-                              Start="StartProcessing" Lanes="@Lanes(Session.LaneTasks, withDraft: true).ToArray()" Resize="Resize" QueueName="QueueName" OpenView="ChangeView" />
+                              Start="StartProcessing" Lanes="@Lanes(Session.LaneTasks, withDraft: true).ToArray()" Resize="Resize" QueueName="QueueName" OpenView="ChangeView" Navigated="Navigated" />
         }
         else if (CurrentView == "Overview")
         {

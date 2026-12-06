@@ -241,7 +241,7 @@ public static class WarpTomoSetupModel
         setup.Draft == null || setup.Impact.Checkpoint != WarpTomoCheckpointEffect.OffersReestimate ? null
         : new(ActionKind.Apply, setup.Draft.Checkpoint.TiltAxis == WarpTomoAxisSource.Known ? ReestimateHandedness : ReestimateBoth, Refused(setup));
 
-    private static string N(decimal value) => value.ToString("0.###");
+    private static string N(decimal value) => value.ToString("0.####");
     private static string Leaf(string path) => string.IsNullOrWhiteSpace(path) ? "" : Path.GetFileName(path.TrimEnd('/', '\\')) is { Length: > 0 } name ? name : path;
 
     /// <summary>What a page's key values show in the rail, beside the settings: the checkpoint and template as published, the queues' workers, the applied changes.</summary>

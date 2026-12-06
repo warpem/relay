@@ -45,6 +45,8 @@ public partial class WarpTomoSetupTab
     [Parameter] public Func<string, int, Task> Resize { get; set; }
     [Parameter] public Func<int, string> QueueName { get; set; }
     [Parameter] public EventCallback<string> OpenView { get; set; }
+    /// <summary>Runs after the user opens another page, so the view keeps it in the URL.</summary>
+    [Parameter] public EventCallback Navigated { get; set; }
 
     private readonly SemaphoreSlim _edits = new(1, 1);
     private string _editError;
@@ -99,7 +101,7 @@ public partial class WarpTomoSetupTab
         new("Checkpoint.KnownAxisDegrees", (decimal?)Math.Round((decimal)c.AxisDegrees!.Value, 2)),
         new("Checkpoint.DefocusHandedness", c.Flipped == true ? WarpTomoHandedness.Flipped : WarpTomoHandedness.NotFlipped));
 
-    private void Open(WarpTomoSetupPage page) { State.Page = page; _changingTemplate = false; _reestimate.Close(); }
+    private Task Open(WarpTomoSetupPage page) { State.Page = page; _changingTemplate = false; _reestimate.Close(); return Navigated.InvokeAsync(); }
 
     private UiFieldBase Description(WarpTomoSetupField f)
     {
@@ -131,12 +133,11 @@ public partial class WarpTomoSetupTab
         ? ((string)value ?? "").Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
         : value;
 
-    private Dictionary<string, object> FieldParameters(WarpTomoSetupField f, WarpTomoSettings editing, bool disabled) => new()
+    private Dictionary<string, object> FieldParameters(WarpTomoSetupField f, WarpTomoSettings editing) => new()
     {
         ["FieldDescription"] = Description(f),
         ["Value"] = ViewValue(f, WarpTomoSettingPaths.Get(editing, f.Setting)),
-        ["ValueChanged"] = EventCallback.Factory.Create<object>(this, v => Edit(f.Setting, SettingValue(f, v))),
-        ["IsDisabled"] = disabled
+        ["ValueChanged"] = EventCallback.Factory.Create<object>(this, v => Edit(f.Setting, SettingValue(f, v)))
     };
 
     /// <summary>The page's settings by group, in the catalog's order; the stage's own switch is shown in the header.</summary>

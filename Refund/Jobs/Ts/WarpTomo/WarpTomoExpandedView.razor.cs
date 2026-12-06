@@ -173,6 +173,35 @@ public partial class WarpTomoExpandedView
             EditTilts: (s, draft) => DataManager.EditWarpTomoTilts(user, Job, s.Name, draft.Version, draft.Deselected.ToArray(), draft.TrimDegrees),
             EditImpact: (s, draft) => Session.EditImpact(s.Name, draft.Deselected, draft.TrimDegrees));
     }
+    protected override IEnumerable<(string Key, string Value)> LocationState() => CurrentView switch
+    {
+        "Setup" => [("page", _setupState.Page.ToString())],
+        "Series" => [("series", _seriesState.Selected?.ToString()), ("tab", _seriesState.Selected != null ? _seriesState.Detail : null),
+            ("filter", _seriesState.Filter), ("stage", _seriesState.Stage)],
+        "Picking" => [("series", _pickingState.Series)],
+        _ => []
+    };
+    // A tab's navigation (another page, series or sub-tab) redraws the view, which writes it into the URL.
+    private static void Navigated() { }
+    protected override void RestoreLocation(IReadOnlyDictionary<string, string> query)
+    {
+        string Get(string key) => query.GetValueOrDefault(key) is { Length: > 0 } value ? value : null;
+        switch (CurrentView)
+        {
+            case "Setup":
+                _setupState.Page = Enum.TryParse(Get("page"), out WarpTomoSetupPage page) && Enum.IsDefined(page) ? page : WarpTomoSetupPage.Summary;
+                break;
+            case "Series":
+                _seriesState.Selected = int.TryParse(Get("series"), out int number) ? number : null;
+                _seriesState.Detail = Get("tab");
+                _seriesState.Filter = Get("filter");
+                _seriesState.Stage = Get("stage");
+                break;
+            case "Picking":
+                _pickingState.Series = Get("series");
+                break;
+        }
+    }
     protected override void SessionChanged() { if (PickingGate(Session, Session.Picking) == null) _pickingPopover = false; }
 
     // A disabled tab never opens: its click toggles the popover with the reason.
