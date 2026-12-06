@@ -37,8 +37,7 @@ public sealed partial class WarpTomoMockWorkerTests
         // Picks are fractions of the volume, which the worker's options size in unbinned pixels.
         decimal unbinned = settings.Microscope.PixelSizeAngstrom!.Value, pixel = settings.ParticleExport.OutputPixelSizeAngstrom;
         var import = settings.Import;
-        var scale = new[] { import.TomogramXAngstrom!.Value, import.TomogramYAngstrom!.Value, import.TomogramZAngstrom!.Value }
-            .Select(a => (float)(Math.Round(a / unbinned) * unbinned / pixel)).ToArray();
+        var scale = new[] { import.TomogramXPx!.Value, import.TomogramYPx!.Value, import.TomogramZPx!.Value }.Select(px => (float)(px * unbinned / pixel)).ToArray();
         foreach (string name in series)
         {
             var s = Named(f, name);

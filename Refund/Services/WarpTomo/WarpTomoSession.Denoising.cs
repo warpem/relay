@@ -41,10 +41,8 @@ public sealed partial class WarpTomoSession
     /// <summary>A training's runtime limit: two seconds an iteration on top of the shared base.</summary>
     private static int TrainTaskSeconds(int iterations) => ModelVersions.TrainingTaskSeconds(2L * iterations);
 
-    /// <summary>The tomogram's size in voxels at the reconstruction pixel size, as Warp makes it; null while the import's dimensions are not set.</summary>
-    internal static int3? ReconstructionVoxels(WarpTomoSettings s) =>
-        s.Microscope.PixelSizeAngstrom is null || s.Import.TomogramXAngstrom is null || s.Import.TomogramYAngstrom is null || s.Import.TomogramZAngstrom is null ? null
-        : ReconstructionOptions(SeriesOptions(s)).BinnedVolumeDimensions();
+    /// <summary>The tomogram's size in voxels at the reconstruction pixel size, as Warp makes it; null while its size is not set.</summary>
+    internal static int3? ReconstructionVoxels(WarpTomoSettings s) => TomogramAngstrom(s) == null ? null : ReconstructionOptions(SeriesOptions(s)).BinnedVolumeDimensions();
 
     /// <summary>The denoised tomogram and its slab thumbnail made with denoiser version <paramref name="version"/>.</summary>
     internal (string Tomogram, string Thumbnail) DenoisedPaths(string series, decimal pixel, int version)

@@ -125,8 +125,7 @@ public abstract class WarpTomoExportJob : LiveSessionExportJob
             DataSet = new DataSetTs
             {
                 Micrographs = micrographs, DataDirectory = DirectoryPath, ItemCount = m.Series.Count,
-                TomogramDimensions = new int3((int)Math.Round(import.TomogramXAngstrom!.Value / pixel), (int)Math.Round(import.TomogramYAngstrom!.Value / pixel),
-                    (int)Math.Round(import.TomogramZAngstrom!.Value / pixel))
+                TomogramDimensions = new int3(import.TomogramXPx!.Value, import.TomogramYPx!.Value, import.TomogramZPx!.Value)
             },
             HasMetadata = true, LatestMetadataDirectory = DirectoryPath, HasReferenceFreeAlignments = true, HasCtf = true,
             ProcessedItemsJson = Path.Combine(DirectoryPath, "processed_items.json"),

@@ -52,17 +52,8 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
     /// <summary>Only a loaded session processes; a saved one that says otherwise is from a run that ended without its last save.</summary>
     public static WarpTomoSessionSummary Stopped(WarpTomoSessionSummary saved) => saved with { Running = false, TiltRate = null };
 
-    /// <summary>The settings processing runs with; discovery looks where they say, and starts over only where that changes.</summary>
-    public WarpTomoSettings Settings
-    {
-        get;
-        private set
-        {
-            field = value;
-            if (MovieFolder(value) is var movies && movies != _movieListing.Folder) _movieListing.Folder = movies;
-            if (MdocFolder(value) is var mdocs && mdocs != _mdocListing.Folder) _mdocListing.Folder = mdocs;
-        }
-    } = new();
+    /// <summary>The settings processing runs with; discovery follows where they say to look (<see cref="Follow{TRow}"/>).</summary>
+    public WarpTomoSettings Settings { get; private set; } = new();
     public IReadOnlyList<WarpTomoTilt> Tilts => _view;
     public IReadOnlyList<WarpTomoMdoc> Mdocs => _mdocView;
     public int ItemCount => _view.Count;
@@ -361,6 +352,9 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
             if (m.BinnedPixelSizeAngstrom is { } binned && binned < pixel) yield return Error("Microscope.BinnedPixelSizeAngstrom", "The binned pixel size must be at least the movies' pixel size.");
             target = m.TargetPixelSizeAngstrom!.Value;
         }
+        var (gain, defects) = CameraReferences(s);
+        if (m.CorrectGain && string.IsNullOrWhiteSpace(gain)) yield return Missing("Microscope.GainPath", "Select the gain reference.");
+        if (CorrectsDefects(s) && string.IsNullOrWhiteSpace(defects)) yield return Missing("Microscope.DefectsPath", "Select the defect map.");
         if (m.DosePerTiltElectronsPerA2 <= 0) yield return Error("Microscope.DosePerTiltElectronsPerA2", "The dose per tilt must be positive.");
         const string optics = "Set the microscope's voltage, spherical aberration and amplitude contrast.";
         if (m.VoltageKv <= 0) yield return Error("Microscope.VoltageKv", optics);
@@ -393,11 +387,11 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
         // A series of one tilt imports, but Warp reads its metadata from the .tomostar again, through the folder relative to
         // the space: only workers, which run in the space, find it.
         if (i.MinUsableTilts < 1) yield return Error("Import.MinUsableTilts", "A series needs at least one usable tilt.");
-        if (i.TomogramXAngstrom is <= 0 || i.TomogramYAngstrom is <= 0 || i.TomogramZAngstrom is <= 0)
-            yield return Error(i.TomogramXAngstrom is <= 0 ? "Import.TomogramXAngstrom" : i.TomogramYAngstrom is <= 0 ? "Import.TomogramYAngstrom" : "Import.TomogramZAngstrom", "The tomogram dimensions must be positive.");
-        // Processing starts without them; series wait for them before import.
-        else if (SeriesImport.MissingSettings(i) is { } dimensions)
-            yield return Missing(i.TomogramXAngstrom is null ? "Import.TomogramXAngstrom" : i.TomogramYAngstrom is null ? "Import.TomogramYAngstrom" : "Import.TomogramZAngstrom", dimensions, blocks: false);
+        if (i.TomogramXPx is <= 0 || i.TomogramYPx is <= 0 || i.TomogramZPx is <= 0)
+            yield return Error(i.TomogramXPx is <= 0 ? "Import.TomogramXPx" : i.TomogramYPx is <= 0 ? "Import.TomogramYPx" : "Import.TomogramZPx", "The tomogram size must be positive.");
+        // Processing starts without it; series wait for it before import.
+        else if (SeriesImport.MissingSettings(i) is { } size)
+            yield return Missing(i.TomogramXPx is null ? "Import.TomogramXPx" : i.TomogramYPx is null ? "Import.TomogramYPx" : "Import.TomogramZPx", size, blocks: false);
         var a = s.Alignment;
         if (target is { } t2 && a.AlignmentPixelSizeAngstrom < t2) yield return Error("Alignment.AlignmentPixelSizeAngstrom", $"The alignment pixel size must be at least the binned pixel size, {t2:0.###} Å.");
         if (a.MinFieldOfViewPercent is < 0 or > 100) yield return Error("Alignment.MinFieldOfViewPercent", "The minimum field of view is a percentage from 0 to 100.");
@@ -459,8 +453,7 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
         if (tm.PeakDistanceAngstrom is <= 0) yield return Error("TemplateMatching.PeakDistanceAngstrom", "The distance between peaks must be positive.");
         if (tm.TophatFilter is < 1) yield return Error("TemplateMatching.TophatFilter", "The tophat filter's connectivity must be at least 1.");
         if (target is { } t5 && tm.PoseRefinementPixelSizeAngstrom is { } pose && (pose < t5 || pose > MatchPixel(s)))
-            yield return Error("TemplateMatching.PoseRefinementPixelSizeAngstrom", $"The pose refinement pixel size must be from the binned pixel size, {t5:0.###} Å, to the matching's, {MatchPixel(s):0.###} Å.");
-        if (tm.EnvelopeHighpassAngstrom < 0) yield return Error("TemplateMatching.EnvelopeHighpassAngstrom", "The envelope high-pass cannot be negative.");
+            yield return Error("TemplateMatching.PoseRefinementPixelSizeAngstrom", $"The pose refinement pixel size must be from the binned pixel size, {t5:0.###} Å, to the global search's, {MatchPixel(s):0.###} Å.");
         if (target == null) yield break;
         foreach (var issue in ParticleExportIssues(s)) yield return issue;
         if (ParticleExportHint(s) is { } hint) yield return new("ParticleExport.BoxPx", WarpTomoIssueKind.Note, hint, false);

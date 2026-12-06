@@ -1,7 +1,6 @@
 using Refund.DataModel.ReadOnly;
 using Refund.Jobs.Ts.WarpTomo;
 using Refund.Services.LiveSession;
-using Refund.Services.Warp;
 using Refund.Services.WarpTomo;
 using Serilog;
 
@@ -41,10 +40,9 @@ public partial class DataManager
         {
             var session = (WarpTomoSession)lease.Session;
             var settings = settingsOf(session);
-            var m = settings.Microscope;
             string unreadable = await Task.Run(() =>
             {
-                string problem = MovieCommands.UnreadableReference(m.CorrectGain, m.GainPath, WarpTomoSession.CorrectsDefects(settings), m.DefectsPath);
+                string problem = WarpTomoSession.UnreadableReference(settings);
                 if (problem == null) session.ReviseReferences(settings);
                 return problem;
             }).ConfigureAwait(false);

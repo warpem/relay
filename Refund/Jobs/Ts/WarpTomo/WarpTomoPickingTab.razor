@@ -117,10 +117,6 @@
                     </div>
                 }
             </div>
-            @if (!tm.FitAmplitudeAndBfactor)
-            {
-                <p class="metrics-note">Amplitude needs Fit amplitude and B-factor in <button type="button" class="link" @onclick="@(() => OpenSetup.InvokeAsync(WarpTomoSetupPage.TemplateMatching))">Setup › Template matching ›</button></p>
-            }
         </section>
 
         <figure class="viewer-area">

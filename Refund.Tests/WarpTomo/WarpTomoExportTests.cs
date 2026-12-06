@@ -10,13 +10,14 @@ namespace Refund.Tests.WarpTomo;
 /// <summary>Particle export's rules: the box, the settings' validation and what the export's key takes.</summary>
 public sealed class WarpTomoExportTests
 {
-    // The default box holds 1.5 × the diameter and is the next even size whose prime factors are 2, 3, 5 and 7.
+    // The default box holds 2 × the diameter and is the next even size whose prime factors are 2, 3, 5 and 7.
     [Fact]
     public void TheDefaultBoxIsTheSmallestEvenFftFriendlySizeHoldingTheParticle()
     {
-        Assert.Equal(240, ParticleExportRules.DefaultBox(300, 2));
-        Assert.Equal(30, ParticleExportRules.DefaultBox(40, 2));
-        Assert.Equal(80, ParticleExportRules.DefaultBox(100, 2));
+        Assert.Equal(300, ParticleExportRules.DefaultBox(300, 2));
+        Assert.Equal(140, ParticleExportRules.DefaultBox(130, 2));
+        Assert.Equal(40, ParticleExportRules.DefaultBox(40, 2));
+        Assert.Equal(126, ParticleExportRules.DefaultBox(100, 1.6m));
         Assert.Equal([2, 4, 6, 8, 10, 12, 14, 16, 18, 20], Enumerable.Range(1, 20).Select(ParticleExportRules.FftFriendlyEven).Distinct());
         Assert.All(new[] { 224, 240, 250, 252, 256 }, n => Assert.True(ParticleExportRules.IsFftFriendly(n), $"{n}"));
         Assert.All(new[] { 0, 226, 242, 254 }, n => Assert.False(ParticleExportRules.IsFftFriendly(n), $"{n}"));
@@ -39,7 +40,7 @@ public sealed class WarpTomoExportTests
         Input = new() { MovieFolder = "/frames", MoviePattern = "*.tif" },
         Microscope = new() { PixelSizeAngstrom = 1, BinnedPixelSizeAngstrom = 2, DosePerTiltElectronsPerA2 = 2.5m },
         MotionAndCtf = new() { CtfHighResolutionAngstrom = 5 },
-        Import = new() { TomogramXAngstrom = 4000, TomogramYAngstrom = 4000, TomogramZAngstrom = 1500 },
+        Import = new() { TomogramXPx = 4000, TomogramYPx = 4000, TomogramZPx = 1500 },
         Denoising = new() { Enabled = false },
         TemplateMatching = new() { Enabled = true, TemplateSource = WarpTomoTemplateSource.Emdb, EmdbEntry = 1234, DiameterAngstrom = 300 }
     };
@@ -50,12 +51,12 @@ public sealed class WarpTomoExportTests
     [Fact]
     public void TheExportTakesTheTemplatesDiameterAndItsBoxUnlessSet()
     {
-        Assert.Equal(new WarpTomoSession.ExportSpec(true, true, 2, 300, 240, null, 5), WarpTomoSession.ParticleExportSpec(Base));
+        Assert.Equal(new WarpTomoSession.ExportSpec(true, true, 2, 300, 300, null, 5), WarpTomoSession.ParticleExportSpec(Base));
         Assert.Equal(new WarpTomoSession.ExportSpec(true, false, 4, 200, 76, 30, 3), WarpTomoSession.ParticleExportSpec(Export(e => e with
         {
             StackFormat = WarpTomoStackFormat.Relion, OutputPixelSizeAngstrom = 4, DiameterAngstrom = 200, BoxPx = 76, MaxTilts = 30, MaxMissingTilts = 3
         })));
-        Assert.Equal(new WarpTomoSession.ExportSpec(false, false, 2, 300, 240, null, null),
+        Assert.Equal(new WarpTomoSession.ExportSpec(false, false, 2, 300, 300, null, null),
             WarpTomoSession.ParticleExportSpec(Export(e => e with { ParticleType = WarpTomoParticleType.Subtomograms })));
     }
 
@@ -117,7 +118,7 @@ public sealed class WarpTomoExportTests
             Assert.Equal(["export"], Outdated(s, x, changed, Picked(changed, 7)));
         }
         // The box set to its default, or the diameter to the template's, changes nothing.
-        Assert.Empty(Outdated(s, x, Export(e => e with { BoxPx = 240, DiameterAngstrom = 300 })));
+        Assert.Empty(Outdated(s, x, Export(e => e with { BoxPx = 300, DiameterAngstrom = 300 })));
         // Subtomograms have no tilt-stack format and keep every particle.
         var subtomos = Export(e => e with { ParticleType = WarpTomoParticleType.Subtomograms });
         Assert.Empty(Outdated(subtomos, x, Export(e => e with { ParticleType = WarpTomoParticleType.Subtomograms, StackFormat = WarpTomoStackFormat.Relion, MaxMissingTilts = 1 })));

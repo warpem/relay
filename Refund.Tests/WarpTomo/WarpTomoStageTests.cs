@@ -1,5 +1,7 @@
+using Refund.Jobs.Ts.WarpTomo;
 using Refund.Services.WarpTomo;
 using Warp;
+using Warp.Tools;
 
 namespace Refund.Tests.WarpTomo;
 
@@ -11,6 +13,25 @@ public sealed class WarpTomoStageTests
         Input = new() { MovieFolder = "/frames", MoviePattern = "*.tif" },
         Microscope = new() { PixelSizeAngstrom = 1, BinnedPixelSizeAngstrom = 2, DosePerTiltElectronsPerA2 = 2.5m }
     };
+
+    // The tomogram's size is set in unbinned pixels: each axis keeps its own, its Å size is at the unbinned pixel size,
+    // and the reconstruction's voxels are at its pixel size. Without every axis there is no size.
+    [Fact]
+    public void TheTomogramSizeIsInUnbinnedPixels()
+    {
+        var s = Base with { Microscope = Base.Microscope with { PixelSizeAngstrom = 1.7005m, BinnedPixelSizeAngstrom = 6.802m },
+            Import = new() { TomogramXPx = 3712, TomogramYPx = 3200, TomogramZPx = 800 }, Reconstruction = new() { PixelSizeAngstrom = 6.802m } };
+        Assert.Equal((6312.256m, 5441.6m, 1360.4m), WarpTomoSession.TomogramAngstrom(s));
+        Assert.Equal(new int3(928, 800, 200), WarpTomoSession.ReconstructionVoxels(s));
+        string Note(string setting) => WarpTomoSetupCatalog.Fields.Single(f => f.Setting == setting).Note!(s);
+        Assert.Equal(["6312 Å at 1.7005 Å/px", "5442 Å at 1.7005 Å/px", "1360 Å at 1.7005 Å/px"],
+            new[] { "Import.TomogramXPx", "Import.TomogramYPx", "Import.TomogramZPx" }.Select(Note));
+        // A change lists the pixel size as entered.
+        Assert.Equal("1.7005 Å/px", WarpTomoSetupCatalog.Format(WarpTomoSetupCatalog.Field("Microscope.PixelSizeAngstrom"), "1.7005"));
+        var partial = s with { Import = s.Import with { TomogramYPx = null } };
+        Assert.Null(WarpTomoSession.TomogramAngstrom(partial));
+        Assert.Null(WarpTomoSession.ReconstructionVoxels(partial));
+    }
 
     // A node per 500 nm of field of view along each axis (rounded down), and per e⁻/Å² of the tilt's dose (rounded up).
     [Fact]
@@ -95,7 +116,7 @@ public sealed class WarpTomoStageTests
         Assert.NotEqual(Keys(eer)["motion"], Keys(eer with { Microscope = eer.Microscope with { EerFrameGroups = 8 } })["motion"]);
     }
 
-    static readonly WarpTomoSettings SeriesBase = Base with { Import = Base.Import with { TomogramXAngstrom = 4000, TomogramYAngstrom = 4000, TomogramZAngstrom = 1500 } };
+    static readonly WarpTomoSettings SeriesBase = Base with { Import = Base.Import with { TomogramXPx = 4000, TomogramYPx = 4000, TomogramZPx = 1500 } };
     static readonly WarpTomoSession.SeriesKeyInputs Searched = new(1, null, 85, false, true, Template: null);
     static string[] Outdated(WarpTomoSettings s, WarpTomoSession.SeriesKeyInputs x, WarpTomoSettings changed, WarpTomoSession.SeriesKeyInputs changedInputs = null)
     {

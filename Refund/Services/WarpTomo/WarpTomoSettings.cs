@@ -74,7 +74,6 @@ public sealed record WarpTomoMicroscope
     /// <summary>Amplitude contrast, a fraction.</summary>
     public decimal AmplitudeContrast { get; init; } = .07m;
     public bool PhasePlate { get; init; }
-    public decimal CcMillimeter { get; init; } = 2.7m;
 
     /// <summary>The pixel size tilt averages are made at; null while the pixel size is not set.</summary>
     [JsonIgnore] public decimal? TargetPixelSizeAngstrom => PixelSizeAngstrom is { } pixel ? Math.Max(pixel, BinnedPixelSizeAngstrom ?? pixel) : null;
@@ -140,10 +139,10 @@ public sealed record WarpTomoImport
     public decimal? WorstTiltCtfAngstrom { get; init; }
     /// <summary>A series with fewer tilts left after every exclusion fails to import.</summary>
     public int MinUsableTilts { get; init; } = 5;
-    /// <summary>The tomogram's physical size; required before series are imported.</summary>
-    public decimal? TomogramXAngstrom { get; init; }
-    public decimal? TomogramYAngstrom { get; init; }
-    public decimal? TomogramZAngstrom { get; init; }
+    /// <summary>The tomogram's size in unbinned pixels; required before series are imported.</summary>
+    public int? TomogramXPx { get; init; }
+    public int? TomogramYPx { get; init; }
+    public int? TomogramZPx { get; init; }
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter<WarpTomoAligner>))]
@@ -272,9 +271,6 @@ public sealed record WarpTomoTemplateMatching
     public int? TophatFilter { get; init; }
     public int RefinementStartsPerPeak { get; init; } = 32;
     public decimal? PoseRefinementPixelSizeAngstrom { get; init; }
-    public bool FitAmplitudeAndBfactor { get; init; } = true;
-    public decimal EnvelopeHighpassAngstrom { get; init; } = 30;
-    public bool ExportTiltSpectra { get; init; }
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter<WarpTomoParticleType>))]

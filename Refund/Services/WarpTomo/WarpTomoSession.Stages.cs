@@ -126,15 +126,14 @@ public sealed partial class WarpTomoSession
             "thumbnail" => new { SlabThumbnailPx, SlabAngstrom },
             "denoise" => new { TomoDenoising.WindowSize, Architecture = DenoiserArchitecture, SlabThumbnailPx, SlabAngstrom },
             // The template's fingerprint covers its source, pixel size and flip; every other matching setting that changes its
-            // results is the stage's own. The orientation batch only sets how many go to the GPU at once, and the tilt spectra
-            // are a diagnostic.
+            // results is the stage's own. The orientation batch only sets how many go to the GPU at once.
             "match" => new
             {
                 x.Template, r.PixelSizeAngstrom,
                 Matching = s.TemplateMatching with
                 {
                     Enabled = true, TemplateSource = null, EmdbEntry = null, TemplatePath = "", TemplateJobId = null, TemplatePort = "", TemplateMapIndex = 0,
-                    TemplatePixelSizeAngstrom = null, FlipTemplate = false, BatchOrientations = 0, ExportTiltSpectra = false
+                    TemplatePixelSizeAngstrom = null, FlipTemplate = false, BatchOrientations = 0
                 }
             },
             // The picks within the bounds, not the matching's key: picks whose scores did not change stay exported.
@@ -150,14 +149,17 @@ public sealed partial class WarpTomoSession
         {
             WarpTomoAligner.EtomoPatchTracking => new { a.PatchSizeAngstrom },
             WarpTomoAligner.EtomoFiducials => new { a.FiducialDiameterNanometer, a.Fiducials },
-            WarpTomoAligner.AreTomo2 => new { ThicknessAngstrom = a.ExpectedThicknessAngstrom ?? s.Import.TomogramZAngstrom, Patches = LocalPatches(a) },
+            WarpTomoAligner.AreTomo2 => new { ThicknessAngstrom = a.ExpectedThicknessAngstrom ?? TomogramAngstrom(s)?.Z, Patches = LocalPatches(a) },
             WarpTomoAligner.AreTomo3 => new { ThicknessAngstrom = a.ExpectedThicknessAngstrom, Patches = LocalPatches(a) },
             _ => throw new ArgumentOutOfRangeException(nameof(s))
         };
     }
     private static int[] LocalPatches(WarpTomoAlignment a) => a.LocalPatchesX is { } x && a.LocalPatchesY is { } y ? [x, y] : [0, 0];
+    /// <summary>The tomogram's physical size: its unbinned pixels at the movies' pixel size; null while either is not set.</summary>
+    internal static (decimal X, decimal Y, decimal Z)? TomogramAngstrom(WarpTomoSettings s) =>
+        s.Microscope.PixelSizeAngstrom is { } pixel && s.Import is { TomogramXPx: { } x, TomogramYPx: { } y, TomogramZPx: { } z } ? (x * pixel, y * pixel, z * pixel) : null;
     private static float3 ImportDimensions(WarpTomoSettings s) =>
-        new((float)s.Import.TomogramXAngstrom!.Value, (float)s.Import.TomogramYAngstrom!.Value, (float)s.Import.TomogramZAngstrom!.Value);
+        TomogramAngstrom(s) is var (x, y, z) ? new((float)x, (float)y, (float)z) : throw new InvalidOperationException("The tomogram size is not set.");
     private static decimal MissStackPixel(WarpTomoSettings s) => Math.Max(MissStackMinAngstrom, s.Microscope.TargetPixelSizeAngstrom!.Value);
     /// <summary>
     /// MissAlignment's result is applied while it is on, unless the run failed, or a step did and failed steps revert to
@@ -170,8 +172,8 @@ public sealed partial class WarpTomoSession
     private static OptionsWarp SeriesOptions(WarpTomoSettings s)
     {
         var o = Processing(s, 1, 1).Options();
-        decimal pixel = s.Microscope.PixelSizeAngstrom!.Value; var i = s.Import;
-        o.Tomo.DimensionsX = i.TomogramXAngstrom!.Value / pixel; o.Tomo.DimensionsY = i.TomogramYAngstrom!.Value / pixel; o.Tomo.DimensionsZ = i.TomogramZAngstrom!.Value / pixel;
+        var i = s.Import;
+        o.Tomo.DimensionsX = i.TomogramXPx!.Value; o.Tomo.DimensionsY = i.TomogramYPx!.Value; o.Tomo.DimensionsZ = i.TomogramZPx!.Value;
         var c = s.SeriesCtf;
         o.CTF.Window = c.WindowPx; o.CTF.RangeMin = c.LowResolutionAngstrom; o.CTF.RangeMax = c.HighResolutionAngstrom;
         o.CTF.ZMin = c.DefocusMinMicrometer; o.CTF.ZMax = c.DefocusMaxMicrometer; o.CTF.FitThickness = false;
@@ -213,7 +215,7 @@ public sealed partial class WarpTomoSession
                 return WorkerCommands.TomoEtomoFiducials(path, fiducials);
             case WarpTomoAligner.AreTomo2:
                 var aretomo = (ProcessingOptionsTomoAretomo)o.FillTomoProcessingBase(new ProcessingOptionsTomoAretomo());
-                aretomo.Executable = AreTomo2Executable; aretomo.AlignZ = AlignZ(a.ExpectedThicknessAngstrom ?? s.Import.TomogramZAngstrom);
+                aretomo.Executable = AreTomo2Executable; aretomo.AlignZ = AlignZ(a.ExpectedThicknessAngstrom ?? TomogramAngstrom(s)?.Z);
                 aretomo.NPatchesXY = LocalPatches(a); aretomo.AxisAngle = axis; aretomo.DoAxisSearch = search;
                 return WorkerCommands.TomoAretomo(path, aretomo);
             case WarpTomoAligner.AreTomo3:

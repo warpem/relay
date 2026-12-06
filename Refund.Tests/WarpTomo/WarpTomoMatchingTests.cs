@@ -57,7 +57,7 @@ public sealed class WarpTomoMatchingTests
     {
         Input = new() { MovieFolder = "/frames", MoviePattern = "*.tif" },
         Microscope = new() { PixelSizeAngstrom = 1, BinnedPixelSizeAngstrom = 2, DosePerTiltElectronsPerA2 = 2.5m },
-        Import = new() { TomogramXAngstrom = 4000, TomogramYAngstrom = 4000, TomogramZAngstrom = 1500 },
+        Import = new() { TomogramXPx = 4000, TomogramYPx = 4000, TomogramZPx = 1500 },
         TemplateMatching = new() { Enabled = true, TemplateSource = WarpTomoTemplateSource.Emdb, EmdbEntry = 1234 }
     };
     static readonly WarpTomoSession.SeriesKeyInputs Inputs = new(1, null, 85, false, true, Template: 11);
@@ -83,12 +83,11 @@ public sealed class WarpTomoMatchingTests
         {
             s.TemplateMatching with { DiameterAngstrom = 150 }, s.TemplateMatching with { Symmetry = "C2" }, s.TemplateMatching with { SamplingHealpixOrder = 4 },
             s.TemplateMatching with { MaxCandidatesPerTomogram = 100 }, s.TemplateMatching with { PeakDistanceAngstrom = 40 },
-            s.TemplateMatching with { LowpassNyquist = .5m }, s.TemplateMatching with { TiltRangeDegrees = 30 }, s.TemplateMatching with { FitAmplitudeAndBfactor = false }
+            s.TemplateMatching with { LowpassNyquist = .5m }, s.TemplateMatching with { TiltRangeDegrees = 30 }, s.TemplateMatching with { RefinementStartsPerPeak = 16 }
         })
             Assert.Equal(["match"], Outdated(s, s with { TemplateMatching = tm }));
-        // How many orientations a batch holds changes how fast matching runs, and the tilt spectra are exported beside its
-        // result: neither changes the picks.
-        Assert.Empty(Outdated(s, s with { TemplateMatching = s.TemplateMatching with { BatchOrientations = 8, ExportTiltSpectra = true } }));
+        // How many orientations a batch holds changes how fast matching runs, not the picks.
+        Assert.Empty(Outdated(s, s with { TemplateMatching = s.TemplateMatching with { BatchOrientations = 8 } }));
         // Where the template comes from, its pixel size and flip reach the key only through its fingerprint.
         Assert.Empty(Outdated(s, s with { TemplateMatching = s.TemplateMatching with { TemplateSource = WarpTomoTemplateSource.File, TemplatePath = "t.mrc", TemplatePixelSizeAngstrom = 5, FlipTemplate = true } }));
 
@@ -199,9 +198,9 @@ public sealed class WarpTomoMatchingTests
         Assert.Null(Problem(tm with { Symmetry = "D7" }));
         Assert.StartsWith("The matching low-pass", Problem(tm with { LowpassNyquist = 1.5m }));
         Assert.Equal("The template's tilt range is from 0° to 90°.", Problem(tm with { TiltRangeDegrees = 95 }));
-        // Poses are refined at most at the matching's pixel size.
+        // Poses are refined at most at the global search's pixel size.
         var coarse = s with { Reconstruction = s.Reconstruction with { PixelSizeAngstrom = 10 } };
-        const string pose = "The pose refinement pixel size must be from the binned pixel size, 2 Å, to the matching's, 10 Å.";
+        const string pose = "The pose refinement pixel size must be from the binned pixel size, 2 Å, to the global search's, 10 Å.";
         Assert.Equal(pose, WarpTomoSession.Validate(coarse with { TemplateMatching = tm with { PoseRefinementPixelSizeAngstrom = 1 } }));
         Assert.Equal(pose, WarpTomoSession.Validate(coarse with { TemplateMatching = tm with { PoseRefinementPixelSizeAngstrom = 12 } }));
         Assert.Null(WarpTomoSession.Validate(coarse with { TemplateMatching = tm with { PoseRefinementPixelSizeAngstrom = 8 } }));

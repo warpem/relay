@@ -108,7 +108,7 @@ public sealed partial class WarpTomoMockWorkerTests
         await using var fixture = new Fixture(s => s with
         {
             Completion = new() { MinimumTilts = 5, QuietFloorMinutes = .05m },
-            Import = new() { TomogramXAngstrom = 256, TomogramYAngstrom = 256, TomogramZAngstrom = 64, MinUsableTilts = 1 },
+            Import = new() { TomogramXPx = 256, TomogramYPx = 256, TomogramZPx = 64, MinUsableTilts = 1 },
             // Too thin at 10 Å/px for the denoiser's training window.
             Denoising = new() { Enabled = false }
         });

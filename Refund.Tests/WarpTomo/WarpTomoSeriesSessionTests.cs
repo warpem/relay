@@ -409,7 +409,7 @@ public sealed class WarpTomoSeriesSessionTests
                 Input = new() { MovieFolder = Path.Combine(Root, "movies"), MoviePattern = moviePattern, MdocFolder = MdocFolder },
                 Microscope = new() { PixelSizeAngstrom = 1, DosePerTiltElectronsPerA2 = 2.5m },
                 Completion = new() { MinimumTilts = 3 },
-                Import = new() { TomogramXAngstrom = 4000, TomogramYAngstrom = 4000, TomogramZAngstrom = 1000, MinUsableTilts = 1 }
+                Import = new() { TomogramXPx = 4000, TomogramYPx = 4000, TomogramZPx = 1000, MinUsableTilts = 1 }
             };
             var keys = WarpTomoSession.StageKeys(settings, null, null, 4096, 4096)!;
             var tilts = new[] { 1, 2, 3, 4, 5, 6, 7, 11, 12, 13, 21, 22, 31, 32, 33, 34 }.Select((n, i) =>

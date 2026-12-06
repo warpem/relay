@@ -234,8 +234,7 @@
         bool isChanged = changed.Contains(f.Setting), refused = setup.RefusedSettings.Contains(f.Setting);
         var conflict = conflicts.GetValueOrDefault(f.Setting);
         var issue = issues.GetValueOrDefault(f.Setting);
-        string stop = ExecutionActive ? WarpTomoSession.StopReason(f.Setting) : null;
-        bool disabled = stop != null;
+        bool disabled = false;
         string note = f.Note?.Invoke(editing);
         string id = "setting-" + f.Setting.Replace('.', '-');
         var kind = f.Control switch
@@ -272,7 +271,6 @@
             }
             @if (issue != null) { <span class="setting-note @IssueClass(issue)">@issue.Message</span> }
             @if (refused) { <span class="setting-note issue-error">@setup.RunningRefusal</span> }
-            else if (stop != null) { <span class="setting-note locked">@stop</span> }
             @if (!string.IsNullOrEmpty(note)) { <span class="setting-note">@note</span> }
             @if (!string.IsNullOrEmpty(f.Help)) { <FluentTooltip Anchor="@(id + "-row")" MaxWidth="300px" Positioning="Positioning.Before">@f.Help</FluentTooltip> }
         </div>;

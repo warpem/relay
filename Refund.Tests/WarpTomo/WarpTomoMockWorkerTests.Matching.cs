@@ -25,7 +25,7 @@ public sealed partial class WarpTomoMockWorkerTests
         var known = Known(s, 84, WarpTomoHandedness.NotFlipped);
         return known with
         {
-            Import = known.Import with { TomogramXAngstrom = 1600, TomogramYAngstrom = 1600, TomogramZAngstrom = 640 },
+            Import = known.Import with { TomogramXPx = 1600, TomogramYPx = 1600, TomogramZPx = 640 },
             Reconstruction = new() { PixelSizeAngstrom = 8 }, Denoising = new() { Enabled = false },
             MissAlignment = new() { Enabled = miss }, TemplateMatching = tm
         };

@@ -15,9 +15,10 @@ internal static class SeriesImport
 
     /// <param name="Sources">The session tilt of each tilt that has one; every tilt not <paramref name="Dropped"/> has.</param>
     /// <param name="Dropped">Tilts left out as their movie failed or is missing; they still count for the dose of later tilts.</param>
+    /// <param name="TomogramAngstrom">The tomogram's physical size.</param>
     internal sealed record Request(string Name, IReadOnlyList<WarpTomoSeriesTilt> Tilts, IReadOnlyDictionary<WarpTomoTiltIdentity, TiltSource> Sources,
         IReadOnlyDictionary<WarpTomoTiltIdentity, WarpTomoTiltExclusion> Dropped, IReadOnlySet<WarpTomoTiltIdentity> Deselected, decimal? TrimDegrees,
-        WarpTomoImport Import, decimal DosePerTiltElectronsPerA2);
+        WarpTomoImport Import, decimal DosePerTiltElectronsPerA2, (decimal X, decimal Y, decimal Z) TomogramAngstrom);
 
     /// <summary>Whether a tilt is beyond the series' trim, which keeps ±<paramref name="trimDegrees"/>.</summary>
     internal static bool Trimmed(WarpTomoTiltIdentity tilt, decimal? trimDegrees) => trimDegrees is { } trim && Math.Abs(tilt.AngleDegrees) > trim;
@@ -34,7 +35,7 @@ internal static class SeriesImport
 
     /// <summary>The import settings still missing before series can be imported, as a sentence; null when none is.</summary>
     internal static string MissingSettings(WarpTomoImport import) =>
-        import.TomogramXAngstrom is null || import.TomogramYAngstrom is null || import.TomogramZAngstrom is null ? "Set the tomogram dimensions." : null;
+        import.TomogramXPx is null || import.TomogramYPx is null || import.TomogramZPx is null ? "Set the tomogram size." : null;
 
     /// <summary>
     /// Selects the tilts and writes <paramref name="tomostarPath"/> and the metadata of the series at
@@ -112,7 +113,7 @@ internal static class SeriesImport
         File.Delete(Path.ChangeExtension(seriesPath, ".xml"));
         var series = new TiltSeries(seriesPath, Path.GetDirectoryName(tomostarPath))
         {
-            VolumeDimensionsPhysical = new float3((float)import.TomogramXAngstrom!.Value, (float)import.TomogramYAngstrom!.Value, (float)import.TomogramZAngstrom!.Value)
+            VolumeDimensionsPhysical = new float3((float)r.TomogramAngstrom.X, (float)r.TomogramAngstrom.Y, (float)r.TomogramAngstrom.Z)
         };
         series.DataDirectoryName = dataDirectoryName;
         series.SaveMeta();

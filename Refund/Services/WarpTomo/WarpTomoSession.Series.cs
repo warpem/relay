@@ -289,7 +289,7 @@ public sealed partial class WarpTomoSession
         {
             import.InvertTiltAngles, import.TiltZeroing, Offset = import.TiltZeroing == WarpTomoTiltZeroing.ManualOffset ? import.TiltOffsetDegrees : null,
             import.MaxTiltDegrees, import.MinIntensityPercent, import.MaxTiltMotionAngstrom, import.WorstTiltCtfAngstrom, import.MinUsableTilts,
-            import.TomogramXAngstrom, import.TomogramYAngstrom, import.TomogramZAngstrom
+            import.TomogramXPx, import.TomogramYPx, import.TomogramZPx
         };
         var identities = s.Tilts.Select(t => t.Identity).ToHashSet();
         decimal dose = settings.Microscope.DosePerTiltElectronsPerA2;
@@ -331,7 +331,8 @@ public sealed partial class WarpTomoSession
                 foreach (var t in s.Tilts)
                     if (TiltOf(s, t) is { } row)
                         sources[t.Identity] = new(row.Id, row.ProcessingPath, row.AveragePath, row.MotionAngstrom, row.CtfAngstrom);
-                var request = new SeriesImport.Request(s.Name, s.Tilts, sources, dropped, s.Deselected.ToHashSet(), s.TrimDegrees, Settings.Import, Settings.Microscope.DosePerTiltElectronsPerA2);
+                var request = new SeriesImport.Request(s.Name, s.Tilts, sources, dropped, s.Deselected.ToHashSet(), s.TrimDegrees, Settings.Import, Settings.Microscope.DosePerTiltElectronsPerA2,
+                    TomogramAngstrom(Settings)!.Value);
                 due.Add((s, key, request, Path.Combine(TomostarDirectory, s.Name + ".tomostar"), Path.Combine(SeriesDirectory, s.Name + ".tomostar"), now));
             }
         }
