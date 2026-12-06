@@ -119,7 +119,7 @@ var pickingGate = PickingGate(Session, picking);
     <main class="workspace @CurrentView.ToLowerInvariant()">
         @if (CurrentView == "Series")
         {
-            <WarpTomoSeriesTab Session="Session" State="_seriesState" Commands="_commands" Run="Run" Busy="_busy" Running="Session.Running" OpenSetup="OpenSetup" />
+            <WarpTomoSeriesTab Session="Session" State="_seriesState" Navigated="Navigated" Commands="_commands" Run="Run" Busy="_busy" Running="Session.Running" OpenSetup="OpenSetup" />
         }
         else if (CurrentView == "Setup")
         {
@@ -133,7 +133,7 @@ var pickingGate = PickingGate(Session, picking);
         }
         else if (CurrentView == "Picking" && pickingGate == null)
         {
-            <WarpTomoPickingTab Session="Session" Job="Job" State="_pickingState" Busy="_busy" Run="Run" OpenSetup="OpenSetup" />
+            <WarpTomoPickingTab Session="Session" Job="Job" State="_pickingState" Navigated="Navigated" Busy="_busy" Run="Run" OpenSetup="OpenSetup" />
         }
         else if (CurrentView == "Picking")
         {

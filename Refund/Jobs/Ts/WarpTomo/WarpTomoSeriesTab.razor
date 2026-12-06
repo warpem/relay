@@ -33,7 +33,7 @@ else
                 <span class="match-count">@rows.Count.ToString("N0") of @Session.Series.Count.ToString("N0") series</span>
             </span>
         </div>
-        <WarpTomoFilterChips Chips="chips" Active="@State.Filter" ActiveCount="rows.Count" OnSelect="@(f => State.Filter = f)" />
+        <WarpTomoFilterChips Chips="chips" Active="@State.Filter" ActiveCount="rows.Count" OnSelect="@(f => { State.Filter = f; return Navigated.InvokeAsync(); })" />
         <div class="series-layout">
             <section class="table-pane" aria-label="Series table">
                 <WarpTomoSeriesTable All="Session.Series" Rows="rows" Sort="@State.Sort" Descending="State.Descending" OnSort="@(x => { State.Sort = x.Key; State.Descending = x.Descending; })"
@@ -47,11 +47,11 @@ else
                     {
                         <div class="message-bar info filter-note" role="status">
                             <span>#@selected.Number is not in this @(State.Filter != null ? $"filter ({WarpTomoText.FilterLabel(State.Filter)})" : "search")</span>
-                            <FluentButton Appearance="ButtonAppearance.Subtle" OnClick="@(() => { State.Query = ""; State.Filter = null; })">Show all</FluentButton>
+                            <FluentButton Appearance="ButtonAppearance.Subtle" OnClick="@(() => { State.Query = ""; State.Filter = null; return Navigated.InvokeAsync(); })">Show all</FluentButton>
                         </div>
                     }
                     <WarpTomoSeriesDetail Session="Session" Series="selected" Rows="@(rows.Contains(selected) ? rows : WarpTomoSeriesTable.Order(Session.Series, State.Sort, State.Descending, State.Stage))" Commands="Commands" Run="Run" Busy="Busy" Running="Running"
-                                          OnSelect="Select" SubTab="@State.Detail" SubTabChanged="@(t => State.Detail = t)"
+                                          OnSelect="Select" SubTab="@State.Detail" SubTabChanged="@(t => { State.Detail = t; return Navigated.InvokeAsync(); })"
                                           Draft="@DraftOf(selected)" DraftChanged="@(d => SetDraft(selected, d))" Denoised="State.Denoised" DenoisedChanged="@(d => State.Denoised = d)" OpenSetup="OpenSetup" />
                 </section>
             }
@@ -80,6 +80,8 @@ else
 
     [Parameter, EditorRequired] public WarpTomoSession Session { get; set; }
     [Parameter, EditorRequired] public ViewState State { get; set; }
+    /// <summary>Runs after the user opens another series, sub-tab, stage or filter, so the view keeps it in the URL.</summary>
+    [Parameter] public EventCallback Navigated { get; set; }
     [Parameter, EditorRequired] public WarpTomoSeriesDetail.SeriesCommands Commands { get; set; }
     [Parameter, EditorRequired] public Func<Func<Task>, Task> Run { get; set; }
     [Parameter] public bool Busy { get; set; }
@@ -98,17 +100,19 @@ else
     }
 
     // A filter for another stage is dropped; named filters stay.
-    private void SelectStage(string step)
+    private Task SelectStage(string step)
     {
         if (State.Filter?.StartsWith("stage:", StringComparison.Ordinal) == true && !State.Filter.StartsWith($"stage:{step}:", StringComparison.Ordinal)) State.Filter = null;
         State.Stage = step;
         if (step != null) State.Detail = WarpTomoSeriesDetailModel.TabFor(step);
+        return Navigated.InvokeAsync();
     }
 
-    private void Select(int? number)
+    private Task Select(int? number)
     {
         State.Selected = number;
         if (number == null) State.Detail = null;
+        return Navigated.InvokeAsync();
     }
 
     private WarpTomoTiltDraft DraftOf(WarpTomoSeries s) => State.TiltDrafts.TryGetValue(s.Name, out var d) && d.Differs(s) ? d : null;
