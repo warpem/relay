@@ -133,7 +133,10 @@ finalization) reads every log in full regardless.
 `BeamPca3D` runs `beam pca3d` on one refined particle set, the consensus map of
 the same refinement and its mask, all required; tilt stacks also need their
 tilt-series metadata. Relay passes `--metadata-dir`, `--max-tilts` and the
-particle diameter for tilt stacks only. `--dry-run`, `--quiet` and
+particle diameter for tilt stacks only. The population density is off unless
+the job asks for it (`--no-density`): its deconvolution weights each particle by
+a delta-method noise that depends on the particle's own latent estimate, which
+can collapse every particle onto one biased point. `--dry-run`, `--quiet` and
 `--components` cannot be set through additional arguments. The editor shows the
 cost of the chosen symmetry and components as a read-only line: G sites × K
 components = D latent coordinates per particle, a per-view cost growing as

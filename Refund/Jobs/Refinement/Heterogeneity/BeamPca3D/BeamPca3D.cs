@@ -99,7 +99,8 @@ public partial class BeamPca3D : BeamParticleJob
 
     [UiBool("no-density", "Population density", reverse: true,
         helpText: "Deconvolve the population density of the latents: a Gaussian mixture sized by half-set cross-validation. Takes a few minutes.")]
-    [RelayProperty] public bool Density { get; set; } = true;
+    // Off by default: the deconvolution weights each particle by a noise that depends on its own latent estimate.
+    [RelayProperty] public bool Density { get; set; }
 
     [UiIntNullable("maximum-particles", "Maximum particles", min: 4, max: int.MaxValue, isAdvanced: true,
         helpText: "Optional random subset for quick trials. Particles outside it are in none of the outputs.")]
