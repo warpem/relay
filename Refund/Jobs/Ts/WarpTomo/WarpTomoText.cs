@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
+using Refund.Jobs.LiveSession;
 using Refund.Services.WarpTomo;
 
 namespace Refund.Jobs.Ts.WarpTomo;
@@ -10,6 +11,20 @@ namespace Refund.Jobs.Ts.WarpTomo;
 /// </summary>
 public static class WarpTomoText
 {
+    /// <summary>The job card's denoiser figure: off, training, the model version, or when the first model trains.</summary>
+    public static string Denoiser(WarpTomoDenoiserStatus d) => !d.Enabled ? "Off"
+        : d.Problem is { Length: > 0 } ? "Training failed"
+        : d.Training ? $"Training v{d.Version + 1} · {d.TrainingPercent}%"
+        : d.HasModel ? $"Model v{d.Version}"
+        : d.NextTrainingAt is { } next ? $"First at {next:N0} tomograms" : "No model";
+
+    /// <summary>The job card's pie: the series by where they are (<see cref="WarpTomoSeriesByState"/>), in pipeline order.</summary>
+    public static IReadOnlyList<LiveSessionStatusPie.Slice> StateSlices(WarpTomoSeriesByState s) =>
+    [
+        new("Growing", s.Growing, "#3a8ee6"), new("Processing", s.Processing, "#dca477"), new("Held", s.Held, "#9aa0a6"),
+        new("Done", s.Done, "#a0d598"), new("Excluded", s.Excluded, "#ddd"), new("Failed", s.Failed, "#d94a4a")
+    ];
+
     /// <summary>Lower-case wording for chips and tooltips: "held at the checkpoint", "done with warning".</summary>
     public static string Label(WarpTomoStageStatus status) => status switch
     {

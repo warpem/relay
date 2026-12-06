@@ -27,6 +27,8 @@ public partial class WarpTomoPickingTab
     [Parameter] public bool Busy { get; set; }
     [Parameter, EditorRequired] public Func<Func<Task>, Task> Run { get; set; }
     [Parameter] public EventCallback<WarpTomoSetupPage> OpenSetup { get; set; }
+    /// <summary>Runs after the user opens another tomogram, so the view keeps it in the URL.</summary>
+    [Parameter] public EventCallback Navigated { get; set; }
 
     private readonly Icon _unlocked = new Icons.Filled.Size20.LockOpen();
     private readonly Icon _locked = new Icons.Regular.Size20.LockClosed();
@@ -41,7 +43,6 @@ public partial class WarpTomoPickingTab
     /// <summary>The draft's version as last shown: Apply applies that one.</summary>
     private int _shownVersion;
 
-    private IEnumerable<WarpTomoPickMetric> ShownMetrics => WarpTomoPickingModel.Metrics.Where(m => m != WarpTomoPickMetric.Amplitude);
     private string ExportLine => WarpTomoSetupModel.Summary(WarpTomoSetupPage.ParticleExport, Session.Settings,
         new(Session.Checkpoint, Session.Template, [], [], DateTime.UtcNow));
 
@@ -65,7 +66,9 @@ public partial class WarpTomoPickingTab
         if (row == null) { (_inspect, _species, _path, _viewerError, _read) = (null, null, null, null, null); return; }
         var series = Session.Series.FirstOrDefault(s => s.Name == row.Series);
         string path = series == null ? null : WarpTomoSeriesDetailModel.ShownTomogram(series, State.Denoised), name = row.Series;
-        string key = $"{name}:{row.MatchKey}:{path}:{row.Picks}:{row.WithinDraft}:{p.DraftVersion}:{p.Score.Maximum}:{p.Depth.Maximum}:{p.Amplitude.Maximum}";
+        decimal diameter = Session.Settings.TemplateMatching.DiameterAngstrom;
+        string template = Session.Template.Template?.Path is { Length: > 0 } t ? t : null;
+        string key = $"{name}:{row.MatchKey}:{path}:{row.Picks}:{row.WithinDraft}:{p.DraftVersion}:{p.Score.Maximum}:{p.Depth.Maximum}:{p.Depth.Counts.Length}:{diameter}:{template}";
         if (key == _read) return;
         _read = key;
         var (inspect, species, error) = await Task.Run<(WarpTomoTomogramPicks, List<ParticleSpecies>, string)>(() =>
@@ -74,8 +77,13 @@ public partial class WarpTomoPickingTab
             if (picks?.Kept == null || path == null) return (picks, null, null);
             var (volume, unreadable) = WarpTomoSeriesDetailModel.ReadVolume(Session, path);
             if (volume == null) return (picks, null, unreadable);
-            List<ParticleSpecies> shown = [new() { Name = "Within the bounds", Particles = WarpTomoSeriesDetailModel.Particles(picks.Kept, volume), Color = "#0f6cbd" }];
-            if (picks.Gained.X.Length > 0) shown.Add(new() { Name = "Newly kept", Particles = WarpTomoSeriesDetailModel.Particles(picks.Gained, volume), Color = "#e8a33d" });
+            List<ParticleSpecies> shown = [WarpTomoSeriesDetailModel.Species(picks.Kept, volume, diameter, template)];
+            if (picks.Gained.X.Length > 0)
+            {
+                var gained = WarpTomoSeriesDetailModel.Species(picks.Gained, volume, diameter, template);
+                gained.Name = "Newly kept"; gained.Color = "#00b7c3";
+                shown.Add(gained);
+            }
             return (picks, shown, null);
         });
         if (_read != key) return;
@@ -94,11 +102,12 @@ public partial class WarpTomoPickingTab
         }).ToList();
     }
 
-    private Task SelectThumbnail(ThumbnailData t)
+    private async Task SelectThumbnail(ThumbnailData t)
     {
-        if (t == null) return Task.CompletedTask;
+        if (t == null) return;
         State.Series = t.DisplayName;
-        return Load();
+        await Navigated.InvokeAsync();
+        await Load();
     }
     private Task SetDenoised(bool denoised)
     {

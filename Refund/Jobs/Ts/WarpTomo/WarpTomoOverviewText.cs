@@ -63,7 +63,7 @@ public static class WarpTomoOverviewText
 
     /// <summary>"3 h 05 min", "12 min", "40 s".</summary>
     public static string Span(TimeSpan t) => t < TimeSpan.Zero ? "0 s" : t.TotalMinutes < 1 ? $"{t.TotalSeconds:0} s"
-        : t.TotalHours < 1 ? $"{t.TotalMinutes:0} min" : $"{(int)t.TotalHours} h {t.Minutes:00} min";
+        : t.TotalHours < 1 ? $"{t.TotalMinutes:0} min" : t.TotalDays < 1 ? $"{(int)t.TotalHours} h {t.Minutes:00} min" : $"{(int)t.TotalDays} d {t.Hours} h";
 
     public static string LaneClass(string lane) => lane.Length == 0 ? "session" : lane.ToLowerInvariant();
 

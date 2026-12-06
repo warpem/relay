@@ -52,5 +52,7 @@
 .card-title b { font-weight: 600; }
 .card-title .include { flex: none; align-self: center; width: 14px; height: 14px; margin: 0; accent-color: var(--colorBrandBackground); cursor: pointer; }
 .card-title .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--colorNeutralForeground2); }
-.card-row { display: flex; align-items: center; gap: var(--w-space-s); min-height: 22px; min-width: 0; }
+/* Stars, then the stage dots at the right; on a card too narrow for both the dots take a second line. */
+.card-row { display: flex; flex-wrap: wrap; align-items: center; column-gap: var(--w-space-s); row-gap: 2px; min-height: 22px; min-width: 0; }
 .spacer { flex: 1; min-width: 0; }
+.card-row ::deep .stage-dots { margin-left: auto; }

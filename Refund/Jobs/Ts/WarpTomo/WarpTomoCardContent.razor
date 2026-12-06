@@ -13,23 +13,28 @@
 }
 else if (_summary is { } summary)
 {
-    <dl class="card-stats">
-        <div><dt>Last tilt</dt><dd>@SessionText.Age(summary.LastInputAt)</dd></div>
-        <div><dt>Queue</dt><dd>@SessionText.Queue(summary.Running, summary.Pending, summary.Outdated)</dd></div>
-        @if (SessionText.Workers(_job) is { } workers)
-        {
-            <div class="@(SessionText.WorkersShort(_job) ? "warning" : null)" title="@SessionText.WorkerDetail(_job)"><dt>Workers</dt><dd>@workers</dd></div>
-        }
-        <div class="@(summary.Held > 0 ? "warning" : null)" title="@(summary.Held > 0 ? $"{summary.Held:N0} held at the tilt axis & defocus handedness checkpoint" : null)">
-            <dt>Series</dt><dd>@(summary.Series == 0 ? "—" : $"{summary.Imported:N0} imported")@(summary.Held > 0 ? $" · {summary.Held:N0} held" : null)</dd>
-        </div>
-        <div><dt>Tomograms</dt><dd>@(summary.Tomograms > 0 ? summary.Tomograms.ToString("N0") : "—")</dd></div>
-        <div title="Picks within the applied score bounds of the series not excluded"><dt>Particles</dt><dd>@(summary.Particles?.ToString("N0") ?? "—")</dd></div>
-        @if (summary.FailedSeries.Count > 0 || summary.Failed > 0)
-        {
-            <div class="danger"><dt>Failed</dt><dd>@FailedText(summary)</dd></div>
-        }
-    </dl>
+    var checkpoint = summary.Checkpoint;
+    <div class="tomo-card">
+        <LiveSessionStatusPie Slices="@WarpTomoText.StateSlices(summary.ByState)" Unit="series" UnitPlural="series" />
+        <dl class="card-stats">
+            <div><dt>Last tilt</dt><dd>@SessionText.Age(summary.LastInputAt)</dd></div>
+            <div><dt>Queue</dt><dd>@SessionText.Queue(summary.Running, summary.Pending, summary.Outdated)</dd></div>
+            @if (SessionText.Workers(_job) is { } workers)
+            {
+                <div class="@(SessionText.WorkersShort(_job) ? "warning" : null)" title="@SessionText.WorkerDetail(_job)"><dt>Workers</dt><dd>@workers</dd></div>
+            }
+            else { <div><dt>Tilts</dt><dd>@summary.Tilts.ToString("N0")</dd></div> }
+            <div><dt>Tomograms</dt><dd>@(summary.Tomograms > 0 ? summary.Tomograms.ToString("N0") : "—")</dd></div>
+            <div title="Picks within the applied score bounds of the series not excluded"><dt>Particles</dt><dd>@(summary.Particles?.ToString("N0") ?? "—")</dd></div>
+            <div><dt>Denoiser</dt><dd>@WarpTomoText.Denoiser(summary.Denoiser)</dd></div>
+            @{ var checkpointText = WarpTomoExpandedView.CheckpointText(checkpoint); }
+            <div class="@CheckpointTone(checkpoint)" title="@($"Tilt axis & defocus handedness checkpoint: {checkpointText}")"><dt>Tilt axis · hand</dt><dd>@checkpointText</dd></div>
+            @if (summary.FailedSeries.Count > 0 || summary.Failed > 0)
+            {
+                <div class="danger"><dt>Failed</dt><dd>@FailedText(summary)</dd></div>
+            }
+        </dl>
+    </div>
 }
 else
 {
@@ -52,6 +57,13 @@ else
         Load();
         _timer ??= new Timer(_ => Refresh(), null, 2000, 2000);
     }
+
+    private static string CheckpointTone(WarpTomoCheckpointStatus c) => c.Phase switch
+    {
+        WarpTomoCheckpointPhase.Failed => "danger",
+        WarpTomoCheckpointPhase.NeedsInput => "warning",
+        _ => null
+    };
 
     private static string FailedText(WarpTomoSessionSummary s) => string.Join(" · ", new[]
     {

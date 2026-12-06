@@ -6,9 +6,13 @@
     --lane-live: #1a9b8f; --lane-heavy: #8661c5; --lane-denoiser: #d4579b; --lane-session: var(--colorNeutralStrokeAccessible, #8a8a8a);
     min-width: 0; container: pipeline-map / inline-size;
 }
+/* The title, the series count and the queue key share one baseline; each key swatch sits at its label's x-height middle. */
+.section-intro { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--w-space-xs) var(--w-space-m); }
+.section-intro h2 { margin: 0; }
 .map-intro { font-size: var(--w-text-s); color: var(--w-muted); }
-.lane-key { display: inline-flex; flex-wrap: wrap; gap: var(--w-space-xs) var(--w-space-m); font-size: var(--w-text-s); color: var(--colorNeutralForeground2); }
-.lane-key > span { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.lane-key { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--w-space-xs) var(--w-space-m); font-size: var(--w-text-s); color: var(--colorNeutralForeground2); }
+.lane-key > span { white-space: nowrap; }
+.lane-key .swatch { vertical-align: middle; margin-right: 5px; }
 .swatch { display: inline-block; width: 12px; height: 4px; border-radius: 2px; flex: none; }
 .swatch.lane-live { background: var(--lane-live); }
 .swatch.lane-heavy { background: var(--lane-heavy); }
@@ -40,12 +44,14 @@
     content: ""; position: absolute; left: 0; right: 0; top: calc(var(--line-y) - 1px); border-top: 2px solid var(--line); pointer-events: none; z-index: 0;
 }
 .map-cell.diamond-cell.off::after { border-top-style: dashed; }
-/* From under the TS CTF down into the lower row, then right into template matching. */
+/* From under the TS CTF down into the lower row, then right through the gap into template matching: one element, so the
+   corner and the run into the node have no seam. */
 .map-cell.branch::after {
-    content: ""; position: absolute; top: calc(-1 * var(--row-gap)); height: calc(var(--row-gap) + var(--line-y) + 1px); left: 50%; right: 0;
+    content: ""; position: absolute; top: calc(-1 * var(--row-gap)); height: calc(var(--row-gap) + var(--line-y) + 1px); left: 50%; right: calc(-1 * var(--gap));
     border-left: 2px solid var(--line); border-bottom: 2px solid var(--line); border-bottom-left-radius: 8px; pointer-events: none;
 }
 .map-cell.branch.off::after { border-style: dashed; }
+.map-cell.branch + .map-cell::before { content: none; }
 
 /* ---------- Step nodes ---------- */
 

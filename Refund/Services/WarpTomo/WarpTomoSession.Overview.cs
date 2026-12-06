@@ -52,16 +52,20 @@ public sealed partial class WarpTomoSession
         }).ToArray();
         var acquired = series.OrderBy(s => s.AcquisitionRank).ToList();
         return new(EverStartedLocked, now, WarpTomoOverview.MapNodes(series, Settings, _picking.Applied != null), WarpTomoOverview.TracksOf(acquired, Settings), windows, LaneLoads(series, now),
-            series.Select(s => WarpTomoOverview.TimelineRow(s, now, tilt => MovieWrittenAt(s, tilt))).ToArray(), WarpTomoOverview.MarksOf(_events, _history));
+            series.Select(s => WarpTomoOverview.TimelineRow(s, now, tilt => MovieFoundAt(s, tilt))).ToArray(), WarpTomoOverview.MarksOf(_events, _history));
     }
 
     /// <summary>Under the lock: a tilt's stage as the trends read it.</summary>
     private WarpTomoStageStatus TiltStatus(WarpTomoTilt t, string stage) =>
         WarpTomoOverview.TiltStatus(stage, _stages.Order, s => Current(t, s), t.Failed, t.Completed.ContainsKey(stage));
 
-    /// <summary>Under the lock: when a series' tilt movie was written, by its file's time; when the session first read the tilt in the mdoc, before its movie is listed.</summary>
-    private DateTime MovieWrittenAt(WarpTomoSeries s, WarpTomoSeriesTilt tilt) =>
-        TiltOf(s, tilt) is { SourceWriteTicks: > 0 } row ? new DateTime(row.SourceWriteTicks, DateTimeKind.Utc) : tilt.FirstSeenAt;
+    /// <summary>
+    /// Under the lock: when the session found a series' tilt movie; when it first read the tilt in the mdoc, before its movie
+    /// is listed. Both are on the session's clock, as its runs are: a file's own time stamp comes from wherever it was
+    /// written or copied, and can be years off.
+    /// </summary>
+    private DateTime MovieFoundAt(WarpTomoSeries s, WarpTomoSeriesTilt tilt) =>
+        TiltOf(s, tilt) is { DiscoveredAt: var found } && found != default ? found : tilt.FirstSeenAt;
 
     /// <summary>Under the lock: the series' tilt movies in the order acquired by their mdocs' time stamps; then those of no series, in the order found.</summary>
     private List<(WarpTomoTilt Tilt, string Label, int Series)> TiltsInAcquisitionOrder()

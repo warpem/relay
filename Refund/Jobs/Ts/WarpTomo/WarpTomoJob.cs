@@ -23,7 +23,7 @@ public class WarpTomoJob : LiveSessionJob
     public override string TypeName => "Warp Tomo";
     public override string TypeNameShort => "Warp Tomo";
     public override string TypeDescription => "On-the-fly tilt-series processing from tilt movies to tomograms";
-    public override int2 CardSquareCount { get; set; } = new(2, 1);
+    public override int2 CardSquareCount { get; set; } = new(4, 1);
     public override Type CardViewType => typeof(WarpTomoCardContent);
     public override Type ExpandedViewType => typeof(WarpTomoExpandedView);
 

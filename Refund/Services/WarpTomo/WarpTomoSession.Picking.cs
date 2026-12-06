@@ -4,8 +4,10 @@ namespace Refund.Services.WarpTomo;
 
 /// <summary>
 /// The picks of template matching: histograms over every tomogram with current matching that is not excluded, of score
-/// (σ), depth along Z in the tomogram (Å) and amplitude, each from 0: score and amplitude over a range that doubles as
-/// larger values come in (<see cref="GrowingAxis"/>), depth over the tomogram's. A pick without a finite score or amplitude, or
+/// (σ), depth along Z in the tomogram (Å) and amplitude, each from 0, binned as Select particles bins them: score in
+/// 0.1 σ bins over a range that grows by whole σ as larger scores come in, depth in one bin per tomogram voxel over the
+/// tomogram's depth; amplitude over a range that doubles as larger values come in (<see cref="GrowingAxis"/>). A pick
+/// without a finite score or amplitude, or
 /// outside the volume, is not one. A tomogram's counts are kept once its matching is current, and added to the totals
 /// while it is not excluded; they are subtracted when its matching is no longer current or it is excluded, so the
 /// histograms always equal a count of the current picks tables of the series not excluded. Score bounds are drafted, then
@@ -17,14 +19,21 @@ namespace Refund.Services.WarpTomo;
 /// </summary>
 public sealed partial class WarpTomoSession
 {
-    internal const int PickBins = 64;
+    /// <summary>The score histogram's bin width (σ), as Select particles bins scores.</summary>
+    internal const double ScoreBinWidth = 0.1;
+    internal const int AmplitudeBins = 64;
     /// <summary>The axes' first ranges: score σ and amplitude; depth is the tomogram's.</summary>
     internal const double FirstScoreMaximum = 8, FirstAmplitudeMaximum = 2;
+    /// <summary>The score bins over 0 … <paramref name="maximum"/> σ, a whole number of σ.</summary>
+    internal static int ScoreBins(double maximum) => (int)Math.Round(maximum / ScoreBinWidth);
+    /// <summary>The depth bins over the tomogram's <paramref name="depthAngstrom"/>: one per reconstructed voxel.</summary>
+    internal static int DepthBins(double depthAngstrom, WarpTomoSettings s) =>
+        Math.Max(1, (int)Math.Round(depthAngstrom / (double)s.Reconstruction.PixelSizeAngstrom));
     private static readonly TimeSpan PicksRetryInterval = TimeSpan.FromSeconds(60);
 
     // Saved with the state; the totals are its members' sums. Under the lock.
     private WarpTomoPickingState _picking = new();
-    private int[] _scoreCounts = new int[PickBins], _depthCounts = new int[PickBins], _amplitudeCounts = new int[PickBins];
+    private int[] _scoreCounts = new int[ScoreBins(FirstScoreMaximum)], _depthCounts = new int[1], _amplitudeCounts = new int[AmplitudeBins];
     /// <summary>The key a series' matching takes from the session alone (the template, settings and checkpoint); null while it has none.</summary>
     private ulong? _sessionMatchKey;
     /// <summary>The picks read of each series' matching, by series, with the key it was made under; not saved.</summary>
@@ -63,8 +72,11 @@ public sealed partial class WarpTomoSession
         _picking = saved ?? new();
         static bool Range(double maximum) => double.IsFinite(maximum) && maximum > 0;
         var named = new HashSet<string>(StringComparer.Ordinal);
-        _picking.Members = !Range(_picking.ScoreMaximum) || !Range(_picking.DepthMaximum) || !Range(_picking.AmplitudeMaximum) ? []
-            : (_picking.Members ?? []).Where(m => m.Score?.Length == PickBins && m.Depth?.Length == PickBins && m.Amplitude?.Length == PickBins && named.Add(m.Series)).ToList();
+        bool ranges = Range(_picking.ScoreMaximum) && Range(_picking.DepthMaximum) && Range(_picking.AmplitudeMaximum);
+        int scoreBins = ranges ? ScoreBins(_picking.ScoreMaximum) : 0, depthBins = ranges ? DepthBins(_picking.DepthMaximum, Settings) : 0;
+        _picking.Members = !ranges ? []
+            : (_picking.Members ?? []).Where(m => m.Score?.Length == scoreBins && m.Depth?.Length == depthBins && m.Amplitude?.Length == AmplitudeBins && named.Add(m.Series)).ToList();
+        if (ranges) { _scoreCounts = new int[scoreBins]; _depthCounts = new int[depthBins]; }
         foreach (var m in _picking.Members) Total(m, !Excluded(m.Series));
     }
     /// <summary>Under the lock: adds the member's counts to the totals, or subtracts them, unless they already are or are not in them.</summary>
@@ -72,8 +84,12 @@ public sealed partial class WarpTomoSession
     {
         if (m.InTotals == counted) return;
         int sign = counted ? 1 : -1;
-        for (int i = 0; i < PickBins; i++) { _scoreCounts[i] += sign * m.Score[i]; _depthCounts[i] += sign * m.Depth[i]; _amplitudeCounts[i] += sign * m.Amplitude[i]; }
+        Add(_scoreCounts, m.Score, sign); Add(_depthCounts, m.Depth, sign); Add(_amplitudeCounts, m.Amplitude, sign);
         m.InTotals = counted;
+    }
+    private static void Add(int[] totals, int[] counts, int sign = 1)
+    {
+        for (int i = 0; i < totals.Length; i++) totals[i] += sign * counts[i];
     }
     private bool Excluded(string series) => _series.FirstOrDefault(s => s.Name == series)?.Excluded == true;
     /// <summary>Under the lock, once a series is excluded or taken back: its picks leave the totals or join them again.</summary>
@@ -180,9 +196,11 @@ public sealed partial class WarpTomoSession
         if (_picking.Members.Count == 0)
         {
             double depth = TomogramAngstrom(Settings) == null ? 1 : Math.Max(1, PickDepthAngstrom(Settings));
-            if (_picking.ScoreMaximum != FirstScoreMaximum || _picking.DepthMaximum != depth || _picking.AmplitudeMaximum != FirstAmplitudeMaximum)
+            int depthBins = DepthBins(depth, Settings);
+            if (_picking.ScoreMaximum != FirstScoreMaximum || _picking.DepthMaximum != depth || _depthCounts.Length != depthBins || _picking.AmplitudeMaximum != FirstAmplitudeMaximum)
             {
                 _picking.ScoreMaximum = FirstScoreMaximum; _picking.DepthMaximum = depth; _picking.AmplitudeMaximum = FirstAmplitudeMaximum; changed = true;
+                _scoreCounts = new int[ScoreBins(FirstScoreMaximum)]; _depthCounts = new int[depthBins]; _amplitudeCounts = new int[AmplitudeBins];
             }
         }
         var members = _picking.Members.ToDictionary(m => m.Series, StringComparer.Ordinal);
@@ -267,39 +285,45 @@ public sealed partial class WarpTomoSession
     private static int[] Within(WarpTomoScoreBounds bounds, string series, PickValues p) =>
         Enumerable.Range(0, p.Score.Length).Where(i => bounds.Contains(series, p.Score[i], p.Depth[i], p.Amplitude[i])).ToArray();
     /// <summary>
-    /// Under the lock: adds a series' picks, first doubling the score and amplitude ranges until their largest value fits,
-    /// the members' counts with them; depths are counted over the tomogram's.
+    /// Under the lock: adds a series' picks, first extending the score range by whole σ until its largest score fits, with
+    /// empty bins appended to the members' counts, and doubling the amplitude range until its largest value fits, the
+    /// members' counts with it; depths are counted over the tomogram's.
     /// </summary>
+    /// <summary>The <paramref name="values"/> (those at <paramref name="only"/>, when given) in <paramref name="bins"/> bins over 0 … <paramref name="maximum"/>.</summary>
+    private static int[] Binned(float[] values, int[] only, double maximum, int bins)
+    {
+        var counts = new int[bins];
+        if (only == null) foreach (float v in values) counts[GrowingAxis.Bin(v, maximum, bins)]++;
+        else foreach (int i in only) counts[GrowingAxis.Bin(values[i], maximum, bins)]++;
+        return counts;
+    }
     private WarpTomoPickMember Join(WarpTomoSeries s, ulong key, PickValues picks)
     {
-        int[] Fit(float[] values, Func<double> maximum, Action<double> setMaximum, ref int[] totals, Func<WarpTomoPickMember, int[]> get, Action<WarpTomoPickMember, int[]> set)
+        var p = _picking;
+        double topScore = picks.Score.DefaultIfEmpty(0).Max();
+        if (topScore >= p.ScoreMaximum)
         {
-            double max = maximum(), incoming = values.DefaultIfEmpty(0).Max();
-            int times = 0;
-            while (incoming >= max) { max *= 2; times++; }
-            if (times > 0)
-            {
-                totals = GrowingAxis.Doubled(totals, PickBins, 1, times);
-                foreach (var m in _picking.Members) set(m, GrowingAxis.Doubled(get(m), PickBins, 1, times));
-                setMaximum(max);
-            }
-            return Counts(values, max);
+            p.ScoreMaximum = Math.Floor(topScore) + 1;
+            int bins = ScoreBins(p.ScoreMaximum);
+            Array.Resize(ref _scoreCounts, bins);
+            foreach (var m in p.Members) { var c = m.Score; Array.Resize(ref c, bins); m.Score = c; }
         }
-        static int[] Counts(float[] values, double maximum)
+        double amplitudeMax = p.AmplitudeMaximum, topAmplitude = picks.Amplitude.DefaultIfEmpty(0).Max();
+        int times = 0;
+        while (topAmplitude >= amplitudeMax) { amplitudeMax *= 2; times++; }
+        if (times > 0)
         {
-            var counts = new int[PickBins];
-            foreach (float v in values) counts[GrowingAxis.Bin(v, maximum, PickBins)]++;
-            return counts;
+            _amplitudeCounts = GrowingAxis.Doubled(_amplitudeCounts, AmplitudeBins, 1, times);
+            foreach (var m in p.Members) m.Amplitude = GrowingAxis.Doubled(m.Amplitude, AmplitudeBins, 1, times);
+            p.AmplitudeMaximum = amplitudeMax;
         }
         if (picks.Rejected > 0)
             _logger.Warning("Warp Tomo series {Series}: {Rejected} of its matching's picks have no finite score or amplitude, or lie outside the volume, and are left out", s.Name, picks.Rejected);
-        var p = _picking;
         var member = new WarpTomoPickMember
         {
             Series = s.Name, Key = key, Picks = picks.Score.Length,
-            Score = Fit(picks.Score, () => p.ScoreMaximum, v => p.ScoreMaximum = v, ref _scoreCounts, m => m.Score, (m, c) => m.Score = c),
-            Depth = Counts(picks.Depth, p.DepthMaximum),
-            Amplitude = Fit(picks.Amplitude, () => p.AmplitudeMaximum, v => p.AmplitudeMaximum = v, ref _amplitudeCounts, m => m.Amplitude, (m, c) => m.Amplitude = c)
+            Score = Binned(picks.Score, null, p.ScoreMaximum, _scoreCounts.Length), Depth = Binned(picks.Depth, null, p.DepthMaximum, _depthCounts.Length),
+            Amplitude = Binned(picks.Amplitude, null, p.AmplitudeMaximum, AmplitudeBins)
         };
         Total(member, !s.Excluded); _picking.Members.Add(member); s.Picks = member.Picks;
         return member;
@@ -309,7 +333,7 @@ public sealed partial class WarpTomoSession
     /// A member's picks within the draft (indices into its picks, in table order) and within the bounds in effect (null
     /// without them), binned over the session's axes as its own counts are; made for these draft, bounds and axes.
     /// </summary>
-    private sealed record DraftPicks(ulong Key, WarpTomoScoreBounds Draft, WarpTomoScoreBounds Reference, (double, double, double) Axes, int[] Within, int[] WithinReference,
+    private sealed record DraftPicks(ulong Key, WarpTomoScoreBounds Draft, WarpTomoScoreBounds Reference, (double, double, int, double) Axes, int[] Within, int[] WithinReference,
         int[] Score, int[] Depth, int[] Amplitude);
     private readonly Dictionary<string, DraftPicks> _draftPicks = new(StringComparer.Ordinal);
     /// <summary>Each member's picks within the bounds in effect, for the bounds and matching they were found for.</summary>
@@ -319,19 +343,14 @@ public sealed partial class WarpTomoSession
     private DraftPicks DraftPicksOf(WarpTomoPickMember m)
     {
         if (!_pickValues.TryGetValue(m.Series, out var known) || known.Key != m.Key) return null;
-        var p = _picking; var reference = p.Applied ?? p.Kept; var axes = (p.ScoreMaximum, p.DepthMaximum, p.AmplitudeMaximum);
+        var p = _picking; var reference = p.Applied ?? p.Kept; var axes = (p.ScoreMaximum, p.DepthMaximum, _depthCounts.Length, p.AmplitudeMaximum);
         if (_draftPicks.TryGetValue(m.Series, out var cached) && cached.Key == m.Key && ReferenceEquals(cached.Draft, p.Draft) && ReferenceEquals(cached.Reference, reference)
             && cached.Axes == axes) return cached;
         var picks = known.Picks;
         int[] within = Within(p.Draft, m.Series, picks);
-        int[] Bins(float[] values, double maximum)
-        {
-            var counts = new int[PickBins];
-            foreach (int i in within) counts[GrowingAxis.Bin(values[i], maximum, PickBins)]++;
-            return counts;
-        }
         var draft = new DraftPicks(m.Key, p.Draft, reference, axes, within, reference == null ? null : ReferencePicksOf(m, reference, picks),
-            Bins(picks.Score, p.ScoreMaximum), Bins(picks.Depth, p.DepthMaximum), Bins(picks.Amplitude, p.AmplitudeMaximum));
+            Binned(picks.Score, within, p.ScoreMaximum, _scoreCounts.Length), Binned(picks.Depth, within, p.DepthMaximum, _depthCounts.Length),
+            Binned(picks.Amplitude, within, p.AmplitudeMaximum, AmplitudeBins));
         _draftPicks[m.Series] = draft;
         return draft;
     }
@@ -355,7 +374,7 @@ public sealed partial class WarpTomoSession
         var totalled = p.Members.Where(m => m.InTotals).ToArray();
         var numbers = new Dictionary<string, (WarpTomoSeries Series, int Number)>(StringComparer.Ordinal);
         for (int i = 0; i < _series.Count; i++) numbers[_series[i].Name] = (_series[i], i + 1);
-        int[] score = new int[PickBins], depth = new int[PickBins], amplitude = new int[PickBins];
+        int[] score = new int[_scoreCounts.Length], depth = new int[_depthCounts.Length], amplitude = new int[AmplitudeBins];
         long? withinDraft = 0, withinReference = reference == null ? null : 0;
         int redo = 0, start = 0;
         bool exporting = !StageOff(settings, "export");
@@ -367,7 +386,7 @@ public sealed partial class WarpTomoSession
             rows.Add(new(s.Name, x.Number, m.Key, m.Picks, d?.Within.Length, d?.WithinReference?.Length, p.Draft.OwnMinimumScore(s.Name), reference?.OwnMinimumScore(s.Name),
                 s.Excluded, s.Stages.GetValueOrDefault("export"), s.ThumbnailPath));
             if (!m.InTotals || d == null) continue;
-            for (int i = 0; i < PickBins; i++) { score[i] += d.Score[i]; depth[i] += d.Depth[i]; amplitude[i] += d.Amplitude[i]; }
+            Add(score, d.Score); Add(depth, d.Depth); Add(amplitude, d.Amplitude);
             withinDraft += d.Within.Length; withinReference += d.WithinReference?.Length;
             if (!exporting) continue;
             // A current export is within the bounds in effect: applied, or kept with its own bounds.
@@ -432,7 +451,7 @@ public sealed partial class WarpTomoSession
         {
             if (_picking.Members.FirstOrDefault(m => m.Series == series) is not { } m) return null;
             var (score, depth, amplitude) = TomogramPicking(series)!.Value;
-            if (DraftPicksOf(m) is not { } d) return new(score, depth, amplitude, new int[PickBins], new int[PickBins], new int[PickBins], null, null);
+            if (DraftPicksOf(m) is not { } d) return new(score, depth, amplitude, new int[score.Counts.Length], new int[depth.Counts.Length], new int[AmplitudeBins], null, null);
             var picks = _pickValues[series].Picks;
             int[] kept = d.WithinReference == null ? d.Within : d.Within.Intersect(d.WithinReference).ToArray();
             int[] gained = d.WithinReference == null ? [] : d.Within.Except(d.WithinReference).ToArray();

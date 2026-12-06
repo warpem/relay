@@ -51,20 +51,32 @@ public sealed partial class WarpTomoMockWorkerTests
     static bool AllMatched(Fixture f, int count) => f.Session.Series.Count(Matched) == count && f.Session.Picking.Tomograms == count;
     static WarpTomoSession.PickValues Picks(WarpTomoSeries s) => WarpTomoSession.ReadPicks(s.MatchTablePath, MatchDepthAngstrom);
 
+    /// <summary>
+    /// The bins of the score and depth histograms, as Select particles bins them: 0.1 σ over a whole number of σ, and one
+    /// reconstructed voxel (8 Å here) over the tomogram's depth; amplitude's are 64 over its range.
+    /// </summary>
+    static int ScoreBins(double maximum) => (int)Math.Round(maximum * 10);
+    static int DepthBins(double depthAngstrom) => (int)Math.Round(depthAngstrom / 8);
+    static int Bins(WarpTomoPickMetric metric, WarpTomoPickAxis axis) => metric switch
+    {
+        WarpTomoPickMetric.Score => ScoreBins(axis.Maximum), WarpTomoPickMetric.Depth => DepthBins(axis.Maximum), _ => 64
+    };
     /// <summary>The histograms counted from scratch: every current picks table, over the session's axes.</summary>
     static void AssertHistogramsAreARecount(Fixture f)
     {
         var p = f.Session.Picking;
-        int[] Count(Func<WarpTomoSession.PickValues, float[]> values, double maximum)
+        Assert.Equal(Math.Floor(p.Score.Maximum), p.Score.Maximum);
+        int[] Count(Func<WarpTomoSession.PickValues, float[]> values, WarpTomoPickMetric metric)
         {
-            var counts = new int[WarpTomoSession.PickBins];
+            var axis = p.Axis(metric); int bins = Bins(metric, axis);
+            var counts = new int[bins];
             foreach (var s in f.Session.Series.Where(Matched))
-                foreach (float v in values(Picks(s))) if (float.IsFinite(v)) counts[GrowingAxis.Bin(v, maximum, WarpTomoSession.PickBins)]++;
+                foreach (float v in values(Picks(s))) if (float.IsFinite(v)) counts[GrowingAxis.Bin(v, axis.Maximum, bins)]++;
             return counts;
         }
-        Assert.Equal(Count(v => v.Score, p.Score.Maximum), p.Score.Counts);
-        Assert.Equal(Count(v => v.Depth, p.Depth.Maximum), p.Depth.Counts);
-        Assert.Equal(Count(v => v.Amplitude, p.Amplitude.Maximum), p.Amplitude.Counts);
+        Assert.Equal(Count(v => v.Score, WarpTomoPickMetric.Score), p.Score.Counts);
+        Assert.Equal(Count(v => v.Depth, WarpTomoPickMetric.Depth), p.Depth.Counts);
+        Assert.Equal(Count(v => v.Amplitude, WarpTomoPickMetric.Amplitude), p.Amplitude.Counts);
         Assert.Equal(f.Session.Series.Where(Matched).Sum(s => (long)Picks(s).Score.Length), p.Picks);
         Assert.All(f.Session.Series.Where(Matched), s => Assert.Equal(Picks(s).Score.Length, s.Picks));
     }
@@ -125,12 +137,14 @@ public sealed partial class WarpTomoMockWorkerTests
         }
         Assert.Equal(0, Picks(Named(f, "A")).Rejected);
         Assert.True(Picks(Named(f, "unscoredB")).Rejected > 0);
-        // The mock's scores are 0.3 to 0.8 σ and its amplitudes about 1: the axes keep their first ranges.
+        // The mock's scores are 0.3 to 0.8 σ and its amplitudes about 1: the axes keep their first ranges, score in 80
+        // bins of 0.1 σ and the 640 Å depth in 80 bins of one 8 Å voxel.
         var picking = f.Session.Picking;
         Assert.Equal((8.0, (double)MatchDepthAngstrom, 2.0, 3), (picking.Score.Maximum, picking.Depth.Maximum, picking.Amplitude.Maximum, picking.Tomograms));
+        Assert.Equal((80, 80, 64), (picking.Score.Counts.Length, picking.Depth.Counts.Length, picking.Amplitude.Counts.Length));
         Assert.Equal((null, null, null), (picking.Applied, picking.Kept, picking.PicksWithinBounds));
         AssertHistogramsAreARecount(f);
-        Assert.Equal(f.Session.Picking.Score.Counts, Enumerable.Range(0, WarpTomoSession.PickBins).Select(i => f.Session.Series.Sum(s => f.Session.TomogramPicking(s.Name)!.Value.Score.Counts[i])));
+        Assert.Equal(f.Session.Picking.Score.Counts, Enumerable.Range(0, f.Session.Picking.Score.Counts.Length).Select(i => f.Session.Series.Sum(s => f.Session.TomogramPicking(s.Name)!.Value.Score.Counts[i])));
 
         // The draft changes nothing counted until it is applied.
         f.Session.SetScoreBounds(new() { MinScore = .5, MinDepthAngstrom = 64, MaxDepthAngstrom = 448 });
@@ -184,12 +198,15 @@ public sealed partial class WarpTomoMockWorkerTests
         AssertHistogramsAreARecount(f);
         AssertWithinBoundsAreARecount(f);
 
-        // D scores 20 times higher: the score axis doubles until its picks fit, and what was counted moves with it. Gone
-        // again, its picks are taken out of the grown axis, which keeps its range.
+        // D scores 20 times higher: the score axis grows by whole σ until its picks fit, in bins of the same 0.1 σ, so what
+        // was counted stays in its bins. Gone again, its picks are taken out of the grown axis, which keeps its range.
+        int[] before = f.Session.Picking.Score.Counts;
         f.WriteSeries("strongmatchD");
         await f.UntilAsync(() => AllMatched(f, 4), 120);
         await CountedAsync(f);
         Assert.True(f.Session.Picking.Score.Maximum >= 16, $"{f.Session.Picking.Score.Maximum}");
+        Assert.Equal(ScoreBins(f.Session.Picking.Score.Maximum), f.Session.Picking.Score.Counts.Length);
+        Assert.True(before.Select((c, i) => c <= f.Session.Picking.Score.Counts[i]).All(x => x));
         Assert.Equal((double)MatchDepthAngstrom, f.Session.Picking.Depth.Maximum);
         AssertHistogramsAreARecount(f); AssertWithinBoundsAreARecount(f);
         double grown = f.Session.Picking.Score.Maximum;

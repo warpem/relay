@@ -13,7 +13,7 @@
         <h2 id="@($"{_uid}-title")">Pipeline</h2>
         @if (started) { <span class="map-intro">@($"{summary.Series:N0} series")</span> }
         <span class="spacer"></span>
-        <span class="lane-key" aria-label="Lanes">
+        <span class="lane-key" aria-label="Queues">
             <span><i class="swatch lane-live"></i>Live</span>
             <span><i class="swatch lane-heavy"></i>Heavy</span>
             <span><i class="swatch lane-denoiser"></i>Denoiser</span>
@@ -135,7 +135,7 @@
                 <span class="swatch @LaneClass(open)" aria-hidden="true"></span>
                 <strong>@PopoverTitle(open)</strong>
                 <span class="spacer"></span>
-                <span class="popover-lane">@(node is { Lane.Length: > 0 } ? $"{node.Lane} lane" : open.Kind == CellKind.Bounds ? "set in Inspect picking" : "the session itself")</span>
+                <span class="popover-lane">@(node is { Lane.Length: > 0 } ? $"{node.Lane} queue" : open.Kind == CellKind.Bounds ? "set in Inspect picking" : "the session itself")</span>
             </div>
             @if (open.Kind == CellKind.Checkpoint)
             {

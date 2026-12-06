@@ -1,0 +1,45 @@
+@* A ring of the items by status, their total in the middle, beside a legend of the statuses with items. *@
+
+<svg class="status-pie" viewBox="0 0 100 100" role="img" aria-label="@Label">
+    <circle cx="50" cy="50" r="38" class="ring" />
+    @{ double start = 0; }
+    @foreach (var slice in Slices.Where(s => s.Count > 0))
+    {
+        double share = (double)slice.Count / Total;
+        // Filled ring sectors with exact radial edges (dashed circles leave kinks where browsers approximate the dash ends).
+        if (share >= .9999) { <circle cx="50" cy="50" r="38" class="whole" style="stroke:@slice.Color"><title>@slice.Label: @slice.Count.ToString("N0") (100%)</title></circle> }
+        else { <path d="@Sector(start, start + share)" fill="@slice.Color" stroke="@slice.Color"><title>@slice.Label: @slice.Count.ToString("N0") (@share.ToString("P0"))</title></path> }
+        start += share;
+    }
+    <text x="50" y="49" class="total">@Total.ToString("N0")</text>
+    <text x="50" y="63" class="unit">@(Total == 1 ? Unit : UnitPlural)</text>
+</svg>
+<ul class="status-legend" aria-hidden="true">
+    @foreach (var slice in Slices.Where(s => s.Count > 0))
+    {
+        <li><i style="background:@slice.Color"></i><span>@slice.Label</span><b>@slice.Count.ToString("N0")</b></li>
+    }
+</ul>
+
+@code {
+    public sealed record Slice(string Label, int Count, string Color);
+
+    [Parameter, EditorRequired] public IReadOnlyList<Slice> Slices { get; set; }
+    /// <summary>What is counted, as "movie" and "movies".</summary>
+    [Parameter, EditorRequired] public string Unit { get; set; }
+    [Parameter, EditorRequired] public string UnitPlural { get; set; }
+
+    private int Total => Slices.Sum(s => s.Count);
+    private string Label => Total == 0 ? $"No {UnitPlural} yet"
+        : string.Join(", ", Slices.Where(s => s.Count > 0).Select(s => $"{s.Label} {s.Count:N0}"));
+
+    // The ring the sectors fill: radius 38 with a 15-wide band, starting at 12 o'clock and running clockwise.
+    private const double Outer = 45.5, Inner = 30.5;
+    private static string Sector(double from, double to)
+    {
+        double a0 = 2 * Math.PI * from - Math.PI / 2, a1 = 2 * Math.PI * to - Math.PI / 2;
+        int large = to - from > .5 ? 1 : 0;
+        string P(double radius, double angle) => FormattableString.Invariant($"{50 + radius * Math.Cos(angle):0.###} {50 + radius * Math.Sin(angle):0.###}");
+        return FormattableString.Invariant($"M {P(Outer, a0)} A {Outer} {Outer} 0 {large} 1 {P(Outer, a1)} L {P(Inner, a1)} A {Inner} {Inner} 0 {large} 0 {P(Inner, a0)} Z");
+    }
+}

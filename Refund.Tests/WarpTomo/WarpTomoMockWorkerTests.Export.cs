@@ -110,6 +110,42 @@ public sealed partial class WarpTomoMockWorkerTests
     /// The job's folder holds exactly <paramref name="series"/>' metadata after the CTF, naming the session's tilt movies,
     /// and processed_items.json lists them; as a tilt-series set it is read where the job wrote it.
     /// </summary>
+    /// <summary>
+    /// The export's tomograms.star, read back: a global row per series at the reconstruction's pixel size and over the
+    /// tomogram's volume (unequal along Z), a block of its tilts with their doses, the dummy tilt series it names, and
+    /// for tomograms the job's own files, relative to the space.
+    /// </summary>
+    static void AssertTomogramsStar(Fixture f, WarpTomoExportJob job, TomogramSet tomograms, params string[] series)
+    {
+        Assert.Equal(Path.Combine(job.DirectoryPath, "tomograms.star"), job.StarPath);
+        var settings = job.Manifest.Settings; decimal unbinned = settings.Microscope.PixelSizeAngstrom!.Value, pixel = settings.Reconstruction.PixelSizeAngstrom;
+        var import = settings.Import;
+        string[] size = [.. new[] { import.TomogramXPx!.Value, import.TomogramYPx!.Value, import.TomogramZPx!.Value }
+            .Select(px => ((int)Math.Round(px * unbinned / pixel)).ToString(CultureInfo.InvariantCulture))];
+        Assert.NotEqual(size[0], size[2]);
+        string Resolved(string path) => Path.GetFullPath(Path.Combine(f.Root, path));
+        var global = new Star(job.StarPath, "global");
+        Assert.Equal(series.Select(n => n + ".tomostar"), global.GetColumn("rlnTomoName"));
+        Assert.All(global.GetColumn("rlnTomoTiltSeriesPixelSize"), v => Assert.Equal((float)pixel, float.Parse(v, CultureInfo.InvariantCulture)));
+        Assert.All(global.GetColumn("rlnTomoTiltSeriesName"), v => Assert.True(File.Exists(Resolved(v)), v));
+        for (int i = 0; i < series.Length; i++)
+        {
+            Assert.Equal(size, new[] { "rlnTomoSizeX", "rlnTomoSizeY", "rlnTomoSizeZ" }.Select(c => global.GetColumn(c)[i]));
+            var exported = new TiltSeries(Path.Combine(job.DirectoryPath, series[i] + ".tomostar"));
+            var tilts = new Star(job.StarPath, series[i] + ".tomostar");
+            Assert.Equal(exported.NTilts.ToString(CultureInfo.InvariantCulture), global.GetColumn("rlnTomoFrameCount")[i]);
+            Assert.Equal(exported.Dose, Column(tilts, "rlnMicrographPreExposure"), (a, b) => Math.Abs(a - b) < 1e-3f);
+            Assert.All(Column(tilts, "rlnDefocusU"), d => Assert.True(d > 0, $"{series[i]}: defocus {d}"));
+            if (tomograms == null) Assert.False(global.HasColumn("rlnTomoReconstructedTomogram"));
+            else
+            {
+                Assert.Equal(tomograms.ToTomogramPath(series[i]), Resolved(global.GetColumn("rlnTomoReconstructedTomogram")[i]));
+                Assert.Equal(tomograms.ToTomogramDenoisedPath?.Invoke(series[i]), global.HasColumn("rlnTomoReconstructedTomogramDenoised")
+                    ? Resolved(global.GetColumn("rlnTomoReconstructedTomogramDenoised")[i]) : null);
+            }
+        }
+    }
+
     static void AssertTiltSeriesExport(Fixture f, WarpTomoExportJob job, TiltSeriesSet set, params string[] series)
     {
         string dir = job.DirectoryPath;
@@ -356,8 +392,10 @@ public sealed partial class WarpTomoMockWorkerTests
         // Tilt series: both, then those rated 3 or more, in the same folder.
         var tiltSeries = await RunExportJob<WarpTomoTiltSeriesExportJob>(f, 7);
         AssertTiltSeriesExport(f, tiltSeries, Assert.IsType<TiltSeriesSet>(tiltSeries.PortsOut["TiltSeries"].GetResourceDescription()), "A", "B");
+        AssertTomogramsStar(f, tiltSeries, null, "A", "B");
         tiltSeries = await RunExportJob<WarpTomoTiltSeriesExportJob>(f, 7, j => j.MinRating = 3);
         AssertTiltSeriesExport(f, tiltSeries, Assert.IsType<TiltSeriesSet>(tiltSeries.PortsOut["TiltSeries"].GetResourceDescription()), "A");
+        AssertTomogramsStar(f, tiltSeries, null, "A");
 
         // Tomograms: the job's own names for the session's, read as a tomogram set, which hold when the session's file
         // is gone (as a denoised tomogram is once another denoiser version replaces it); denoised ones only where there are some.
@@ -365,6 +403,7 @@ public sealed partial class WarpTomoMockWorkerTests
         var set = Assert.IsType<TomogramSet>(tomograms.PortsOut["Tomograms"].GetResourceDescription());
         AssertTiltSeriesExport(f, tomograms, set.TiltSeriesSet, "A", "B");
         Assert.Null(set.ToTomogramDenoisedPath);
+        AssertTomogramsStar(f, tomograms, set, "A", "B");
         foreach (var s in f.Session.Series)
         {
             string own = set.ToTomogramPath(s.Name), moved = s.TomogramPath + ".moved";

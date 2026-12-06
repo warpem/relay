@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Refund.Jobs.Ts.WarpTomo;
 using Refund.Services.WarpTomo;
 using Warp;
 using Warp.Tools;
@@ -109,9 +110,17 @@ public sealed class WarpTomoSeriesViewTests
     public void ASavedSummaryReadsAsStopped()
     {
         var summary = new WarpTomoSessionSummary(12, 12, 0, 0, 0, 2, 2, new DateTime(2026, 12, 1, 10, 0, 0, DateTimeKind.Utc), true, 2, null, 0, 0, 0,
-            [new(2, "TS_02", "align")], null, 30);
+            [new(2, "TS_02", "align")], null, 30, new(0, 0, 0, 1, 0, 1),
+            new(WarpTomoCheckpointPhase.Settled, 3, 3, 84.3, false, false, false, "", new()), WarpTomoDenoiserStatus.Unknown with { Enabled = true, Version = 2, HasModel = true });
         var round = WarpTomoSession.Stopped(JsonSerializer.Deserialize<WarpTomoSessionSummary>(JsonSerializer.Serialize(summary))!);
         Assert.Equal((new WarpTomoSeriesFailure(2, "TS_02", "align"), false, (double?)null), (Assert.Single(round.FailedSeries), round.Running, round.TiltRate));
+        // The card's pie and figures come from the saved summary alone.
+        Assert.Equal(summary.ByState, round.ByState);
+        Assert.Equal(("84.3° · not flipped", "Model v2"), (WarpTomoExpandedView.CheckpointText(round.Checkpoint), WarpTomoText.Denoiser(round.Denoiser)));
+        // A summary saved without them does not read: the card shows the job's status until the session saves a new one.
+        var older = System.Text.Json.Nodes.JsonNode.Parse(JsonSerializer.Serialize(summary))!.AsObject();
+        older.Remove(nameof(WarpTomoSessionSummary.ByState));
+        Assert.Throws<JsonException>(() => JsonSerializer.Deserialize<WarpTomoSessionSummary>(older.ToJsonString()));
     }
 
     private static WarpTomoSeries Series(WarpTomoCompletionState completion, (int Issued, int Running, int Failed) movies) => new()

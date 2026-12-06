@@ -101,7 +101,6 @@
         else if (m.Selection.Kind == WarpTomoExportKind.Tomograms)
             provenance.Add($"{m.Settings.Reconstruction.PixelSizeAngstrom:0.###} Å/px, {(m.Selection.Denoised ? "denoised and raw" : "raw")}");
         if (rating != null) provenance.Add(rating);
-        string star = m.Selection.Kind == WarpTomoExportKind.Particles && job is ReadOnlyWarpTomoParticlesExportJob p ? p.StarPath : null;
-        return new(kind, rows, m.Created, star, string.Join(" · ", provenance));
+        return new(kind, rows, m.Created, export.StarPath, string.Join(" · ", provenance));
     }
 }
