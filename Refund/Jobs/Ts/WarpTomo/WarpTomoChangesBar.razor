@@ -59,7 +59,7 @@
                         <span class="item-change"><span class="old">@item.Before</span> → <span class="new">@item.After</span></span>
                     </button>
                     @if (Setup.RefusedSettings.Contains(item.Setting)) { <span class="tag amber">needs a stop</span> }
-                    <WarpTomoRevertButton Title="@($"Revert to {item.Before}")" Label="@($"Revert {item.Label}")" OnClick="@(() => OnRevert.InvokeAsync(item.Setting))" />
+                    <Refund.Components.ResetButton Class="revert" Title="@($"Revert to {item.Before}")" Label="@($"Revert {item.Label}")" OnClick="@(() => OnRevert.InvokeAsync(item.Setting))" />
                 </li>
             }
         </ul>

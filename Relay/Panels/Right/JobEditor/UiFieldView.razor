@@ -3,7 +3,6 @@
 @using Refund.DataModel
 @using Refund.UIFields
 
-@using Icons = Microsoft.FluentUI.AspNetCore.Components.Icons
 
 
 <div class="@(!string.IsNullOrWhiteSpace(ErrorMessage) ? "error" : string.Empty)"
@@ -31,12 +30,7 @@
     <div style="margin-right: -6px; justify-self: end;">
         @if (!IsDisabled && !Equals(GetValue, GetDefaultValue))
         {
-            <FluentButton IconOnly="true" Appearance="ButtonAppearance.Transparent"
-                          Title="Reset to default"
-                          Style="height: 16px; min-height: 16px; min-width: 16px; width: 16px; padding: 0;"
-                          OnClick="@ResetValueAsync">
-                <FluentIcon Value="@(new Icons.Filled.Size16.Backspace())" />
-            </FluentButton>
+            <Refund.Components.ResetButton Title="Reset to default" OnClick="@ResetValueAsync" />
         }
     </div>
 

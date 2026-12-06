@@ -1,0 +1,15 @@
+@using Icons = Microsoft.FluentUI.AspNetCore.Components.Icons
+@* A field's reset button: back to its default in the job editor, or to its applied value in a live session's Setup. *@
+
+<FluentButton IconOnly="true" Appearance="ButtonAppearance.Transparent" Class="@Class" Title="@Title" aria-label="@(Label ?? Title)"
+              Style="height: 16px; min-height: 16px; min-width: 16px; width: 16px; padding: 0;" OnClick="OnClick">
+    <FluentIcon Value="@(new Icons.Filled.Size16.Backspace())" />
+</FluentButton>
+
+@code {
+    [Parameter, EditorRequired] public string Title { get; set; }
+    /// <summary>The accessible name, when it says more than <see cref="Title"/>; the title otherwise.</summary>
+    [Parameter] public string Label { get; set; }
+    [Parameter] public string Class { get; set; }
+    [Parameter] public EventCallback OnClick { get; set; }
+}

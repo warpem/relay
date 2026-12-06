@@ -62,7 +62,7 @@
                     <FluentSwitch Value="on" ValueChanged="@(v => Edit(stage.Setting, v))" aria-label="@stage.Label" />
                     <span class="switch-state">@(on ? "On" : "Off")</span>
                     @if (on && entry.Off) { <span class="switch-why">@entry.Summary</span> }
-                    @if (changed.Contains(stage.Setting)) { <WarpTomoRevertButton Title="@($"Revert to {(on ? "off" : "on")}")" Label="@($"Revert {stage.Label}")" OnClick="@(() => RevertSetting(stage.Setting))" /> }
+                    @if (changed.Contains(stage.Setting)) { <Refund.Components.ResetButton Class="revert" Title="@($"Revert to {(on ? "off" : "on")}")" Label="@($"Revert {stage.Label}")" OnClick="@(() => RevertSetting(stage.Setting))" /> }
                 </span>
             }
             @if (page == WarpTomoSetupPage.Checkpoint && CanReestimate(setup, checkpoint))
@@ -260,7 +260,7 @@
             <span class="setting-revert">
                 @if (isChanged)
                 {
-                    <WarpTomoRevertButton Title="@($"Revert to {WarpTomoSetupCatalog.Format(f, WarpTomoSettingPaths.Text(setup.Impact.Changes.First(c => c.Setting == f.Setting).Before))}")" Label="@($"Revert {f.Label}")" OnClick="@(() => RevertSetting(f.Setting))" />
+                    <Refund.Components.ResetButton Class="revert" Title="@($"Revert to {WarpTomoSetupCatalog.Format(f, WarpTomoSettingPaths.Text(setup.Impact.Changes.First(c => c.Setting == f.Setting).Before))}")" Label="@($"Revert {f.Label}")" OnClick="@(() => RevertSetting(f.Setting))" />
                 }
             </span>
             @if (conflict != null)
