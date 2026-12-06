@@ -55,4 +55,13 @@ public class RelaySessionUrlTests
         };
         Assert.Equal("/P1/S2/FD3", RelaySession.BuildUrl(request));
     }
+
+    [Theory]
+    [InlineData("https://relay.test/P1/S2/V4/J7", "/P1/S2/V4/J7")]
+    [InlineData("https://relay.test/P1/S2/V4/J7?view=Series&series=4", "/P1/S2/V4/J7")]
+    [InlineData("https://relay.test/P1/S2/V4/J7/#top", "/P1/S2/V4/J7")]
+    [InlineData("https://relay.test", "/")]
+    [InlineData("https://relay.test?view=Setup", "/")]
+    [InlineData("/P1/S2?x=1", "/P1/S2")]
+    public void PathOf_KeepsOnlyTheNavigationPath(string uri, string path) => Assert.Equal(path, RelaySession.PathOf(uri));
 }

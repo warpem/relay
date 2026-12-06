@@ -553,9 +553,9 @@ public class RelaySession : IAsyncDisposable
         // Build URL from current state
         var url = BuildUrl();
 
-        // State-only changes (e.g. overlays) and clicks on the current page must
-        // not add identical history entries or discard the browser's forward history.
-        if (_navigationManager.ToAbsoluteUri(url).AbsoluteUri != _navigationManager.Uri)
+        // State-only changes (e.g. overlays) and clicks on the current page must not add identical history
+        // entries, discard the browser's forward history, or drop the page's own query (an expanded view's state).
+        if (url != PathOf(_navigationManager.Uri))
             _navigationManager.NavigateTo(url, false);
 
         // Trigger change events
@@ -623,10 +623,7 @@ public class RelaySession : IAsyncDisposable
     private async Task ApplyLocationAsync(string uri)
     {
         // Parse URL and update state if navigation happened externally
-        var segments = uri.Split('/')
-            .Skip(3) // Skip protocol and domain
-            .Where(s => !string.IsNullOrEmpty(s))
-            .ToArray();
+        var segments = PathOf(uri).Split('/', StringSplitOptions.RemoveEmptyEntries);
 
         var request = new NavigationRequest();
         
@@ -745,6 +742,17 @@ public class RelaySession : IAsyncDisposable
         return url;
     }
 
+    /// <summary>
+    /// The navigation path of a URL, as <see cref="BuildUrl(NavigationRequest)"/> writes it: without the origin, empty
+    /// segments, the query and the fragment. The query belongs to the page that is open, e.g. an expanded view's state.
+    /// </summary>
+    public static string PathOf(string uri)
+    {
+        int scheme = uri.IndexOf("://", StringComparison.Ordinal);
+        string path = scheme < 0 ? uri : uri.IndexOf('/', scheme + 3) is var start and >= 0 ? uri[start..] : "/";
+        return "/" + string.Join('/', path.Split('?', '#')[0].Split('/', StringSplitOptions.RemoveEmptyEntries));
+    }
+
     private string BuildUrl()
     {
         return BuildUrl(new NavigationRequest
@@ -835,11 +843,7 @@ public class RelaySession : IAsyncDisposable
     /// </remarks>
     private void CorrectUrl()
     {
-        var currentUrl = '/' +
-                         string.Join('/', _navigationManager.Uri.Split('/')
-                                                            .Skip(3) // Skip protocol and domain
-                                                            .Where(s => !string.IsNullOrEmpty(s))
-                                                            .ToArray());
+        var currentUrl = PathOf(_navigationManager.Uri);
         var desiredUrl = BuildUrl();
 
         if (currentUrl != desiredUrl)

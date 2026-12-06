@@ -99,6 +99,50 @@ public class RelaySessionBrowserNavigationTests
         }
     }
 
+    [Fact]
+    public async Task APagesQuerySurvivesNavigationToTheSamePage()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "relay-browser-navigation-" + Guid.NewGuid());
+        Directory.CreateDirectory(directory);
+        var manager = new DataManager(new RelayConfiguration
+        {
+            UsersPath = Path.Combine(directory, "users.json"),
+            ProjectsPath = Path.Combine(directory, "projects.json"),
+            QueuesPath = Path.Combine(directory, "queues.json")
+        });
+        try
+        {
+            JobRegistry.EnsurePopulated();
+            var user = await manager.CreateUser(new User { Name = "Navigation test" });
+            var project = await manager.CreateProject(user);
+            var space = await manager.CreateSpace(user, project, new Space { RootDirectory = directory });
+            var view = await manager.CreateView(user, space);
+            var job = await manager.CreateJob(user, view, new Note().TypeGuid);
+            var navigation = new BrowserNavigationManager();
+            await using var session = new RelaySession(navigation, null!, null!, manager, null!);
+            var request = new NavigationRequest { ProjectId = project.Id, SpaceId = space.Id, ViewId = view.Id, JobId = job.Id };
+
+            // A link or a reload with the expanded view's state opens the job, and the query stays.
+            string withQuery = RelaySession.BuildUrl(request) + "?view=Series&series=4";
+            navigation.NavigateFromBrowser(withQuery);
+            Assert.Same(job, session.Job);
+            Assert.EndsWith(withQuery, navigation.Uri);
+
+            // Navigating to the page that is open keeps it; another page drops it.
+            await session.NavigateToAsync(new NavigationRequest { ProjectId = project.Id, SpaceId = space.Id, ViewId = view.Id, JobId = job.Id });
+            Assert.EndsWith(withQuery, navigation.Uri);
+            await session.NavigateToAsync(new NavigationRequest { ProjectId = project.Id, SpaceId = space.Id, ViewId = view.Id });
+            Assert.EndsWith(RelaySession.BuildUrl(new NavigationRequest { ProjectId = project.Id, SpaceId = space.Id, ViewId = view.Id }), navigation.Uri);
+        }
+        finally
+        {
+            await manager.ShutdownAsync();
+            Field<DataRepository>(manager, "_dataRepository").Dispose();
+            Field<UserRepository>(manager, "_userRepository").Dispose();
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
     private static T Field<T>(object target, string name) =>
         (T)target.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(target)!;
 
