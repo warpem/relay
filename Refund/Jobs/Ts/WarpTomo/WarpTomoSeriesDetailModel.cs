@@ -281,6 +281,13 @@ public static class WarpTomoSeriesDetailModel
         Enumerable.Range(0, picks.X.Length).Select(i => new Particle(Particle.FromFraction(new float3(picks.X[i], picks.Y[i], picks.Z[i]), new int3(volume.X, volume.Y, volume.Z)),
             Particle.WrapAngles(new float3(picks.Rot[i], picks.Tilt[i], picks.Psi[i])), picks.Score[i])).ToList();
 
+    /// <summary>
+    /// The picks as the tomogram viewer's species: drawn at the template matching's diameter in the viewer's particle
+    /// colour, with the prepared template map (null without one) for its models.
+    /// </summary>
+    public static ParticleSpecies Species(WarpTomoPicks picks, WarpTomoVolume volume, decimal diameterAngstrom, string templatePath) =>
+        new() { Name = "Within the bounds", Particles = Particles(picks, volume), Diameter = (float)diameterAngstrom, ModelVolumePath = templatePath };
+
     /// <summary>Scores binned as the session bins its histograms: <paramref name="bins"/> bins over 0 … <paramref name="maximum"/>, the ends taking what lies beyond.</summary>
     public static int[] Counts(IEnumerable<float> scores, double maximum, int bins)
     {
@@ -294,7 +301,39 @@ public static class WarpTomoSeriesDetailModel
     /// failed or interrupted (a retry that leaves out the tilt stack is the alignment's next attempt), and the error of the failure it shows, which only the latest failed run of a stage that
     /// still fails has.
     /// </summary>
-    public sealed record HistoryRow(WarpTomoTaskRun Run, int Attempt, string Error);
+    public sealed record HistoryRow(WarpTomoTaskRun Run, int Attempt, string Error)
+    {
+        /// <summary>From its issue to its start; null before a start was seen.</summary>
+        public TimeSpan? Waited => Run.StartedAt is { } started ? started - Run.IssuedAt : null;
+        /// <summary>From its start to its end; null while it runs or when no start was seen.</summary>
+        public TimeSpan? Took => Run.StartedAt is { } started && Run.FinishedAt is { } finished ? finished - started : null;
+    }
+
+    // Excel's green–yellow–red colour scale.
+    private static readonly (double R, double G, double B) HeatLow = (0x63, 0xBE, 0x7B), HeatMid = (0xFF, 0xEB, 0x84), HeatHigh = (0xF8, 0x69, 0x6B);
+
+    /// <summary>
+    /// Each duration's colour on Excel's 3-colour scale over the column: its shortest green, its median yellow, its
+    /// longest red, interpolated between; null for a cell without a duration, and for all of them while the column has
+    /// fewer than two different durations.
+    /// </summary>
+    public static string[] HeatColors(IReadOnlyList<TimeSpan?> durations)
+    {
+        var colors = new string[durations.Count];
+        var sorted = durations.Where(d => d != null).Select(d => d.Value.TotalSeconds).Order().ToArray();
+        if (sorted.Length < 2 || sorted[0] == sorted[^1]) return colors;
+        double min = sorted[0], max = sorted[^1], at = (sorted.Length - 1) / 2.0;
+        double mid = sorted[(int)Math.Floor(at)] + (sorted[(int)Math.Ceiling(at)] - sorted[(int)Math.Floor(at)]) * (at - Math.Floor(at));
+        for (int i = 0; i < durations.Count; i++)
+        {
+            if (durations[i] is not { } d) continue;
+            double v = d.TotalSeconds;
+            var (from, to, f) = v <= mid ? (HeatLow, HeatMid, mid > min ? (v - min) / (mid - min) : 1) : (HeatMid, HeatHigh, (v - mid) / (max - mid));
+            int C(double a, double b) => (int)Math.Round(a + (b - a) * f);
+            colors[i] = $"#{C(from.R, to.R):x2}{C(from.G, to.G):x2}{C(from.B, to.B):x2}";
+        }
+        return colors;
+    }
 
     /// <summary>The series' runs, newest first.</summary>
     public static IReadOnlyList<HistoryRow> History(WarpTomoSeries s)

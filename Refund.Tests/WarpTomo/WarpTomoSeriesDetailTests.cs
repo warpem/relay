@@ -301,6 +301,74 @@ public sealed class WarpTomoSeriesDetailTests
     }
 
     [Fact]
+    public void RunsWaitFromIssueToStartAndTakeFromStartToEnd()
+    {
+        var at = new DateTime(2026, 12, 1, 10, 0, 0, DateTimeKind.Utc);
+        var done = new WarpTomoSeriesDetailModel.HistoryRow(new(["ctf"], WarpTomoSession.Live, at, at.AddSeconds(30), at.AddSeconds(150), WarpTomoRunOutcome.Done), 1, null);
+        Assert.Equal((TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(120)), (done.Waited, done.Took));
+        var running = done with { Run = new(["ctf"], WarpTomoSession.Live, at, at.AddSeconds(30), null, WarpTomoRunOutcome.Open) };
+        Assert.Equal((TimeSpan.FromSeconds(30), (TimeSpan?)null), (running.Waited, running.Took));
+        var queued = done with { Run = new(["ctf"], WarpTomoSession.Live, at, null, null, WarpTomoRunOutcome.Open) };
+        Assert.Equal(((TimeSpan?)null, (TimeSpan?)null), (queued.Waited, queued.Took));
+    }
+
+    [Fact]
+    public void DurationsTakeExcelsColourScaleOverTheirColumn()
+    {
+        TimeSpan S(double s) => TimeSpan.FromSeconds(s);
+        // Shortest green, median yellow, longest red; between them along the scale; no colour where there is no duration.
+        Assert.Equal(["#63be7b", "#ffeb84", null, "#f8696b", "#fcaa78", "#ffeb84"], WarpTomoSeriesDetailModel.HeatColors([S(10), S(20), null, S(40), S(30), S(20)]));
+        // An even count's median lies between its middle two, so neither is yellow.
+        Assert.Equal(["#63be7b", "#b1d480", "#fcaa78", "#f8696b"], WarpTomoSeriesDetailModel.HeatColors([S(0), S(10), S(30), S(40)]));
+        // Nothing to compare: one duration, or all the same.
+        Assert.All(WarpTomoSeriesDetailModel.HeatColors([S(10), null]), Assert.Null);
+        Assert.All(WarpTomoSeriesDetailModel.HeatColors([S(10), S(10)]), Assert.Null);
+    }
+
+    [Fact]
+    public void HistoryShowsTheDetailColumnOnlyForAFailureThatStandsAndColoursTheTimes()
+    {
+        var at = new DateTime(2026, 12, 1, 10, 0, 0, DateTimeKind.Utc);
+        WarpTomoTaskRun Run(int minute, int waitedS, int tookS, WarpTomoRunOutcome outcome, string stage) =>
+            new([stage], WarpTomoSession.Live, at.AddMinutes(minute), at.AddMinutes(minute).AddSeconds(waitedS), at.AddMinutes(minute).AddSeconds(waitedS + tookS), outcome);
+        var s = new WarpTomoSeries
+        {
+            Runs = [Run(0, 5, 60, WarpTomoRunOutcome.Done, "import"), Run(1, 20, 300, WarpTomoRunOutcome.Done, "align"), Run(2, 50, 30, WarpTomoRunOutcome.Failed, "ctf")],
+            Steps = new Dictionary<string, WarpTomoStageStatus> { ["ctf"] = WarpTomoStageStatus.Done }
+        };
+        string Render()
+        {
+            using var services = new ServiceCollection().AddLogging().BuildServiceProvider();
+            using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
+            return renderer.Dispatcher.InvokeAsync(async () => (await renderer.RenderComponentAsync<WarpTomoSeriesHistory>(ParameterView.FromDictionary(
+                new Dictionary<string, object> { [nameof(WarpTomoSeriesHistory.Series)] = s }))).ToHtmlString()).GetAwaiter().GetResult();
+        }
+
+        string html = Render();
+        Assert.DoesNotContain(">Detail<", html);
+        Assert.Contains(">Queue<", html);
+        // Newest first, a wait then a duration per row: the ctf run waited longest and ran shortest, the align run ran
+        // longest, the import waited shortest; the middle of each column is yellow.
+        Assert.Equal(["#f8696b", "#63be7b", "#ffeb84", "#f8696b", "#63be7b", "#ffeb84"], Regex.Matches(html, "--heat:(#[0-9a-f]{6})").Select(m => m.Groups[1].Value));
+
+        s.StageFailure = new("ctf", 1, "No CTF fit");
+        s.Steps = new Dictionary<string, WarpTomoStageStatus> { ["ctf"] = WarpTomoStageStatus.Failed };
+        html = Render();
+        Assert.Contains(">Detail<", html);
+        Assert.Contains("No CTF fit", html);
+    }
+
+    [Fact]
+    public void PicksAreDrawnAtTheTemplatesDiameterWithItsMapInTheViewersColour()
+    {
+        var picks = new WarpTomoPicks([0.5f], [0.5f], [0.5f], [0], [0], [0], [6]);
+        var species = WarpTomoSeriesDetailModel.Species(picks, new WarpTomoVolume(100, 100, 50, 10), 180, "template.mrc");
+        Assert.Equal((180f, "template.mrc", 1), (species.Diameter, species.ModelVolumePath, species.Particles.Count));
+        Assert.Null(species.Color);
+        Assert.Null(WarpTomoSeriesDetailModel.Species(picks, new WarpTomoVolume(100, 100, 50, 10), 180, null).ModelVolumePath);
+    }
+
+    [Fact]
     public void EachStepOpensTheSubTabThatShowsIt()
     {
         Assert.All(WarpTomoSession.Steps, step => Assert.Contains(WarpTomoSeriesDetailModel.TabFor(step.Key), WarpTomoSeriesDetailModel.Tabs.Select(t => t.Id)));

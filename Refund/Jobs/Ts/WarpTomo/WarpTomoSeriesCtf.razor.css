@@ -1,10 +1,9 @@
 /* Wide: the spectrum on the left; on the right the tilt slider, the tilt's readings and the per-tilt plots, which share
    the selected tilt. Narrow: one column, slider first. */
 .ctf-grid {
-    display: grid; grid-template-columns: minmax(280px, 380px) minmax(0, 1fr); grid-template-rows: auto auto auto 1fr;
-    grid-template-areas: "controls slider" "view readings" "view plots" "view ."; gap: var(--w-space-s) var(--w-space-l); align-items: start;
+    display: grid; grid-template-columns: minmax(280px, 380px) minmax(0, 1fr); grid-template-rows: auto auto 1fr;
+    grid-template-areas: "view slider" "view readings" "view plots"; gap: var(--w-space-s) var(--w-space-l); align-items: start;
 }
-.spectrum-controls { grid-area: controls; display: flex; align-items: center; gap: var(--w-space-s); min-height: 32px; }
 .tilt-slider { grid-area: slider; display: flex; align-items: center; gap: var(--w-space-m); min-width: 0; min-height: 32px; }
 .tilt-slider ::deep fluent-slider { flex: 1 1 auto; min-width: 120px; }
 .tilt-label { flex: none; white-space: nowrap; font-size: var(--w-text-s); color: var(--w-muted); }
@@ -15,7 +14,7 @@
 .ctf-plots { grid-area: plots; display: flex; flex-direction: column; gap: var(--w-space-m); min-width: 0; }
 
 @container series-detail (max-width: 720px) {
-    .ctf-grid { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; grid-template-areas: "controls" "slider" "readings" "view" "plots"; }
+    .ctf-grid { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; grid-template-areas: "slider" "readings" "view" "plots"; }
     .spectrum-view { max-width: 380px; }
     .tilt-slider { flex-wrap: wrap; }
 }

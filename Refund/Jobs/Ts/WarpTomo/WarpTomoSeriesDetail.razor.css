@@ -56,6 +56,11 @@
 
 /* Shared by the sub-tabs. */
 .series-detail ::deep .mark-ring { display: inline-block; width: 8px; height: 8px; box-sizing: border-box; border-radius: 50%; border: 2px solid var(--w-warn); flex: none; }
+/* The Tomogram and Picking viewers: the tab's width and the session view's height, no taller than their slices need at
+   that width; the viewer's toolbar wraps onto more rows as it narrows. */
+.series-detail ::deep .slab-controls { display: flex; align-items: center; flex-wrap: wrap; gap: var(--w-space-s) var(--w-space-m); min-height: 32px; margin-bottom: var(--w-space-s); }
+.series-detail ::deep .slab-viewer { min-width: 0; height: clamp(440px, min(calc(100dvh - 130px), calc(100cqi + max(160px, 520px - 50cqi))), 100dvh); }
+.series-detail ::deep .slab-image { height: 240px; }
 .series-detail ::deep .image-well { position: relative; background: var(--w-well); border-radius: var(--borderRadiusMedium); overflow: hidden; }
 .series-detail ::deep .empty-evidence { display: flex; align-items: center; justify-content: center; height: 100%; min-height: 200px; padding: var(--w-space); box-sizing: border-box; color: #a8a8a8; font-size: var(--w-text-s); text-align: center; }
 .series-detail ::deep .stage-error { margin: 0 0 var(--w-space-s); color: var(--w-bad-text, var(--w-bad)); font-size: var(--w-text-s); overflow-wrap: anywhere; }

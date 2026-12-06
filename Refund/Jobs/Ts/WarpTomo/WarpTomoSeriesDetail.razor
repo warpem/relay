@@ -138,11 +138,11 @@
         <span class="spacer"></span>
         @if (Series.Excluded)
         {
-            <FluentButton Appearance="ButtonAppearance.Subtle" Disabled="Busy" Title="@WarpTomoText.IncludeEffect(Series)" OnClick="@(() => Run(() => Commands.Exclude(Series, false)))">Include series</FluentButton>
+            <FluentButton Disabled="Busy" Title="@WarpTomoText.IncludeEffect(Series)" OnClick="@(() => Run(() => Commands.Exclude(Series, false)))">Include series</FluentButton>
         }
         else
         {
-            <FluentButton Appearance="ButtonAppearance.Subtle" Disabled="Busy" Title="@WarpTomoText.ExcludeEffect" OnClick="@(() => Run(() => Commands.Exclude(Series, true)))">Exclude series</FluentButton>
+            <FluentButton Disabled="Busy" Title="@WarpTomoText.ExcludeEffect" OnClick="@(() => Run(() => Commands.Exclude(Series, true)))">Exclude series</FluentButton>
         }
     </div>
     @if (Problems.Count > 0)
