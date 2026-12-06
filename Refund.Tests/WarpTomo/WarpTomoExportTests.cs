@@ -1,4 +1,6 @@
+using Refund.DataModel;
 using Refund.Jobs.Ts.Extraction;
+using Refund.Jobs.Ts.WarpTomo;
 using Refund.Services.WarpTomo;
 using Warp;
 using Warp.Tools;
@@ -10,6 +12,19 @@ namespace Refund.Tests.WarpTomo;
 /// <summary>Particle export's rules: the box, the settings' validation and what the export's key takes.</summary>
 public sealed class WarpTomoExportTests
 {
+    // A manifest without the tomogram size describes no outputs: its card shows no thumbnails, and its job offers no tomograms.
+    [Fact]
+    public void AnExportWhoseManifestLacksTheTomogramSizeHasNoOutputs()
+    {
+        var job = new WarpTomoTomogramsExportJob
+        {
+            Space = new Space { RootDirectory = Path.GetTempPath() },
+            Manifest = new(new(WarpTomoExportKind.Tomograms), DateTime.UtcNow, ["A"], 0, new WarpTomoSettings(), "series", "frames", "input", "", [])
+        };
+        Assert.Null(job.ThumbnailPath("A"));
+        Assert.Null(job.PortsOut["Tomograms"].GetResourceDescription());
+    }
+
     // The default box holds 2 × the diameter and is the next even size whose prime factors are 2, 3, 5 and 7.
     [Fact]
     public void TheDefaultBoxIsTheSmallestEvenFftFriendlySizeHoldingTheParticle()

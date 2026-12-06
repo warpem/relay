@@ -109,8 +109,9 @@ public abstract class WarpTomoExportJob : LiveSessionExportJob
     /// <summary>The exported series as tilt series: their metadata in the job's folder, their tilts and stacks in the session's.</summary>
     protected TiltSeriesSet ExportedTiltSeries()
     {
-        if (Manifest == null) return null;
-        var m = Manifest.ResolvedIn(Space.RootDirectory); var s = m.Settings; var mic = s.Microscope; var import = s.Import;
+        // A manifest without the tomogram size describes no outputs.
+        if (Manifest?.Settings.Import is not { TomogramXPx: { } x, TomogramYPx: { } y, TomogramZPx: { } z }) return null;
+        var m = Manifest.ResolvedIn(Space.RootDirectory); var s = m.Settings; var mic = s.Microscope;
         decimal pixel = mic.PixelSizeAngstrom!.Value, target = mic.TargetPixelSizeAngstrom!.Value;
         string frames = m.FrameSeriesDirectory, series = m.SeriesDirectory;
         var (gain, defects) = WarpTomoSession.CameraReferences(s);
@@ -135,7 +136,7 @@ public abstract class WarpTomoExportJob : LiveSessionExportJob
             DataSet = new DataSetTs
             {
                 Micrographs = micrographs, DataDirectory = DirectoryPath, ItemCount = m.Series.Count,
-                TomogramDimensions = new int3(import.TomogramXPx!.Value, import.TomogramYPx!.Value, import.TomogramZPx!.Value)
+                TomogramDimensions = new int3(x, y, z)
             },
             HasMetadata = true, LatestMetadataDirectory = DirectoryPath, HasReferenceFreeAlignments = true, HasCtf = true,
             ProcessedItemsJson = Path.Combine(DirectoryPath, "processed_items.json"),
