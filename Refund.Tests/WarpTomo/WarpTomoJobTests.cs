@@ -72,8 +72,9 @@ public sealed class WarpTomoJobTests : IDisposable
         }
     }
 
+    // Every lane has a worker group, so a run can start its workers later; one whose stages are off asks for none.
     [Fact]
-    public void ALaneWhoseStagesAreOffStartsNoWorkers()
+    public void ALaneWhoseStagesAreOffAsksForNoWorkers()
     {
         _job.Settings = _job.Settings with
         {
@@ -81,10 +82,10 @@ public sealed class WarpTomoJobTests : IDisposable
             TemplateMatching = _job.Settings.TemplateMatching with { Enabled = false },
             Denoising = _job.Settings.Denoising with { Enabled = false }
         };
-        Assert.Equal(["Live"], ((IPooledJob)_job).WorkerGroups.Select(g => g.Name));
+        Assert.Equal([("Live", 2), ("Heavy", 0), ("Denoiser", 0)], ((IPooledJob)_job).WorkerGroups.Select(g => (g.Name, g.Size)));
 
         _job.Settings = _job.Settings with { TemplateMatching = _job.Settings.TemplateMatching with { Enabled = true } };
-        Assert.Equal(["Live", "Heavy"], ((IPooledJob)_job).WorkerGroups.Select(g => g.Name));
+        Assert.Equal([("Live", 2), ("Heavy", 2), ("Denoiser", 0)], ((IPooledJob)_job).WorkerGroups.Select(g => (g.Name, g.Size)));
     }
 
     [Fact]
@@ -197,8 +198,7 @@ public sealed class WarpTomoJobTests : IDisposable
         await Assert.ThrowsAsync<ArgumentException>(() => f.Manager.ResizeLiveSession(f.User, job, 1, "Picking"));
     }
 
-    // Started but still waiting for its workers, a run refuses settings that need a lane it has no workers for; others
-    // it takes.
+    // Until a queued start runs, its lanes' targets are fixed: it refuses a stage on a lane without workers; others it takes.
     [Fact]
     public async Task AQueuedStartRefusesSettingsForALaneItHasNoWorkersFor()
     {
@@ -218,12 +218,45 @@ public sealed class WarpTomoJobTests : IDisposable
         Assert.True(WarpFacade.Field<QueueRepository>(f.Manager, "_queueRepository").HasExecutionAttempt((WarpTomoJob)job.Mutable));
 
         var denoising = settings with { Denoising = settings.Denoising with { Enabled = true } };
-        Assert.Equal("Stop processing to turn on denoising: this run has no Denoiser workers.",
+        Assert.Equal("Processing is starting: turn on denoising once it runs.",
             (await Assert.ThrowsAsync<InvalidOperationException>(() => f.Manager.ApplyWarpTomoSettings(f.User, job, denoising))).Message);
         Assert.False(job.Settings.Denoising.Enabled);
         var timeout = settings with { Completion = settings.Completion with { MissingMovieTimeoutMinutes = 20 } };
         await f.Manager.ApplyWarpTomoSettings(f.User, job, timeout);
         Assert.Equal(timeout, job.Settings);
+    }
+
+    // Running, a change that gives a lane work starts its configured workers, and one that takes its work away stops them.
+    [Fact]
+    public async Task ARunningSessionStartsAndStopsALanesWorkersWithItsStages()
+    {
+        await using var f = await WarpFacade.Create(execute: true);
+        var job = (ReadOnlyWarpTomoJob)await f.Manager.CreateJob(f.User, f.View, WarpTomoJob.GuidString);
+        string frames = Path.Combine(f.Root, "frames"); Directory.CreateDirectory(frames);
+        var settings = job.Settings with
+        {
+            Input = job.Settings.Input with { MovieFolder = frames },
+            Microscope = job.Settings.Microscope with { PixelSizeAngstrom = 4 },
+            MotionAndCtf = job.Settings.MotionAndCtf with { CtfHighResolutionAngstrom = 8 },
+            SeriesCtf = job.Settings.SeriesCtf with { HighResolutionAngstrom = 8 },
+            Denoising = job.Settings.Denoising with { Enabled = false }
+        };
+        await f.Manager.ApplyWarpTomoSettings(f.User, job, settings);
+        await f.Manager.ConfigureLiveSessionWorkers(f.User, job, null, 3, 1, 48, "Denoiser");
+        await f.Manager.StartLiveSession(f.User, job, f.Queue.Id, 1);
+        var queues = WarpFacade.Field<QueueRepository>(f.Manager, "_queueRepository");
+        var tomo = (WarpTomoJob)job.Mutable;
+        for (var waited = System.Diagnostics.Stopwatch.StartNew(); queues.WorkerGroupTargets(tomo) is not { Running: true }; await Task.Delay(20))
+            Assert.True(waited.Elapsed < TimeSpan.FromSeconds(20), "The session never ran.");
+        int Denoisers() => queues.WorkerGroupTargets(tomo)!.Value.Targets["Denoiser"];
+        Assert.Equal(0, Denoisers());
+
+        var denoising = settings with { Denoising = settings.Denoising with { Enabled = true } };
+        await f.Manager.ApplyWarpTomoSettings(f.User, job, denoising);
+        Assert.Equal(3, Denoisers());
+        await f.Manager.ApplyWarpTomoSettings(f.User, job, settings);
+        Assert.Equal(0, Denoisers());
+        await f.Manager.StopLiveSession(f.User, job);
     }
 
     // A template from another job's output is the map file there, once that job in the same space has finished.

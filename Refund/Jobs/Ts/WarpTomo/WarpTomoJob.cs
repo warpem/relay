@@ -90,7 +90,7 @@ public class WarpTomoJob : LiveSessionJob
     internal override ILiveSessionLease<ILiveSession> AcquireSession(DataManager dataManager)
     {
         var lease = dataManager.WarpTomoSessions.Acquire(Identity, Settings);
-        ((WarpTomoSession)lease.Session).AttemptLanes = () => dataManager.AttemptWorkerGroups(this);
+        ((WarpTomoSession)lease.Session).AttemptWorkers = () => dataManager.AttemptWorkerTargets(this);
         return lease;
     }
     internal override void ApplySettings(ILiveSession session, string appliedBy) => ((WarpTomoSession)session).Apply(Settings, save: false, appliedBy: appliedBy);

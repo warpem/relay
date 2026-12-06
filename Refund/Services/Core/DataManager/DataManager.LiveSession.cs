@@ -136,8 +136,27 @@ public partial class DataManager
     }
     private bool LiveSessionActive(LiveSessionJob sessionJob) => _queueRepository.HasExecutionAttempt(sessionJob) || sessionJob.Status is
         JobStatus.Waiting or JobStatus.Staging or JobStatus.Running or JobStatus.Aborting or JobStatus.Finalizing;
-    /// <summary>The worker groups, by lane name, of the job's execution attempt; null while it has none. Takes no lock.</summary>
-    internal IReadOnlyCollection<string> AttemptWorkerGroups(LiveSessionJob job) => _queueRepository.WorkerGroupNames(job);
+    /// <summary>The worker targets, by lane name, of the job's execution attempt and whether it runs; null while it has none. Takes no lock.</summary>
+    internal (bool Running, IReadOnlyDictionary<string, int> Targets)? AttemptWorkerTargets(LiveSessionJob job) => _queueRepository.WorkerGroupTargets(job);
+
+    /// <summary>
+    /// Under the lock, once <paramref name="job"/>'s settings changed from those that gave the lanes
+    /// <paramref name="hadWork"/> work: in the running attempt, a lane that gained work gets its configured workers, and
+    /// one that lost it keeps only its minimum.
+    /// </summary>
+    private async Task FollowLaneWork(LiveSessionJob job, IReadOnlySet<string> hadWork)
+    {
+        if (_queueRepository.WorkerGroupTargets(job) is not { Running: true, Targets: var targets }) return;
+        foreach (var lane in job.WorkerLanes)
+        {
+            bool hasWork = job.LaneHasWork(lane);
+            if (hasWork == hadWork.Contains(lane.Name) || !targets.TryGetValue(lane.Name, out int target)) continue;
+            int wanted = hasWork ? Math.Max(target, lane.Workers) : lane.MinimumWorkers;
+            if (wanted != target) await _queueRepository.ResizeWorkerGroupAsync(job, lane.Name, wanted);
+        }
+    }
+    /// <summary>The lanes <paramref name="job"/>'s settings give work.</summary>
+    private static IReadOnlySet<string> LanesWithWork(LiveSessionJob job) => job.WorkerLanes.Where(job.LaneHasWork).Select(lane => lane.Name).ToHashSet(StringComparer.Ordinal);
     /// <summary>Who applied settings, as a session's history names them.</summary>
     private static string AppliedBy(User actor) => actor.Name.Length > 0 ? actor.Name : actor.Username;
 

@@ -160,10 +160,10 @@ public sealed partial class WarpTomoSession
     /// <summary>The recent versions' edits and the apply that made a version, if any: what a refused Apply reports.</summary>
     private readonly LinkedList<(int Version, WarpTomoDraftEdit[] Edits, string AppliedBy)> _draftVersions = new();
     /// <summary>
-    /// The lanes the job's execution attempt has worker groups for; null while it has none. A lane without them can take
-    /// no work until the next start. The job sets it; it is read under the lock and reads only the attempts' snapshot.
+    /// The worker targets, by lane, of the job's execution attempt and whether it runs; null while it has none. The job
+    /// sets it; it is read under the lock and reads only the attempts' snapshot.
     /// </summary>
-    public Func<IReadOnlyCollection<string>> AttemptLanes { get; set; }
+    public Func<(bool Running, IReadOnlyDictionary<string, int> Targets)?> AttemptWorkers { get; set; }
     /// <summary>Tasks a worker holds whose stages from these on were made anew by a series action: what they make of them is left out.</summary>
     private readonly Dictionary<LaneTask, HashSet<string>> _redone = new(ReferenceEqualityComparer.Instance);
     /// <summary>Set when the mdocs are to be looked at anew; the processing loop clears its looks.</summary>
@@ -194,17 +194,18 @@ public sealed partial class WarpTomoSession
     }
 
     /// <summary>
-    /// Under the lock: why these settings cannot be applied while processing runs or its start is queued (the job has an
-    /// execution attempt), with the settings that concern it; null when they can. A queue the attempt has no workers for
-    /// refuses the stages that would run on it.
+    /// Under the lock: why these settings cannot be applied now, with the settings that concern it; null when they can.
+    /// Applied while processing runs, a change that gives a queue work starts its workers; until a queued start runs, its
+    /// queues' worker targets are fixed, so one without workers refuses the stages that would run on it.
     /// </summary>
     private (string Reason, string[] Settings)? RunningRefusal(WarpTomoSettings draft)
     {
-        if (AttemptLanes?.Invoke() is not { } lanes) return null;
-        if (LaneHasWork(draft, Heavy) && !lanes.Contains(Heavy))
-            return ("Stop processing to turn on MissAlignment or template matching: this run has no Heavy workers.",
+        if (AttemptWorkers?.Invoke() is not { Running: false, Targets: var targets }) return null;
+        bool Idle(string lane) => LaneHasWork(draft, lane) && !LaneHasWork(Settings, lane) && targets.GetValueOrDefault(lane) == 0;
+        if (Idle(Heavy))
+            return ("Processing is starting: turn on MissAlignment or template matching once it runs.",
                 [.. new[] { ("MissAlignment.Enabled", draft.MissAlignment.Enabled), ("TemplateMatching.Enabled", draft.TemplateMatching.Enabled) }.Where(x => x.Item2).Select(x => x.Item1)]);
-        if (LaneHasWork(draft, Denoiser) && !lanes.Contains(Denoiser)) return ("Stop processing to turn on denoising: this run has no Denoiser workers.", ["Denoising.Enabled"]);
+        if (Idle(Denoiser)) return ("Processing is starting: turn on denoising once it runs.", ["Denoising.Enabled"]);
         return null;
     }
 

@@ -46,13 +46,14 @@ public partial class DataManager
                 if (problem == null) session.ReviseReferences(settings);
                 return problem;
             }).ConfigureAwait(false);
-            await ExecuteWithLock(() =>
+            await ExecuteWithLock(async () =>
             {
                 var (actor, sessionJob) = ResolveWritableLiveSession(user, job);
                 if (unreadable != null && (LiveSessionActive(sessionJob) || session.Running)) throw new InvalidOperationException(unreadable);
+                var hadWork = LanesWithWork(sessionJob);
                 impact = apply(session, AppliedBy(actor));
                 _dataRepository.UpdateJob(actor, sessionJob, _ => sessionJob.KeepSettings(session));
-                return Task.CompletedTask;
+                await FollowLaneWork(sessionJob, hadWork);
             });
             await FlushLiveSession(lease);
         }

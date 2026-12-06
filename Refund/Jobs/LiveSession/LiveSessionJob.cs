@@ -80,7 +80,7 @@ public abstract class LiveSessionJob : WarpToolsJobGpu, ILocalJob
 
     /// <summary>
     /// Whether the session issues tasks to <paramref name="lane"/> with the job's settings; a lane without work starts no
-    /// workers. The first lane always has work.
+    /// workers until a change gives it work. The first lane always has work.
     /// </summary>
     internal virtual bool LaneHasWork(LiveSessionLane lane) => true;
 
@@ -88,7 +88,7 @@ public abstract class LiveSessionJob : WarpToolsJobGpu, ILocalJob
     {
         // The stored queue persists across toggles, so the workers exist only while UseWorkerPool is on.
         if (!UseWorkerPool || WorkerLanes[0].QueueId <= 0) return [];
-        return WorkerLanes.Where(LaneHasWork).Select(lane => new WorkerGroupDefinition(lane.Name, lane.QueueId, lane.Workers,
+        return WorkerLanes.Select(lane => new WorkerGroupDefinition(lane.Name, lane.QueueId, LaneHasWork(lane) ? lane.Workers : 0,
             lane.MinimumWorkers, SubmissionsPerWorker: 100, WorkerRequiredModules,
             () => ComposeWorkerCommand(QueueDirectory(lane), LogDirectory(lane), lane.ProcessesPerWorker),
             workerLogDir => GetWorkerResourceValues(workerLogDir, lane.ProcessesPerWorker, lane.MemoryPerProcessGb, lane.GpuMemoryGb))).ToArray();

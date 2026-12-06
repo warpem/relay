@@ -126,7 +126,7 @@ public partial class WarpTomoExpandedView
 
     /// <summary>
     /// The job's lanes: those the applied settings give work (with <paramref name="withDraft"/>, Setup's, also those the
-    /// draft does), and any that still has a worker group so it can be scaled to its minimum.
+    /// draft does), and any whose worker group still wants or has workers, so it can be scaled to its minimum.
     /// </summary>
     private IEnumerable<WarpTomoLaneControl.LaneView> Lanes(IReadOnlyDictionary<string, (int Waiting, int Running)> laneTasks, bool withDraft = false)
     {
@@ -134,7 +134,8 @@ public partial class WarpTomoExpandedView
         foreach (var lane in Job.WorkerLanes)
         {
             var group = ExecutionActive ? Job.PoolGroups.FirstOrDefault(g => g.Name == lane.Name) : null;
-            if (group == null && !WarpTomoSession.LaneHasWork(Session.Settings, lane.Name) && !(draft != null && WarpTomoSession.LaneHasWork(draft, lane.Name))) continue;
+            bool idle = group == null || group.Desired + group.Running + group.Pending + group.Unknown + group.Stopping == 0;
+            if (idle && !WarpTomoSession.LaneHasWork(Session.Settings, lane.Name) && !(draft != null && WarpTomoSession.LaneHasWork(draft, lane.Name))) continue;
             var shape = $"{QueueName(lane.QueueId)} · {lane.ProcessesPerWorker} {(lane.ProcessesPerWorker == 1 ? "process" : "processes")} per GPU · {lane.MemoryPerProcessGb} GB per process"
                 + (lane.GpuMemoryGb > 0 ? $" · {lane.GpuMemoryGb} GB GPU memory" : "");
             (int Waiting, int Running)? tasks = Session.Running ? laneTasks.GetValueOrDefault(lane.Name) : null;
