@@ -35,4 +35,14 @@ public class RobustFluentNumberFieldDigitsTests
     [InlineData("0.1", 0.834, 3)]
     public void FieldsKeepTwoDecimalsAndMoreWhereNeeded(string? step, double value, int expected) =>
         Assert.Equal(expected, RobustFluentNumberField<double>.DisplayDecimals(step, value));
+
+    // DecimalsFromStep: a step of 10 shows 800, not 800.00; a value finer than its step keeps its digits.
+    [Theory]
+    [InlineData("10", 800.0, 0)]
+    [InlineData("1", 80.0, 0)]
+    [InlineData("0.1", 2.5, 1)]
+    [InlineData("0.001", 0.05, 3)]
+    [InlineData("1", 0.8, 1)]
+    public void FieldsFromStepShowTheStepsDecimals(string? step, double value, int expected) =>
+        Assert.Equal(expected, RobustFluentNumberField<double>.DisplayDecimals(step, value, minimum: 0));
 }

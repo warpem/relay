@@ -2,5 +2,5 @@
     display: flex; align-items: center; flex-wrap: wrap; gap: var(--w-space-s) var(--w-space); padding: var(--w-space-s) var(--w-space);
     background: var(--w-warn-bg); border-left: 3px solid var(--w-warn);
 }
-.impact { flex: 1 1 16em; min-width: 0; color: var(--colorNeutralForeground1); overflow-wrap: anywhere; }
+.impact { flex: 1 1 16em; min-width: 0; display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 0; list-style: none; color: var(--colorNeutralForeground1); overflow-wrap: anywhere; }
 .actions { display: inline-flex; gap: var(--w-space-xs); margin-left: auto; }

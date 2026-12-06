@@ -189,14 +189,14 @@ async function setupWhileRunning() {
     assert.match(await confirm.innerText(), /(estimated anew|estimated again)/);
     assert.match(await confirm.innerText(), /\d+ series/);
     await shot('setup-reestimate-confirm');
-    console.log(`PASS: Re-estimate asks: ${(await confirm.locator('span').first().innerText()).trim()}`);
+    console.log(`PASS: Re-estimate asks: ${(await confirm.locator('.impact').innerText()).trim()}`);
     await button(confirm, 'Cancel').click();
     await confirm.waitFor({ state: 'detached' });
     assert.match(await page.locator('#checkpoint-phase').innerText(), /^(collecting \d+ of \d+|estimating|settled|defocus handedness re-estimating|known from the settings)$/);
 
     await rail('Lanes');
     await page.locator('.lanes-table').waitFor();
-    assert.match(await page.locator('.setup-now.locked').innerText(), /^Stop processing to change a lane's queue or worker shape/);
+    assert.match(await page.locator('.setup-now.locked').innerText(), /^Stop processing to change a cluster queue or worker shape/);
     assert.ok(await page.locator('.lanes-table [aria-label="Heavy GPU memory (GB)"]').evaluate(e => e.matches(':disabled')), 'A lane shape is editable while running');
     assert.deepEqual(await page.locator('.lanes-table thead th:not(:first-child)').allInnerTexts().then(t => t.map(x => x.trim()).filter(Boolean)), ['Live', 'Heavy', 'Denoiser']);
     await shot('setup-lanes-running');

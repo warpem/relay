@@ -10,6 +10,7 @@
                    Min="@(FieldDescriptionT.Min.ToString(CultureInfo.InvariantCulture))"
                    Max="@(FieldDescriptionT.Max.ToString(CultureInfo.InvariantCulture))"
                    Step="@(FieldDescriptionT.StepSize.ToString(CultureInfo.InvariantCulture))"
+                   DecimalsFromStep="@FieldDescriptionT.DecimalsFromStep"
                    Disabled="@IsDisabled"/>
 
 @code

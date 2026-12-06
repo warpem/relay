@@ -1,0 +1,9 @@
+@* Who applied a change, as Relay shows authors: "by" and the name's badge. Nothing for an unnamed author. *@
+@if (!string.IsNullOrEmpty(Name))
+{
+    <span class="applied-by">by <FluentBadge Class="author-badge">@Name</FluentBadge></span>
+}
+
+@code {
+    [Parameter] public string Name { get; set; }
+}

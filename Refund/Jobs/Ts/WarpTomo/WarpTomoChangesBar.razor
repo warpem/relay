@@ -1,8 +1,8 @@
 @using Refund.Services.WarpTomo
 @using Microsoft.JSInterop
 @using static Refund.Jobs.Ts.WarpTomo.WarpTomoSetupModel
-@* Setup's changes bar, at the bottom of every page: the draft's changes and what applying them does, with Revert and
-   Apply; without a draft, the last applied change and, while stopped, Start. *@
+@* Setup's changes bar, at the bottom of every page: the draft's changes and what applying them does, one consequence per
+   line, with Revert and Apply; without a draft, the last applied change and, while stopped, Start. *@
 @{
     var impact = Setup.Impact; var primary = Primary(Setup, ExecutionActive, StartBlocked); var reestimate = Reestimate(Setup);
 }
@@ -15,11 +15,7 @@
         <div class="row row1">
             <i class="tone-dot" aria-hidden="true"></i>
             <span class="count" id="changes-count">@Count(impact.Changes.Count, "unapplied change")</span>
-            @if (problem) { <span class="summary issue-error" id="changes-impact">@Setup.DraftProblem</span> }
-            else if (conflicted) { <span class="summary" id="changes-impact">@ConflictsText(Setup.Conflicts.Count)</span> }
-            else if (refused) { <span class="summary" id="changes-impact">@Setup.RunningRefusal</span> }
-            else { <span class="summary" id="changes-impact">@ImpactSentence(shown)</span> }
-            <span class="actions">
+            <span class="actions" id="@_actionsId">
                 @if (!problem && _confirm == null && impact.Redo.Count + impact.Discards.Count > 0)
                 {
                     <FluentButton Appearance="ButtonAppearance.Outline" OnClick="@(() => _details = !_details)" aria-expanded="@(_details ? "true" : "false")">Details</FluentButton>
@@ -32,6 +28,12 @@
                 <FluentButton Id="setup-apply" Appearance="ButtonAppearance.Primary" Disabled="@(Busy || primary.Blocked != null || _confirm != null)" Title="@primary.Blocked" OnClick="@(() => Act(primary))">@primary.Label</FluentButton>
             </span>
         </div>
+        <ul class="consequences @(problem ? "issue-error" : null)" id="changes-impact" aria-label="What applying does">
+            @if (problem) { <li>@Setup.DraftProblem</li> }
+            else if (conflicted) { <li>@ConflictsText(Setup.Conflicts.Count)</li> }
+            else if (refused) { <li>@Setup.RunningRefusal</li> }
+            else { @foreach (var line in ImpactLines(shown)) { <li>@line</li> } }
+        </ul>
         @if (conflicted)
         {
             <ul class="items conflicts" aria-label="Conflicts">
@@ -40,7 +42,7 @@
                     <li class="item conflict" data-setting="@c.Setting">
                         <button class="item-main" @onclick="@(() => OnOpen.InvokeAsync(WarpTomoSetupCatalog.PageOf(c.Setting)))">
                             <span class="item-path">@c.Name</span>
-                            <span class="item-change">yours <span class="new">@c.Mine</span> · applied <span class="old">@c.Applied</span> @c.ByAt</span>
+                            <span class="item-change">yours <span class="new">@c.Mine</span> · applied <span class="old">@c.Applied</span> <WarpTomoAppliedBy Name="@c.By" /> @c.At</span>
                         </button>
                         <button class="link" @onclick="@(() => OnKeepMine.InvokeAsync(c.Setting))">Keep mine</button>
                         <button class="link" @onclick="@(() => OnRevert.InvokeAsync(c.Setting))">Take theirs</button>
@@ -57,19 +59,20 @@
                         <span class="item-change"><span class="old">@item.Before</span> → <span class="new">@item.After</span></span>
                     </button>
                     @if (Setup.RefusedSettings.Contains(item.Setting)) { <span class="tag amber">needs a stop</span> }
-                    <button class="revert" title="Revert" aria-label="@($"Revert {item.Label}")" @onclick="@(() => OnRevert.InvokeAsync(item.Setting))">↺</button>
+                    <WarpTomoRevertButton Title="@($"Revert to {item.Before}")" Label="@($"Revert {item.Label}")" OnClick="@(() => OnRevert.InvokeAsync(item.Setting))" />
                 </li>
             }
         </ul>
         @if (more.Length > 0) { <div class="tail" id="changes-more">@more</div> }
-        @if ((_details || _confirm != null) && !problem)
+        <RelayPopover AnchorId="@_actionsId" Position="Positioning.AboveEnd" Gap="6" Opened="@(Shown != null && !_reopen)" OpenedChanged="DetailsOpened" Class="details-popover">
+        @if (Shown != null)
         {
             <div class="details @(_confirm != null ? "confirm" : null)" role="@(_confirm != null ? "alertdialog" : "dialog")" aria-label="What applying does" tabindex="-1" @ref="_detailsRef" @onkeydown="DetailsKey">
                 <div class="details-head"><b>@(_confirm?.Label ?? primary.Label)</b><button class="close" aria-label="Close" @onclick="Close">×</button></div>
                 @if (shown.Redo.Count > 0)
                 {
                     <table class="impact-table">
-                        <thead><tr><th scope="col">Redoes</th><th scope="col" class="num">Results</th><th scope="col">Lane</th></tr></thead>
+                        <thead><tr><th scope="col">Redoes</th><th scope="col" class="num">Results</th><th scope="col">Queue</th></tr></thead>
                         <tbody>
                             @foreach (var r in RedoRows(shown)) { <tr><td>@r.Step</td><td class="num">@Count(r.Count, r.Tilts ? "tilt" : "series", r.Tilts ? "tilts" : "series")</td><td>@r.Lane</td></tr> }
                         </tbody>
@@ -78,7 +81,7 @@
                 @if (shown.Discards.Count > 0)
                 {
                     <table class="impact-table">
-                        <thead><tr><th scope="col">Discards</th><th scope="col" class="num">Tasks</th><th scope="col">Lane</th></tr></thead>
+                        <thead><tr><th scope="col">Discards</th><th scope="col" class="num">Tasks</th><th scope="col">Queue</th></tr></thead>
                         <tbody>
                             @foreach (var d in shown.Discards) { <tr><td>@d.Task</td><td class="num">@d.Count.ToString("N0")</td><td>@d.Lane</td></tr> }
                         </tbody>
@@ -101,6 +104,7 @@
                 }
             </div>
         }
+        </RelayPopover>
     </div>
 }
 else
@@ -108,7 +112,7 @@ else
     var last = Setup.History.LastOrDefault();
     <div class="changes-bar" role="region" aria-label="Settings">
         <div class="row row1">
-            <span class="clean-line" id="changes-clean">All settings applied@(last != null ? $" · last change {Age(DateTime.UtcNow - last.At)}" + (string.IsNullOrEmpty(last.By) ? "" : $" by {last.By}") : "")</span>
+            <span class="clean-line" id="changes-clean">@("All settings applied")@if (last != null) { @($" · last change {Age(DateTime.UtcNow - last.At)} ")<WarpTomoAppliedBy Name="@last.By" /> }</span>
             @if (Setup.History.Count > 0) { <button class="link" @onclick="@(() => OnOpen.InvokeAsync(WarpTomoSetupPage.History))">Applied changes ›</button> }
             @if (primary != null)
             {
@@ -139,8 +143,14 @@ else
     private sealed record Pending(WarpTomoImpact Impact, string Label, SetupAction Action, bool Reestimate, int Version);
     private bool _details;
     private Pending _confirm;
+    // What the popover shows (the details or a confirm), what it showed when it last opened, and a close-and-open pending.
+    private static readonly object DetailsShown = new();
+    private object Shown => Setup.Draft == null || Setup.DraftProblem.Length > 0 ? null : _confirm ?? (_details ? DetailsShown : null);
+    private object _rendered, _openedFor;
+    private bool _reopen;
     private ElementReference _detailsRef;
     private bool _focus;
+    private readonly string _actionsId = $"changes-actions-{Guid.NewGuid():N}";
 
     protected override void OnParametersSet()
     {
@@ -149,6 +159,10 @@ else
     }
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
+        var rendered = _reopen ? null : Shown;
+        if (rendered != null && _rendered == null) _openedFor = rendered;
+        _rendered = rendered;
+        if (_reopen) { _reopen = false; StateHasChanged(); return; }
         if (!_focus) return;
         _focus = false;
         try { await _detailsRef.FocusAsync(); } catch (JSException) { }
@@ -174,6 +188,16 @@ else
         return c.Reestimate ? OnReestimate.InvokeAsync(c.Version) : OnAct.InvokeAsync((c.Action, c.Version));
     }
     private void Close() { _confirm = null; _details = false; }
+    /// <summary>
+    /// A click outside the popover, or Escape, closes it. A click on the bar's actions closes it too, but reaches the bar
+    /// first: when that click put a confirm in its place, the popover opens again with it.
+    /// </summary>
+    private void DetailsOpened(bool opened)
+    {
+        if (opened || Shown is not { } shown) return;
+        if (ReferenceEquals(shown, _openedFor)) Close();
+        else _reopen = _focus = true;
+    }
     private Task DetailsKey(KeyboardEventArgs e)
     {
         if (e.Key == "Escape") Close();

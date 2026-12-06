@@ -1,0 +1,13 @@
+@using Icons = Microsoft.FluentUI.AspNetCore.Components.Icons
+@* The job editor's reset button, here reverting a setting to its applied value. *@
+
+<FluentButton IconOnly="true" Appearance="ButtonAppearance.Transparent" Class="revert" Title="@Title" aria-label="@Label"
+              Style="height: 16px; min-height: 16px; min-width: 16px; width: 16px; padding: 0;" OnClick="OnClick">
+    <FluentIcon Value="@(new Icons.Filled.Size16.Backspace())" />
+</FluentButton>
+
+@code {
+    [Parameter, EditorRequired] public string Title { get; set; }
+    [Parameter, EditorRequired] public string Label { get; set; }
+    [Parameter] public EventCallback OnClick { get; set; }
+}
