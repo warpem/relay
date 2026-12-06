@@ -66,7 +66,7 @@
     <div class="pagination">
         <span>@(_matches.Count == 0 ? "0" : $"{View.PageIndex * View.PageSize + 1:N0}–{Math.Min((View.PageIndex + 1) * View.PageSize, _matches.Count):N0}") of @_matches.Count.ToString("N0")</span>
         <span class="toolbar-space"></span>
-        <label class="page-size"><span>Rows</span><FluentSelect TOption="string" TValue="string" Items="PageSizes" Width="76px" Value="@View.PageSize.ToString()" ValueChanged="ChangePageSize" aria-label="Rows per page" /></label>
+        <label class="page-size"><span>Rows</span><FluentSelect TOption="string" TValue="string" Items="PageSizes" Value="@View.PageSize.ToString()" ValueChanged="ChangePageSize" aria-label="Rows per page" /></label>
         <FluentButton Appearance="ButtonAppearance.Subtle" Disabled="@(View.PageIndex == 0)" OnClick="@(() => GoToPage(0))" Title="First page">«</FluentButton>
         <FluentButton Appearance="ButtonAppearance.Subtle" Disabled="@(View.PageIndex == 0)" OnClick="@(() => GoToPage(View.PageIndex - 1))" Title="Previous page">‹</FluentButton>
         <label class="page-number"><span>Page</span><FluentNumberInput TValue="int" Value="@(View.PageIndex + 1)" ValueChanged="@(value => GoToPage(value - 1))" Min="1" Max="@PageCount" StepButtons="NumberInputStepVisibility.Hidden" Style="width:64px" aria-label="Page number" /><span>of @PageCount.ToString("N0")</span></label>

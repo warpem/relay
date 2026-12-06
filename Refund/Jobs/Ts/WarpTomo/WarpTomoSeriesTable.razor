@@ -35,7 +35,7 @@
         <span>@($"{_pageIndex * _pageSize + 1:N0}–{Math.Min((_pageIndex + 1) * _pageSize, Rows.Count):N0}") of @Rows.Count.ToString("N0")</span>
         <span class="spacer"></span>
         <label class="page-size"><span>Rows</span>
-            <FluentSelect TOption="string" TValue="string" Items="@(PageSizes.Select(p => p.ToString()))" Width="76px" Value="@_pageSize.ToString()" ValueChanged="@(v => { if (int.TryParse(v, out int p)) { _pageIndex = _pageIndex * _pageSize / p; _pageSize = p; RefreshPage(); } })" aria-label="Rows per page" />
+            <FluentSelect TOption="string" TValue="string" Items="@(PageSizes.Select(p => p.ToString()))" Value="@_pageSize.ToString()" ValueChanged="@(v => { if (int.TryParse(v, out int p)) { _pageIndex = _pageIndex * _pageSize / p; _pageSize = p; RefreshPage(); } })" aria-label="Rows per page" />
         </label>
         <FluentButton Appearance="ButtonAppearance.Subtle" Disabled="@(_pageIndex == 0)" OnClick="@(() => GoTo(0))" Title="First page">«</FluentButton>
         <FluentButton Appearance="ButtonAppearance.Subtle" Disabled="@(_pageIndex == 0)" OnClick="@(() => GoTo(_pageIndex - 1))" Title="Previous page">‹</FluentButton>
