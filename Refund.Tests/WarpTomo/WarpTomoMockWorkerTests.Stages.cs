@@ -218,14 +218,15 @@ public sealed partial class WarpTomoMockWorkerTests
         // The first member was aligned again with the axis fixed.
         Assert.True(f.Session.Series.Single(s => s.Name == "flipped1").AlignedAt > first.AlignedAt);
 
-        // The defocus handedness was estimated from each member's alignment with that axis fixed, in a folder of its own.
+        // The defocus handedness was estimated with the axis, from each member's searched alignment, in a folder of its own.
         var handInputs = Directory.GetDirectories(Path.Combine(f.Identity.SessionDirectory, "checkpoint"), "defocus-handedness-0-*").Single();
         Assert.Equal(["flipped1.xml", "flipped2.xml"], Directory.GetFiles(handInputs).Select(Path.GetFileName).Order());
         Assert.All(["flipped1", "flipped2"], name =>
         {
             var input = new TiltSeries(Path.Combine(handInputs, name + ".tomostar"));
             Assert.Equal(name, input.RootName);
-            Assert.All(input.TiltAxisAngles, a => Assert.Equal((float)settled.AxisDegrees!.Value, a, 1e-3f));
+            double searched = settled.State.AxisMembers.Single(m => m.Series == name).AxisDegrees!.Value;
+            Assert.All(input.TiltAxisAngles, a => Assert.Equal((float)searched, a, 1e-3f));
             Assert.Null(input.OptionsCTF);
         });
 

@@ -1,14 +1,11 @@
 @using Refund.Services.WarpTomo
-@* Series › Alignment: the alignment's residual and axis offsets per tilt, the series' place in the tilt axis & defocus
-   handedness checkpoint, and MissAlignment's failed steps and per-tilt changes. *@
+@* Series › Alignment: the alignment's residual and axis offsets per tilt, and MissAlignment's failed steps and per-tilt
+   changes. *@
 
 @{
     var align = WarpTomoText.Status(Series, "align");
     var miss = WarpTomoText.Status(Series, "miss");
     var tilts = Evidence.Alignment;
-    var checkpoint = Session.Checkpoint;
-    var state = checkpoint.State;
-    bool member = state.Members.Contains(Series.Name);
     var range = WarpTomoSeriesDetailModel.AngleRange(Series.Tilts.Select(t => (double)t.AngleDegrees));
 }
 
@@ -31,40 +28,6 @@
                           Reading="@Read(residuals, "0.00", "nm")" Empty="@(tilts == null ? WarpTomoSeriesDetailModel.Waiting(align, "alignment") : "No residuals: the aligner's log has none per view")" />
         <WarpTomoTiltPlot Label="Axis offset per tilt" Unit="Å" Sets="shifts" Keys="WarpTomoSeriesDetailModel.XyKeys" Include="0" Height="110" XMin="-range" XMax="range" Selected="_selected" OnSelect="@(i => _selected = i)"
                           Reading="@(tilts == null ? null : WarpTomoSeriesDetailModel.XyReading(shifts, _selected))" Empty="@WarpTomoSeriesDetailModel.Waiting(align, "alignment")" Class="xy-plot" />
-
-        <div class="minor-head">
-            <WarpTomoSubTabHead Title="Tilt axis & defocus handedness" Pages="@([WarpTomoSetupPage.Checkpoint])" OpenSetup="OpenSetup">
-                @CheckpointLine(checkpoint, member)
-            </WarpTomoSubTabHead>
-        </div>
-        @if (state.Members.Count > 0)
-        {
-            var hands = state.Handedness?.Members ?? [];
-            <div class="table-scroll">
-                <table class="member-table">
-                    <thead><tr><th>Member</th><th>Axis (°)</th><th>Δ consensus (°)</th><th>Handedness k</th></tr></thead>
-                    <tbody>
-                        @foreach (string name in state.Members)
-                        {
-                            var axis = state.AxisMembers.FirstOrDefault(a => a.Series == name);
-                            var hand = hands.FirstOrDefault(h => h.Series == name);
-                            var other = Session.Series.FirstOrDefault(s => s.Name == name);
-                            <tr class="@(name == Series.Name ? "this-series" : null)">
-                                <td><button class="series-link" disabled="@(other == null || name == Series.Name)" @onclick="@(() => OnSelectSeries.InvokeAsync(other.Number))">@(other != null ? $"#{other.Number} " : "")@name</button>@if (state.ChangedMembers.Contains(name)) { <span class="muted"> · changed since</span> }</td>
-                                <td title="@axis?.MissingReason">@(axis?.AxisDegrees is { } a ? a.ToString("0.00;−0.00") : "—")</td>
-                                <td>@(axis?.DeviationDegrees is { } d ? d.ToString("+0.00;−0.00;0.00") : "—")</td>
-                                <td title="@hand?.MissingReason">@(hand?.Slope is { } k ? k.ToString("+0.000;−0.000;0.000") : "—")</td>
-                            </tr>
-                        }
-                    </tbody>
-                    @if (state.AxisDegrees != null || state.Handedness?.Slope != null)
-                    {
-                        <tfoot><tr><td>Consensus</td><td>@(state.AxisDegrees?.ToString("0.00;−0.00") ?? "—")</td><td></td>
-                            <td>@(state.Handedness?.Slope is { } k ? $"{k:+0.000;−0.000;0.000}" : "—")@if (state.Handedness?.SlopeStandardError is { } se) { <span class="muted"> ± @se.ToString("0.000")</span> } · @WarpTomoSetupModel.HandednessText(state.Handedness?.Flipped)</td></tr></tfoot>
-                    }
-                </table>
-            </div>
-        }
     </section>
 
     <section class="block" aria-label="MissAlignment">
@@ -93,34 +56,13 @@
 </div>
 
 @code {
-    [Parameter, EditorRequired] public WarpTomoSession Session { get; set; }
     [Parameter, EditorRequired] public WarpTomoSeries Series { get; set; }
     [Parameter, EditorRequired] public WarpTomoSeriesEvidence Evidence { get; set; }
     [Parameter] public EventCallback<WarpTomoSetupPage> OpenSetup { get; set; }
-    /// <summary>Opens another series by number.</summary>
-    [Parameter] public EventCallback<int?> OnSelectSeries { get; set; }
 
     private int? _selected, _missSelected;
 
     private string Read(IReadOnlyList<WarpTomoTiltPlot.Set> sets, string format, string unit) => Read(sets, format, unit, _selected);
     private static string Read(IReadOnlyList<WarpTomoTiltPlot.Set> sets, string format, string unit, int? selected) =>
         sets.SelectMany(s => s.Points).FirstOrDefault(p => p.Key == selected) is { Y: { } v } p ? $"{WarpTomoSeriesDetailModel.Angle(p.X)} · {v.ToString(format)} {unit}" : null;
-
-    /// <summary>"Member 2 of 5 · its axis −85.31°, k +0.041 · settled · consensus −85.43°, not flipped", or the series' place outside the members.</summary>
-    private string CheckpointLine(WarpTomoCheckpointStatus c, bool member)
-    {
-        var parts = new List<string>();
-        if (c.Phase == WarpTomoCheckpointPhase.Manual) parts.Add("Known from the settings");
-        else if (!member) parts.Add("Not a member");
-        else
-        {
-            parts.Add($"Member {c.State.Members.ToList().IndexOf(Series.Name) + 1} of {c.State.Members.Count}");
-            var own = c.State.AxisMembers.FirstOrDefault(a => a.Series == Series.Name)?.AxisDegrees;
-            var k = c.State.Handedness?.Members.FirstOrDefault(h => h.Series == Series.Name)?.Slope;
-            if (own != null || k != null) parts.Add(string.Join(", ", new[] { own is { } a ? $"its axis {a:0.00;−0.00}°" : null, k is { } kk ? $"k {kk:+0.000;−0.000;0.000}" : null }.Where(x => x != null)));
-        }
-        if (c.Phase != WarpTomoCheckpointPhase.Manual) parts.Add(WarpTomoSetupModel.PhaseText(c));
-        if (c.AxisDegrees is { } axis) parts.Add($"{(c.Phase == WarpTomoCheckpointPhase.Manual ? "axis" : "consensus")} {axis:0.00;−0.00}°, {WarpTomoSetupModel.HandednessText(c.Flipped)}");
-        return string.Join(" · ", parts);
-    }
 }

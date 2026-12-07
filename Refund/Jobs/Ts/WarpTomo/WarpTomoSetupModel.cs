@@ -350,11 +350,14 @@ public static class WarpTomoSetupModel
         WarpTomoCheckpointPhase.NeedsInput or WarpTomoCheckpointPhase.Estimating => "amberoutline",
         _ => "collecting"
     };
-    /// <summary>The checkpoint's phase in words, as the header and the checkpoint page show it.</summary>
+    /// <summary>
+    /// The checkpoint's phase in words, as the header and the checkpoint page show it: while collecting, which estimate its
+    /// members are aligned for, the tilt axis' searched alignments first.
+    /// </summary>
     public static string PhaseText(WarpTomoCheckpointStatus c) => c.Phase switch
     {
         WarpTomoCheckpointPhase.Manual => "known from the settings",
-        WarpTomoCheckpointPhase.Collecting => $"collecting {c.Collected:N0} of {c.Needed:N0}",
+        WarpTomoCheckpointPhase.Collecting => $"{(c.AxisDegrees == null ? "tilt axis" : "defocus handedness")}: {c.Collected:N0} of {c.Needed:N0} aligned",
         WarpTomoCheckpointPhase.Estimating => "estimating",
         WarpTomoCheckpointPhase.Settled when c.HandednessStale => "defocus handedness re-estimating",
         WarpTomoCheckpointPhase.Settled => "settled",

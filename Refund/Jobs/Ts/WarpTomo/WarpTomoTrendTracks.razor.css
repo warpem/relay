@@ -6,17 +6,13 @@
 .track-reading { margin-left: auto; font-size: var(--w-text-s); color: var(--colorNeutralForeground2); overflow-wrap: anywhere; }
 
 .plot-frame { position: relative; display: flex; height: var(--track-h, 46px); }
-.tracks.fill { flex: 1 1 auto; }
-.tracks.fill .trend-track { flex: 1 1 0; display: flex; flex-direction: column; }
-.tracks.fill .plot-frame { flex: 1 1 auto; height: auto; min-height: var(--plot-min, 46px); }
-/* The SVG must not size its frame: a one-slot viewBox would make it 100 times taller than wide. */
-.tracks.fill .plot { position: absolute; top: 0; bottom: 0; left: var(--axis-width); width: calc(100% - var(--axis-width)); height: 100%; }
 .y-axis { position: relative; width: var(--axis-width); flex: none; }
 .y-axis span { position: absolute; right: 5px; transform: translateY(-50%); font-size: calc(var(--w-text-s) - 2px); line-height: 10px; color: var(--w-muted); white-space: nowrap; }
 .plot { flex: 1; min-width: 0; height: 100%; display: block; overflow: visible; }
 .grid { stroke: var(--colorNeutralForeground3); stroke-opacity: .3; stroke-width: 1px; vector-effect: non-scaling-stroke; }
 .dots { fill: none; stroke-width: var(--dot); stroke-linecap: round; vector-effect: non-scaling-stroke; }
 .failed { stroke: #d94a4a; stroke-width: 2px; stroke-opacity: .8; vector-effect: non-scaling-stroke; }
+.warned-no-value { stroke-width: 2px; vector-effect: non-scaling-stroke; }
 .hit { fill: transparent; cursor: pointer; }
 .hit.inert { cursor: default; }
 .hit:hover { fill: var(--colorNeutralForeground1); fill-opacity: .06; }

@@ -105,7 +105,6 @@ public sealed partial class WarpTomoSession
         SeriesTask s => StepOf(s.Stages[0].Stage),
         MatchTask => "match",
         ExportTask => "export",
-        HandTask => "handedness",
         _ => "training"
     };
     /// <summary>Under the lock: what a worker's task makes, with the series or tilt it makes it of; of a series task, the stage it is in.</summary>

@@ -192,7 +192,7 @@ async function setupWhileRunning() {
     console.log(`PASS: Re-estimate asks: ${(await confirm.locator('.impact').innerText()).trim()}`);
     await button(confirm, 'Cancel').click();
     await confirm.waitFor({ state: 'detached' });
-    assert.match(await page.locator('#checkpoint-phase').innerText(), /^(collecting \d+ of \d+|estimating|settled|defocus handedness re-estimating|known from the settings)$/);
+    assert.match(await page.locator('#checkpoint-phase').innerText(), /^((tilt axis|defocus handedness): \d+ of \d+ aligned|estimating|settled|defocus handedness re-estimating|known from the settings)$/);
 
     await rail('Lanes');
     await page.locator('.lanes-table').waitFor();

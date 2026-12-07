@@ -56,8 +56,6 @@ public sealed partial class WarpTomoSession
         int Model = 0, string ModelFile = "", bool Redenoise = false) : LaneTask;
     /// <summary>The files a series task's stages leave, which the session checks for; the denoised ones are its version's, "" without denoising.</summary>
     internal sealed record SeriesOutputs(string MissResult, string Tomogram, string[] Halves, string Thumbnail, string DenoisedTomogram, string DenoisedThumbnail);
-    /// <summary>The checkpoint's defocus handedness estimate, for one restart of it and its members' data.</summary>
-    internal sealed record HandTask(int Generation, ulong Inputs, string Output, IReadOnlyList<string> Members) : LaneTask;
 
     /// <summary>
     /// What a series' stage keys take besides the settings: its import's key, the tilt axis (fixed, or where its search
@@ -80,7 +78,7 @@ public sealed partial class WarpTomoSession
     /// <summary>MissAlignment's models work on stacks of about 10 Å/px: the stacks it prepares are at least that coarse.</summary>
     internal const decimal MissStackMinAngstrom = 10;
     internal const string AreTomo2Executable = "AreTomo2", AreTomo3Executable = "AreTomo3", MissAlignmentExecutable = "miss-alignment";
-    private const int SeriesTaskSeconds = 4 * 3600, HandTaskSeconds = 15 * 60;
+    private const int SeriesTaskSeconds = 4 * 3600;
     /// <summary>How long after a file-system error a series stage is made again.</summary>
     internal TimeSpan StageRetryInterval { get; set; } = TimeSpan.FromSeconds(60);
 
@@ -285,18 +283,17 @@ public sealed partial class WarpTomoSession
     };
     /// <summary>The lane a stage runs on: a tilt's (<see cref="TiltStages"/>) on Live; "" for the import, which the session makes itself.</summary>
     internal static string RunsOn(string stage, bool tilts = false) => tilts ? Live : stage == "import" ? "" : StageLane(stage).Lane;
-    /// <summary>The lanes of the checkpoint's defocus handedness estimate and of denoiser training.</summary>
-    private const string HandLane = Live, TrainingLane = Denoiser;
+    /// <summary>The lane of denoiser training.</summary>
+    private const string TrainingLane = Denoiser;
     /// <summary>
     /// What <paramref name="lane"/> runs with <paramref name="settings"/>, as its workers' popover lists it: the steps of
-    /// its stages that are on, in pipeline order, then the defocus handedness estimate or denoiser training it makes.
+    /// its stages that are on, in pipeline order, then the denoiser training it makes.
     /// </summary>
     public static string LaneRuns(WarpTomoSettings settings, string lane)
     {
         var on = SeriesChain(settings).Order;
         var steps = Steps.Where(step => step.Key == "tilts" ? RunsOn("", tilts: true) == lane : step.Stages.Any(stage => on.Contains(stage) && RunsOn(stage) == lane))
             .Select(step => step.Name).ToList();
-        if (lane == HandLane) steps.Add(TaskName("handedness"));
         if (lane == TrainingLane && settings.Denoising.Enabled) steps.Add(TaskName("training"));
         return string.Join(", ", steps);
     }
@@ -370,7 +367,7 @@ public sealed partial class WarpTomoSession
 
     /// <summary>
     /// Issues the next batch of each imported series with pending stages, oldest import first, while its lane has room;
-    /// and the checkpoint's defocus handedness estimate once it is due. A batch's stages and those made from them are
+    /// and makes the checkpoint's defocus handedness estimate once it is due. A batch's stages and those made from them are
     /// forgotten as it is planned, since outside the lock its metadata is put back to its input's snapshot and the
     /// files its stages make are deleted, so that only the batch's own results are taken. A snapshot that is gone or
     /// unreadable makes that stage and those after it anew; a file-system error is tried again later. Re-denoising with
@@ -416,7 +413,7 @@ public sealed partial class WarpTomoSession
                 if (stages.Contains("reconstruct")) { s.TomogramPath = ""; s.Halves = null; }
                 if (stages.Contains("reconstruct") || stages.Contains("thumbnail")) s.ThumbnailPath = "";
             }
-            if (_handDue is { } due && !_dispatchers[HandLane].InFlight.Values.Any(t => t is HandTask))
+            if (_handDue is { } due)
             {
                 hand = due; generation = _checkpoint.Generation;
                 handMembers = due.Members.Select(name => _series.First(x => x.Name == name)).Select(x => (x, x.Completed["import"])).ToArray();
@@ -505,14 +502,14 @@ public sealed partial class WarpTomoSession
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { failed.Add((plan, "The series' files could not be prepared: " + ex.Message, true)); }
             catch (Exception ex) when (ex is not OperationCanceledException) { failed.Add((plan, ex.Message, false)); }
         }
-        TaskItem handItem = null;
+        DefocusHandEstimate handEstimate = null; string handError = null;
         if (hand is { } h)
         {
             string output = HandOutputPath(generation, h.Inputs), inputs = HandName(generation, h.Inputs);
             try
             {
-                // Each member's alignment with the axis fixed as it was made, whatever its later stages wrote since, under the
-                // member's own name, which the estimate takes as the series'.
+                // Each member's alignment as it was made, whatever its later stages wrote since, under the member's own name,
+                // which the estimate takes as the series'.
                 if (Directory.Exists(inputs)) Directory.Delete(inputs, true);
                 Directory.CreateDirectory(inputs); DeleteFile(output);
                 var members = new List<string>();
@@ -524,15 +521,13 @@ public sealed partial class WarpTomoSession
                 }
                 if (members.Count == h.Members.Length)
                 {
-                    handItem = new TaskItem
-                    {
-                        TaskId = $"{_runId}-checkpoint-{generation}-{Guid.NewGuid():N}", Stage = "handedness", RequiresGpu = false, MaxRuntimeSeconds = HandTaskSeconds,
-                        Main = [WorkerCommands.EstimateDefocusHand([.. members], ImportDimensions(settings), output)]
-                    };
-                    handItem.ComputeInitFingerprint();
+                    var volume = ImportDimensions(settings); var measure = MeasureDefocusHand;
+                    handEstimate = DefocusHandEstimate.FromSeriesFiles(members, Identity.SpaceDirectory, (series, movies) => measure(series, movies, volume));
+                    handEstimate.Save(output);
                 }
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { _logger.Warning(ex, "Warp Tomo could not prepare the defocus handedness estimate"); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { handEstimate = null; _logger.Warning(ex, "Warp Tomo could not read the defocus handedness estimate's inputs"); }
+            catch (Exception ex) when (ex is not OperationCanceledException) { handEstimate = null; handError = "The defocus handedness estimate failed: " + ex.Message; }
         }
         lock (_sync)
         {
@@ -556,8 +551,8 @@ public sealed partial class WarpTomoSession
                 _dispatchers[plan.Lane].Enqueue(item, task);
                 s.ActiveStage = string.Join(" → ", plan.Stages.Select(StageName).Distinct());
             }
-            if (handItem != null && hand is { } issued && _handDue is { } due && due.Inputs == issued.Inputs && _checkpoint.Generation == generation)
-                _dispatchers[HandLane].Enqueue(handItem, new HandTask(generation, issued.Inputs, HandOutputPath(generation, issued.Inputs), issued.Members));
+            if ((handEstimate != null || handError != null) && hand is { } made && _handDue is { } due && due.Inputs == made.Inputs && _checkpoint.Generation == generation)
+                ApplyHandedness(made.Inputs, made.Members, handEstimate, handError);
             DecideSeries(now);
         }
     }
@@ -586,7 +581,7 @@ public sealed partial class WarpTomoSession
         foreach (var dispatcher in _dispatchers.Values)
         {
             KeyValuePair<string, LaneTask>[] pending;
-            lock (_sync) pending = dispatcher.InFlight.Where(p => p.Value is SeriesTask or HandTask or TrainTask or MatchTask or ExportTask).ToArray();
+            lock (_sync) pending = dispatcher.InFlight.Where(p => p.Value is SeriesTask or TrainTask or MatchTask or ExportTask).ToArray();
             foreach (var (id, task, success, record, unreadable, recordFile) in dispatcher.Collect(pending, 16, token))
             {
                 bool current; int taken = 0;
@@ -604,19 +599,12 @@ public sealed partial class WarpTomoSession
                 }
                 int finished = success ? int.MaxValue : record?.CompletedCommands ?? 0;
                 string error = success ? null : unreadable != null ? "The worker's record of the failed task cannot be read: " + unreadable.Message : record?.Error ?? "Worker task exhausted retries.";
-                List<StageOutcome> outcomes = null; DefocusHandEstimate estimate = null; MatchOutcome match = null; ExportOutcome export = null;
+                List<StageOutcome> outcomes = null; MatchOutcome match = null; ExportOutcome export = null;
                 if (task is SeriesTask series) outcomes = ReadSeriesStages(series, taken, finished, error);
                 if (current && task is MatchTask matching) match = ReadMatch(matching, error);
                 if (current && task is ExportTask exporting) export = ReadExport(exporting, error);
                 // A denoising left out names none of its version's files.
                 if (task is SeriesTask { Model: > 0 } stale && Array.FindIndex(stale.Stages, x => x.Stage == "denoise") >= taken) DeleteDenoised(stale);
-                if (task is HandTask hand && error == null)
-                    try
-                    {
-                        estimate = DefocusHandEstimate.Load(hand.Output) ?? throw new InvalidDataException("The estimate is empty.");
-                        if (estimate.Members?.Count != hand.Members.Count) throw new InvalidDataException($"The estimate does not list its {hand.Members.Count:N0} members.");
-                    }
-                    catch (Exception ex) when (ex is not OperationCanceledException) { error = "The defocus handedness estimate cannot be read: " + ex.Message; }
                 bool transient = false;
                 if (task is TrainTask train)
                 {
@@ -629,7 +617,6 @@ public sealed partial class WarpTomoSession
                     {
                         bool redone = _redone.ContainsKey(task);
                         if (task is SeriesTask st) ApplySeriesStages(st, outcomes);
-                        else if (task is HandTask h) ApplyHandedness(h, estimate, error);
                         else if (task is TrainTask t) TakeTraining(t, error, transient);
                         else if (task is MatchTask m) ApplyMatch(m, redone ? null : match);
                         else if (task is ExportTask e) ApplyExport(e, redone ? null : export);

@@ -1,15 +1,15 @@
-/* The map across; tilt trends beside series trends, ending level; the lanes across as cards side by side; the timeline
+/* The map across; tilt trends beside series trends, with plots of one height; the lanes across as cards side by side; the timeline
    across. Wall displays: tilts | series | lanes. Narrow: one column. Before the first start: the map, then the lanes. */
 
 .overview {
-    --track-h: 46px; --tilt-track-h: 72px;
+    --track-h: 46px;
     display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
     grid-template-areas: "map map" "tilts series" "lanes lanes" "timeline timeline";
     align-items: start;
 }
 .overview > ::deep section { min-width: 0; padding: var(--w-space); }
 .overview ::deep .pipeline-map { grid-area: map; border-bottom: 1px solid var(--w-rule); }
-.tilt-trends { grid-area: tilts; border-right: 1px solid var(--w-rule); align-self: stretch; display: flex; flex-direction: column; }
+.tilt-trends { grid-area: tilts; border-right: 1px solid var(--w-rule); align-self: stretch; }
 .series-trends { grid-area: series; align-self: stretch; }
 .overview ::deep .lanes-panel { grid-area: lanes; border-top: 1px solid var(--w-rule); align-self: stretch; }
 .overview ::deep .lanes-panel .lane-list { flex-direction: row; flex-wrap: wrap; align-items: stretch; }
@@ -25,7 +25,7 @@
 .overview.not-started ::deep .lanes-panel { border-top: 0; }
 
 @container (min-width: 2000px) {
-    .overview:not(.not-started) { grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) minmax(0, 1fr); grid-template-areas: "map map map" "tilts series lanes" "timeline timeline timeline"; --track-h: 58px; --tilt-track-h: 120px; }
+    .overview:not(.not-started) { grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) minmax(0, 1fr); grid-template-areas: "map map map" "tilts series lanes" "timeline timeline timeline"; --track-h: 58px; }
     .overview:not(.not-started) ::deep .lanes-panel { border-top: 0; border-left: 1px solid var(--w-rule); }
     .overview:not(.not-started) ::deep .lanes-panel .lane-list { flex-direction: column; }
 }

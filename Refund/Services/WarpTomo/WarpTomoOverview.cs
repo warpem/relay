@@ -84,7 +84,9 @@ public enum WarpTomoPointMark
     /// <summary>An excluded series' result where exclusion takes it out of the totals: drawn apart, not counted.</summary>
     Excluded,
     /// <summary>The stage failed: a red mark, no value.</summary>
-    Failed
+    Failed,
+    /// <summary>Done with a warning that left no value (MissAlignment's own failure): a mark in the warning colour, not counted.</summary>
+    WarnedNoValue
 }
 
 /// <summary>
@@ -97,7 +99,7 @@ public readonly record struct WarpTomoTrendPoint(string Label, double? Value, Wa
 /// One metric over the session in acquisition order. <see cref="Median"/> is over the current points only (null without
 /// any); <see cref="Latest"/> is the newest current point's index. The other counts say what the median leaves out.
 /// </summary>
-public sealed record WarpTomoTrack(string Metric, IReadOnlyList<WarpTomoTrendPoint> Points, double? Median, int Counted, int Stale, int Failed, int Excluded, int? Latest)
+public sealed record WarpTomoTrack(string Metric, IReadOnlyList<WarpTomoTrendPoint> Points, double? Median, int Counted, int Stale, int Failed, int Excluded, int WarnedNoValue, int? Latest)
 {
     public double? LatestValue => Latest is { } i ? Points[i].Value : null;
 }
@@ -105,7 +107,7 @@ public sealed record WarpTomoTrack(string Metric, IReadOnlyList<WarpTomoTrendPoi
 /// <summary>The tilt trends over the newest <see cref="Last"/> tilt movies (null: all), from the tilt at <see cref="First"/>.</summary>
 public sealed record WarpTomoTiltWindow(int? Last, int First, WarpTomoTrack Motion, WarpTomoTrack Ctf);
 
-/// <summary>A lane's queue: the tasks no worker has claimed, by step ("handedness" and "training" for the checkpoint's and the denoiser's).</summary>
+/// <summary>A lane's queue: the tasks no worker has claimed, by step ("training" for the denoiser's).</summary>
 public sealed record WarpTomoQueuedStep(string Step, int Tasks);
 
 /// <summary>
@@ -179,12 +181,14 @@ public sealed record WarpTomoOverview(bool EverStarted, DateTime At, IReadOnlyLi
 
     /// <summary>
     /// How a result is drawn, by the status of the step that made it: done (with a warning) is current; failed is a red
-    /// mark whatever value is left; a value under any other status is kept from before.
+    /// mark whatever value is left, and done with a warning but without a value a mark in the warning colour; a value
+    /// under any other status is kept from before.
     /// </summary>
     internal static WarpTomoPointMark Mark(WarpTomoStageStatus status, double? value) => status switch
     {
         WarpTomoStageStatus.Failed => WarpTomoPointMark.Failed,
         WarpTomoStageStatus.Off => WarpTomoPointMark.None,
+        WarpTomoStageStatus.DoneWithWarning when value is not { } w || !double.IsFinite(w) => WarpTomoPointMark.WarnedNoValue,
         _ when value is not { } v || !double.IsFinite(v) => WarpTomoPointMark.None,
         WarpTomoStageStatus.Done => WarpTomoPointMark.Current,
         WarpTomoStageStatus.DoneWithWarning => WarpTomoPointMark.Warned,
@@ -200,12 +204,12 @@ public sealed record WarpTomoOverview(bool EverStarted, DateTime At, IReadOnlyLi
             var (label, value, status, excluded, series) = inputs[i];
             var mark = Mark(status, value);
             if (excludedApart && excluded && mark is WarpTomoPointMark.Current or WarpTomoPointMark.Warned or WarpTomoPointMark.Stale) mark = WarpTomoPointMark.Excluded;
-            points[i] = new(label, mark is WarpTomoPointMark.None or WarpTomoPointMark.Failed ? null : value, mark, status, series);
+            points[i] = new(label, mark is WarpTomoPointMark.None or WarpTomoPointMark.Failed or WarpTomoPointMark.WarnedNoValue ? null : value, mark, status, series);
         }
         var counted = points.Where(Counts).Select(p => p.Value!.Value).ToArray();
         int latest = Array.FindLastIndex(points, Counts);
         return new(metric, points, Median(counted), counted.Length, points.Count(p => p.Mark == WarpTomoPointMark.Stale), points.Count(p => p.Mark == WarpTomoPointMark.Failed),
-            points.Count(p => p.Mark == WarpTomoPointMark.Excluded), latest < 0 ? null : latest);
+            points.Count(p => p.Mark == WarpTomoPointMark.Excluded), points.Count(p => p.Mark == WarpTomoPointMark.WarnedNoValue), latest < 0 ? null : latest);
     }
     private static bool Counts(WarpTomoTrendPoint p) => p.Mark is WarpTomoPointMark.Current or WarpTomoPointMark.Warned;
 
@@ -322,7 +326,7 @@ public sealed record WarpTomoOverview(bool EverStarted, DateTime At, IReadOnlyLi
     /// </summary>
     internal static WarpTomoLaneLoad LaneLoad(string lane, IReadOnlyCollection<(string Step, string Series, string Label, bool Claimed, TimeSpan Waited)> tasks, IEnumerable<string> due)
     {
-        var order = WarpTomoSession.Steps.Select(s => s.Key).Concat(["handedness", "training"]).ToList();
+        var order = WarpTomoSession.Steps.Select(s => s.Key).Append("training").ToList();
         var queued = tasks.Where(t => !t.Claimed).GroupBy(t => t.Step).OrderBy(g => order.IndexOf(g.Key)).Select(g => new WarpTomoQueuedStep(g.Key, g.Count())).ToArray();
         var running = tasks.Where(t => t.Claimed).Select(t => t.Label).ToArray();
         var made = tasks.Where(t => t.Claimed && t.Series != null).Select(t => t.Series).ToHashSet(StringComparer.Ordinal);

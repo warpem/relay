@@ -177,7 +177,7 @@
                                      Commands="Commands" Run="Run" OpenSetup="OpenSetup" Busy="Busy" Running="Running" />
                 break;
             case "alignment":
-                <WarpTomoSeriesAlignment @key="Series.Name" Session="Session" Series="Series" Evidence="_evidence" OpenSetup="OpenSetup" OnSelectSeries="OnSelect" />
+                <WarpTomoSeriesAlignment @key="Series.Name" Series="Series" Evidence="_evidence" OpenSetup="OpenSetup" />
                 break;
             case "tsctf":
                 <WarpTomoSeriesCtf @key="Series.Name" Session="Session" Series="Series" Evidence="_evidence" Movies="_movies" Revision="@_evidenceKey" OpenSetup="OpenSetup" />

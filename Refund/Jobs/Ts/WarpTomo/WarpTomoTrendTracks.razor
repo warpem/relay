@@ -2,7 +2,7 @@
 @* Tracks on one shared x axis: name and unit, the reading, the dots over three gridlines with their labels, a red mark
    per failed point; each column opens its series. *@
 
-<div class="tracks @(Fill ? "fill" : null)" style="--dot: @(WarpTomoTrendPlot.F(Dot))px; --plot-min: @Height">
+<div class="tracks" style="--dot: @(WarpTomoTrendPlot.F(Dot))px">
     @foreach (var plot in Plots)
     {
         int count = Math.Max(1, plot.Track.Points.Count);
@@ -11,7 +11,7 @@
                 <span class="metric-name">@plot.Metric.Label <span class="unit">(@plot.Metric.Unit)</span></span>
                 @if (plot.Reading != null) { <span class="track-reading" title="@plot.ReadingTitle">@plot.Reading</span> }
             </div>
-            <div class="plot-frame" style="@(Fill ? null : $"height: {Height}")">
+            <div class="plot-frame">
                 <div class="y-axis" aria-hidden="true">
                     <span style="top: 8%">@plot.AxisLabel(1)</span>
                     <span style="top: 50%">@plot.AxisLabel(0.5)</span>
@@ -24,6 +24,10 @@
                     @foreach (int i in plot.Failed)
                     {
                         <line class="failed" data-index="@i" x1="@WarpTomoTrendPlot.F(i + 0.5)" x2="@WarpTomoTrendPlot.F(i + 0.5)" y1="2" y2="98" />
+                    }
+                    @foreach (int i in plot.WarnedNoValue)
+                    {
+                        <line class="warned-no-value" data-index="@i" x1="@WarpTomoTrendPlot.F(i + 0.5)" x2="@WarpTomoTrendPlot.F(i + 0.5)" y1="2" y2="98" style="stroke: @WarpTomoOverviewText.WarnedColor" />
                     }
                     @foreach (var (color, path) in plot.Paths)
                     {
@@ -47,10 +51,6 @@
     [Parameter] public IReadOnlyList<WarpTomoTrendColumn> Columns { get; set; } = [];
     /// <summary>Dot diameter in px.</summary>
     [Parameter] public double Dot { get; set; } = 7;
-    /// <summary>A plot's CSS height (its least height with <see cref="Fill"/>).</summary>
-    [Parameter] public string Height { get; set; } = "var(--track-h, 46px)";
-    /// <summary>The tracks share the height their section is given.</summary>
-    [Parameter] public bool Fill { get; set; }
     [Parameter] public EventCallback<int> OpenSeries { get; set; }
     [Parameter] public string AxisStart { get; set; }
     [Parameter] public string AxisLabel { get; set; }

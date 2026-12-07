@@ -55,6 +55,15 @@ public sealed partial class WarpTomoSession
         c.Handedness = null; c.HandednessError = ""; c.HandednessErrorInputs = null; c.EstimatedUnder = null; c.ChangedMembers = [];
     }
 
+    /// <summary>
+    /// Under the lock: the series has an alignment from its current import and alignment settings, the searched one or one
+    /// with the checkpoint's axis fixed.
+    /// </summary>
+    private bool AlignedFromImport(WarpTomoSeries s, WarpTomoSettings settings) =>
+        s.State == WarpTomoSeriesState.Imported && s.Completed.TryGetValue("align", out ulong made) && _keyInputs.TryGetValue(s, out var x)
+        && (s.StageKeys.TryGetValue("align", out ulong now) && made == now
+            || made == StageKeyOf(settings, "align", x with { FixedAxisDegrees = null }, s.StageKeys));
+
     private static bool KnownAxis(WarpTomoCheckpoint cp) => cp.TiltAxis == WarpTomoAxisSource.Known;
     private static bool KnownHandedness(WarpTomoCheckpoint cp) => cp.DefocusHandedness != WarpTomoHandedness.Estimate;
     /// <summary>The members the tilt axis is estimated from; none when the settings know it.</summary>
@@ -161,14 +170,15 @@ public sealed partial class WarpTomoSession
 
         bool handStale = !knownHand && flipped == null && c.Handedness is { Flipped: not null } previous && previous.Inputs != handInputs;
         bool handFailed = !knownHand && c.HandednessErrorInputs == handInputs && c.Handedness?.Inputs != handInputs;
-        _handDue = handNeeded > 0 && Axis() != null && c.Handedness?.Inputs != handInputs && !handFailed
-            && Aligned(handSeries, handNeeded) && handSeries.All(s => s.HandKey != null) ? (handInputs, handSeries.Select(s => s.Name).ToArray()) : null;
+        // The defocus handedness takes each member's alignment from its current import, the searched one the axis is
+        // estimated from or one with the axis fixed, so it is estimated as soon as its members are aligned.
+        bool HandAligned(WarpTomoSeries s) => AlignedFromImport(s, settings);
+        _handDue = handNeeded > 0 && c.Handedness?.Inputs != handInputs && !handFailed && handSeries.Length >= handNeeded
+            && handSeries.All(s => HandAligned(s) && s.HandKey != null) ? (handInputs, handSeries.Select(s => s.Name).ToArray()) : null;
 
-        // The axis' members are collected first, then the handedness': a member is collected once its alignment is in, the
-        // searched one the axis was estimated from, then the one with it fixed.
-        var (collecting, target) = Axis() == null ? (axisSeries, axisNeeded) : (handSeries, handNeeded);
-        int collected = collecting.Count(s => s.State == WarpTomoSeriesState.Imported
-            && (CurrentStage(s, "align") || !knownAxis && c.AxisDegrees != null && c.AxisMembers.Any(m => m.Series == s.Name)));
+        // The axis' members are collected while it is searched, then the defocus handedness' members.
+        int target = Axis() == null ? axisNeeded : handNeeded;
+        int collected = Axis() == null ? axisSeries.Count(s => s.State == WarpTomoSeriesState.Imported && CurrentStage(s, "align")) : handSeries.Count(HandAligned);
         bool holds = Axis() == null || flipped == null;
         var (phase, problem) = needed == 0 ? (WarpTomoCheckpointPhase.Manual, "")
             : c.AxisProblem.Length > 0 ? (WarpTomoCheckpointPhase.NeedsInput, c.AxisProblem)
@@ -283,21 +293,26 @@ public sealed partial class WarpTomoSession
         return s.Tilts.Where(t => used.Contains(t.Identity)).All(t => TiltOf(s, t) is { } row && Current(row, "halves"));
     }
 
-    /// <summary>Under the lock: records a defocus handedness estimate, or why it failed, made for this restart of the checkpoint.</summary>
-    private void ApplyHandedness(HandTask task, DefocusHandEstimate estimate, string error)
+    /// <summary>
+    /// Measures each member's defocus gradient against the one its alignment predicts (<see cref="DefocusHandMeasurement.Measure"/>);
+    /// tests on synthetic data put a measurement of their own here.
+    /// </summary>
+    internal Func<TiltSeries, Movie[], float3, DefocusHandMeasurement> MeasureDefocusHand { get; set; } = DefocusHandMeasurement.Measure;
+
+    /// <summary>Under the lock: records a defocus handedness estimate from <paramref name="memberNames"/>, or why it failed, made for this restart of the checkpoint.</summary>
+    private void ApplyHandedness(ulong inputs, IReadOnlyList<string> memberNames, DefocusHandEstimate estimate, string error)
     {
-        var c = _checkpoint;
-        if (task.Generation != c.Generation) return;
+        var c = _checkpoint; _seriesChanged = true;
         if (estimate == null)
         {
-            c.HandednessError = error ?? "The defocus handedness estimate failed."; c.HandednessErrorInputs = task.Inputs;
+            c.HandednessError = error ?? "The defocus handedness estimate failed."; c.HandednessErrorInputs = inputs;
             _logger.Warning("Warp Tomo session {Session}: the defocus handedness estimate failed: {Error}", Identity.Key, c.HandednessError);
             return;
         }
         bool? flipped = estimate.Verdict switch { DefocusHandVerdict.Flipped => true, DefocusHandVerdict.NotFlipped => false, _ => null };
-        // The estimate's members follow the task's.
-        var members = task.Members.Zip(estimate.Members, (name, m) => new WarpTomoHandMember(name, m.Slope, m.MissingReason ?? "")).ToArray();
-        c.Handedness = new(flipped, estimate.Slope, estimate.SlopeStandardError, estimate.AgreeingMembers, estimate.UsableMembers, task.Inputs, members);
+        // The estimate's members are in the order they were given.
+        var members = memberNames.Zip(estimate.Members, (name, m) => new WarpTomoHandMember(name, m.Slope, m.MissingReason ?? "")).ToArray();
+        c.Handedness = new(flipped, estimate.Slope, estimate.SlopeStandardError, estimate.AgreeingMembers, estimate.UsableMembers, inputs, members);
         c.HandednessError = ""; c.HandednessErrorInputs = null; EstimateCompleted();
     }
 }

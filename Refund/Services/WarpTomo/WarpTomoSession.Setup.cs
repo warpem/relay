@@ -304,7 +304,6 @@ public sealed partial class WarpTomoSession
                 ExportTask et when nextKeys.TryGetValue(et.Series, out var next) =>
                     Forced(et.Series).Contains("export") || appliedDraft == null || et.Series.Excluded || !Same(next, "import", et.ImportKey) || !Same(next, "ctf", et.CtfKey)
                     || !Same(next, "export", et.Key),
-                HandTask h => restart || KnownHandedness(cpDraft) || h.Inputs != handDraft,
                 TrainTask t => retrains || !TrainingContinues(t),
                 _ => false
             };
@@ -359,7 +358,6 @@ public sealed partial class WarpTomoSession
         SeriesTask s => string.Join(" → ", s.Stages.Select(x => StageName(x.Stage)).Distinct()),
         MatchTask => StageName("match"),
         ExportTask => StageName("export"),
-        HandTask => TaskName("handedness"),
         TrainTask => TaskName("training"),
         _ => task.GetType().Name
     };
@@ -379,7 +377,6 @@ public sealed partial class WarpTomoSession
             SeriesTask s => TakenStages(s) < s.Stages.Length,
             MatchTask m => !MatchStillDue(m.Series, m.ImportKey, m.CtfKey, m.Key),
             ExportTask e => !ExportStillDue(e.Series, e.ImportKey, e.CtfKey, e.Key),
-            HandTask h => h.Generation != _checkpoint.Generation || _handDue?.Inputs != h.Inputs,
             TrainTask t => !TrainingContinues(t),
             _ => false
         };

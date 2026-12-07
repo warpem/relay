@@ -31,7 +31,7 @@
                 var points = window.Motion.Points;
                 var (tiltPlots, tiltColumns) = TiltPlots(overview, window);
             }
-            <WarpTomoTrendTracks Plots="tiltPlots" Columns="tiltColumns" Dot="@(points.Count > 1500 ? 3.5 : 4.5)" Height="var(--tilt-track-h, 64px)" Fill="true" OpenSeries="OpenSeries"
+            <WarpTomoTrendTracks Plots="tiltPlots" Columns="tiltColumns" Dot="@(points.Count > 1500 ? 3.5 : 4.5)" OpenSeries="OpenSeries"
                                  AxisStart="@(points.Count > 0 ? $"tilt {window.First + 1:N0}" : "")" AxisEnd="@(points.Count > 0 ? $"{window.First + points.Count:N0}" : "")"
                                  AxisLabel="@(tilts == 0 ? "No tilts yet" : points.Count == tilts ? $"All {tilts:N0} tilts by mdoc acquisition time" : $"Newest {points.Count:N0} of {tilts:N0} tilts by mdoc acquisition time")" />
             <ul class="trend-key" aria-label="Colours">
@@ -52,6 +52,7 @@
                 <li><i style="background: @WarpTomoOverviewText.WarnedColor"></i>done with warning</li>
                 <li><i style="background: @WarpTomoOverviewText.StaleColor"></i>outdated or kept, not counted</li>
                 @if (overview.Track("particles") is { Excluded: > 0 }) { <li><i style="background: @WarpTomoOverviewText.ExcludedColor"></i>excluded, not counted</li> }
+                @if (seriesPlots.Any(p => p.Track.WarnedNoValue > 0)) { <li><i class="failed-key" style="background: @WarpTomoOverviewText.WarnedColor"></i>done with warning, no value</li> }
                 <li><i class="failed-key"></i>failed, no value</li>
             </ul>
         </section>

@@ -448,10 +448,9 @@ public sealed partial class WarpTomoSession
 
     /// <summary>The name of a series stage, as its step shows it ("stack" is Alignment); "import" is the import.</summary>
     internal static string StageName(string stage) => Steps.FirstOrDefault(step => step.Key == stage || step.Stages.Contains(stage))?.Name ?? stage;
-    /// <summary>What a lane's step is called: a step's or stage's name, or "handedness" and "training", the checkpoint's and the denoiser's own tasks.</summary>
+    /// <summary>What a lane's step is called: a step's or stage's name, or "training", the denoiser's own task.</summary>
     public static string TaskName(string step) => step switch
     {
-        "handedness" => "Defocus handedness",
         "training" => "Denoiser training",
         _ => StageName(step)
     };

@@ -583,28 +583,6 @@ public sealed partial class WarpTomoMockWorkerTests
         Assert.Equal(Named(f, "A").StageKeys["export"], Named(f, "A").Completed["export"]);
     }
 
-    // A defocus handedness estimate a worker is making when a CTF change gives the members other data is left out as it
-    // comes back; the estimate is made again from the new data.
-    [Fact]
-    public async Task AClaimedHandednessEstimateOfOutdatedDataIsLeftOut()
-    {
-        await using var f = new Fixture(s => SeriesSettings(s) with { MissAlignment = new() { Enabled = false }, Denoising = new() { Enabled = false } });
-        f.WriteSeries("A"); f.WriteSeries("B");
-        await f.StartAsync(worker: false);
-        f.AddWorker("live", delayMs: 1500);
-        await f.UntilAsync(() => Claimed(f, "live", "defocus-handedness"), 180);
-        string claimed = Directory.GetDirectories(Path.Combine(f.Identity.SessionDirectory, "checkpoint"), "defocus-handedness-*").Single();
-        var settings = f.Session.Settings;
-        var impact = f.Session.Apply(settings with { MotionAndCtf = settings.MotionAndCtf with { CtfHighResolutionAngstrom = 6 } });
-        Assert.Contains(new WarpTomoDiscard("Defocus handedness", false, "Live", 1), impact.Discards);
-        // The handedness is being estimated already, so the change only holds the series a while longer.
-        Assert.Equal((WarpTomoCheckpointEffect.None, 2), (impact.Checkpoint, impact.HeldSeries));
-        await f.UntilAsync(() => f.Session.Checkpoint.Phase == WarpTomoCheckpointPhase.Settled && f.Session.Series.All(Finished), 240);
-        var estimate = f.Session.Checkpoint.State.Handedness!;
-        Assert.DoesNotContain($"{estimate.Inputs:x16}", Path.GetFileName(claimed));
-        Assert.Equal(2, Directory.GetDirectories(Path.Combine(f.Identity.SessionDirectory, "checkpoint"), "defocus-handedness-*").Length);
-    }
-
     /// <summary>A worker on <paramref name="lane"/> holds a task whose description names <paramref name="text"/>.</summary>
     static bool Claimed(Fixture f, string lane, string text = "")
     {

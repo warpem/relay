@@ -67,6 +67,19 @@ public sealed class WarpTomoOverviewTests
         Assert.Equal("no current results", WarpTomoOverviewText.Reading(stale, WarpTomoOverviewText.SeriesMetrics[0], series: true));
     }
 
+    // A MissAlignment run whose tool failed is done with a warning and leaves no value: a mark in the warning colour that the
+    // step's count includes and the reading names, never a gap.
+    [Fact]
+    public void ADoneWithWarningResultWithoutAValueIsAMark()
+    {
+        var track = WarpTomoOverview.Track("miss", [("#1", 40.0, WarpTomoStageStatus.Done, false, 1), ("#2", null, WarpTomoStageStatus.DoneWithWarning, false, 2)]);
+        Assert.Equal([WarpTomoPointMark.Current, WarpTomoPointMark.WarnedNoValue], track.Points.Select(p => p.Mark));
+        Assert.Equal((1, 1), (track.Counted, track.WarnedNoValue));
+        Assert.Equal("Median of 1 current result; not counted: 1 done with warning, no value", WarpTomoOverviewText.ReadingTitle(track));
+        var plot = new WarpTomoTrendPlot(track, WarpTomoOverviewText.SeriesMetrics[0], series: true, "");
+        Assert.Equal([1], plot.WarnedNoValue);
+    }
+
     [Fact]
     public void AFailedStageIsAMarkNeverAZero()
     {

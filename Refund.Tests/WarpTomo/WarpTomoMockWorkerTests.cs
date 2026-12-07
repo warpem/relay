@@ -160,7 +160,7 @@ public sealed partial class WarpTomoMockWorkerTests
         {
             Root = root; Manager = manager;
             string input = Path.Combine(Root, "input"), job = Path.Combine(Root, "session"); Directory.CreateDirectory(input);
-            Identity = identity ?? new(1, 1, 1, job, Path.Combine(job, "tasks"), Root); Session = Manager.GetOrCreate(Identity);
+            Identity = identity ?? new(1, 1, 1, job, Path.Combine(job, "tasks"), Root); Reload();
             Session.Apply(configure?.Invoke(DefaultSettings(input)) ?? DefaultSettings(input));
             Session.WorkerProcesses = _ => 1;
         }
@@ -219,7 +219,7 @@ public sealed partial class WarpTomoMockWorkerTests
         }
         /// <summary>Waits for <paramref name="count"/> more processing passes: what one would issue or collect has been.</summary>
         public Task PassesAsync(int count = 3) { int target = Session.ProcessingPasses + count; return UntilAsync(() => Session.ProcessingPasses >= target); }
-        public void Reload() => Session = Manager.GetOrCreate(Identity);
+        public void Reload() { Session = Manager.GetOrCreate(Identity); Session.MeasureDefocusHand = MockDefocusHand.Measure; }
         /// <summary>Stops processing and leaves the workers running, as a Relay that stops while its workers' jobs go on.</summary>
         public async Task StopRunAsync()
         {

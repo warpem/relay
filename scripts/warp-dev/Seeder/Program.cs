@@ -94,7 +94,8 @@ static async Task Seed(string bootstrapFile)
                 Completion = new() { MinimumTilts = tilts.GetProperty("minimumTilts").GetInt32(), QuietFloorMinutes = .05m },
                 Import = new() { TomogramXPx = 256, TomogramYPx = 256, TomogramZPx = 256, MinUsableTilts = 3 },
                 Alignment = new() { AlignmentPixelSizeAngstrom = 4 },
-                Checkpoint = new() { SeriesForTiltAxis = 2, SeriesForHandedness = 2 },
+                // The mock's tilt CTF has no defocus gradient to estimate the defocus handedness from.
+                Checkpoint = new() { SeriesForTiltAxis = 2, DefocusHandedness = WarpTomoHandedness.Flipped },
                 Reconstruction = new() { PixelSizeAngstrom = 4 },
                 Denoising = new() { FirstTrainingAfterTomograms = 3, RetrainEveryTomograms = 4, TrainingIterations = 100 },
                 TemplateMatching = new()

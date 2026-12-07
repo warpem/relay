@@ -36,6 +36,7 @@ public static class WarpTomoOverviewText
     public static string Point(WarpTomoTrendPoint p, Metric metric) => p.Mark switch
     {
         WarpTomoPointMark.Failed => "failed",
+        WarpTomoPointMark.WarnedNoValue => "done with warning, no value",
         WarpTomoPointMark.None => p.Status == WarpTomoStageStatus.Off ? "off" : "no result",
         WarpTomoPointMark.Stale => $"{Value(p.Value!.Value, metric)} ({WarpTomoText.Label(p.Status)}, not counted)",
         WarpTomoPointMark.Excluded => $"{Value(p.Value!.Value, metric)} (excluded, not counted)",
@@ -53,6 +54,7 @@ public static class WarpTomoOverviewText
     {
         var left = new List<string>();
         if (track.Failed > 0) left.Add($"{track.Failed:N0} failed");
+        if (track.WarnedNoValue > 0) left.Add($"{track.WarnedNoValue:N0} done with warning, no value");
         if (track.Stale > 0) left.Add($"{track.Stale:N0} outdated or kept");
         if (track.Excluded > 0) left.Add($"{track.Excluded:N0} excluded");
         string counted = track.Counted > 0 ? $"Median of {track.Counted:N0} current {(track.Counted == 1 ? "result" : "results")}" : "No current results";
