@@ -177,7 +177,7 @@
 .pca3d-x .pca3d-strip { grid-area: strip; display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; }
 .pca3d-x .pca3d-card {
     flex: 0 0 auto;
-    width: calc(3 * 72px + 2 * 4px + 2 * 8px + 2px);
+    width: calc(3 * 144px + 2 * 4px + 2 * 8px + 2px);
     box-sizing: border-box;
     padding: 8px;
     background: var(--colorNeutralBackground1);
@@ -193,8 +193,8 @@
 .pca3d-x .pca3d-card-label { font-weight: var(--fontWeightSemibold, 600); }
 .pca3d-x .pca3d-card-slices { display: flex; gap: 4px; }
 .pca3d-x .pca3d-slice {
-    width: 72px;
-    height: 72px;
+    width: 144px;
+    height: 144px;
     display: block;
     image-rendering: pixelated;
     background: var(--colorNeutralBackground3, var(--colorNeutralBackground2));

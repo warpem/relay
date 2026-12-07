@@ -118,7 +118,7 @@ public abstract class BeamParticleJob : Job, IClusterJob
     [RelayProperty] public int Memory { get; set; } = 32;
 
     [UiPath("cache-dir", "Particle scratch directory", SelectionMode.SingleFolder,
-        helpText: "Optional node-local scratch for particle-stack caching. Queue variables such as $TMPDIR are supported.")]
+        helpText: "Optional node-local scratch for Beam's particle caches. Queue variables such as $TMPDIR are supported.")]
     [RelayProperty] public string CacheDirectory { get; set; } = "";
 
     [UiString("", "Additional arguments", isAdvanced: true,

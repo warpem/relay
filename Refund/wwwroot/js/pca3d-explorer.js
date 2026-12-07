@@ -27,7 +27,7 @@ import { createViewer } from '../Components/IsosurfaceViewer/IsosurfaceViewer.ra
 import { renderSlice, signedWindow, unsignedWindow } from './map-slices.js';
 import { compileSelection } from './pca3d-gates.js';
 import {
-    CONFIRM_DOWNLOAD_BYTES, axisTitle, badgeText, defaultAxes, describeAxes, describeMean,
+    CONFIRM_DOWNLOAD_BYTES, axisTitle, badgeText, fscMaskText, defaultAxes, describeAxes, describeMean,
     loadSummary, openBasis, openPca3DEmbedding, starLatentsText
 } from './pca3d-data.js';
 import { createLatentEngine } from './pca3d-latent.js';
@@ -43,6 +43,8 @@ const WALK_PERIOD = 3000;
 const COUNTING_DELAY = 200;
 const SUMMARY_WAIT = 3000;
 const AXES = ['xy', 'xz', 'yz'];
+// Population sd at which a component card shows its map, as far as its walk goes.
+const CARD_SD = 2;
 const SHAPE_NAMES = { rect: 'Rectangle', polygon: 'Lasso', slab: 'Slab' };
 const TOOL_KEYS = { r: 'rect', l: 'lasso', s: 'slab' };
 const TOOL_NAMES = { rect: 'Rectangle', lasso: 'Lasso', slab: 'Slab' };
@@ -611,7 +613,7 @@ class Explorer {
             this.sentKey = null;
             this.basisPlane = null;
             this.markDirty();
-            for (const card of this.cards) if (card.visible) this.renderCard(card);
+            this.rerenderCards();
         }, error => {
             if (this.disposed || isAbort(error)) return;
             this.bars.set('viewer', { intent: 'error', text: `The maps could not be loaded: ${error?.message ?? error}` });
@@ -989,7 +991,9 @@ class Explorer {
             const resolved = info.resolved;
             // Tint for both: Fluent's ghost (and outline) subtle badge is white on white in light themes. Unresolved
             // is a warning: the card's slices fade, its badge does not.
-            const badge = el('fluent-badge', { appearance: 'tint', color: resolved ? 'brand' : 'warning', size: 'small' }, badgeText(info));
+            const badge = el('fluent-badge', {
+                appearance: 'tint', color: resolved ? 'brand' : 'warning', size: 'small', title: fscMaskText(info)
+            }, badgeText(info));
             const label = source === 'mean' ? 'Mean' : this.symmetric ? `PC${source + 1}` : info.label;
             const canvases = Object.fromEntries(AXES.map(axis => [axis, el('canvas', { class: 'pca3d-slice', 'aria-label': `${label} ${axis.toUpperCase()} slice` })]));
             const slices = el('div', { class: 'pca3d-card-slices', 'data-state': 'pending' }, ...AXES.map(a => canvases[a]));
@@ -1026,19 +1030,49 @@ class Explorer {
             card.overlap ? el('fluent-badge', { appearance: 'tint', color: 'warning', size: 'small', title: 'Beam: the two may describe one motion' }, card.overlap) : null);
     }
 
+    /**
+     * A card's display window. The mean keeps its own (unsigned, from its masked statistics). The component cards
+     * share one grey scale centred on 0: each shows V_k at CARD_SD population sd along its site-1 axis (the walk's
+     * extent), and the window is the widest of the resolved components' own signed windows at that scale, so their
+     * contrasts compare. null until the latents' spread is known (the posterior means' sd stands in without a
+     * population density).
+     */
+    cardWindow(source) {
+        const info = this.basisInfo;
+        if (!info) return null;
+        if (source === 'mean') return info.maskedStats ? unsignedWindow(info.maskedStats) : null;
+        if (!this.density && !this.axisStats) return null;
+        const scale = k => CARD_SD * this.walkSdOf(k);
+        const widths = Array.from({ length: this.K }, (_, k) => {
+            const stats = info.componentStats?.[k];
+            return { k, c: stats ? signedWindow(stats)[1] * scale(k) : NaN, resolved: !!this.axesInfo[k]?.resolved };
+        }).filter(w => Number.isFinite(w.c) && w.c > 0);
+        const pool = widths.some(w => w.resolved) ? widths.filter(w => w.resolved) : widths;
+        const c = pool.length ? Math.max(...pool.map(w => w.c)) : 1;
+        return [-c / scale(source), c / scale(source)];
+    }
+
+    /** Draws every card again: the shared scale changed (the maps, the latents' spread or the density arrived). */
+    rerenderCards() {
+        for (const card of this.cards ?? []) {
+            card.rendered = false;
+            if (card.visible) this.renderCard(card);
+        }
+    }
+
     async renderCard(card) {
         if (!this.basis || card.rendered) return;
+        const window = this.cardWindow(card.source);
+        if (!window) return;
         card.rendered = true;
-        const info = this.basisInfo;
         const mode = card.source === 'mean' ? 'unsigned' : 'signed';
-        const stats = card.source === 'mean' ? info.maskedStats : info.componentStats?.[card.source];
-        const window = stats ? (mode === 'signed' ? signedWindow(stats) : unsignedWindow(stats)) : undefined;
         try {
             for (const axis of AXES) {
                 const slice = await this.basis.slice(card.source, axis);
                 if (this.disposed) return;
                 renderSlice(card.canvases[axis], slice, { mode, window });
             }
+            card.slices.title = card.source === 'mean' ? 'Mean' : `${card.label} at ${CARD_SD} sd, on the components' shared grey scale`;
             card.slices.dataset.state = 'ready';
         } catch (error) {
             if (this.disposed || isAbort(error)) return;
@@ -1151,6 +1185,7 @@ class Explorer {
         this.density = density;
         this.densityCache.clear();
         this.walkSds.clear();
+        this.rerenderCards();
     }
 
     cachedMarginal(axes) {
@@ -2397,7 +2432,7 @@ class Explorer {
             const unresolved = frozen.gates.map((gate, g) => [g, this.unresolvedAxesOf(gate)]).filter(([, axes]) => axes.length);
             if (unresolved.length)
                 notes.push(el('p', { class: 'pca3d-dialog-warning' },
-                    `${unresolved.map(([g, axes]) => `Gate ${g + 1} uses ${axes.join(' and ')}`).join('; ')}, not resolved beyond the null-artefact shell: those classes likely follow noise.`));
+                    `${unresolved.map(([g, axes]) => `Selection ${g + 1} uses ${axes.join(' and ')}`).join('; ')}, not resolved beyond the null-artefact shell: those classes likely follow noise.`));
         };
         const classNote = frozen.gates.length > 1 ? ', class = selection number' : '';
         // Gates selecting one site's state (their symmetrized references blur it) and gates on per-site noise axes.

@@ -32,6 +32,9 @@ namespace Refund.Jobs.Refinement.Heterogeneity.BeamPca3D;
 /// identity first); null when unknown or for copies.</param>
 /// <param name="HalfSetResolved">Beam's own resolved flag per FSC channel (mean first); null entries where unknown.</param>
 /// <param name="HalfSetBandLimited">Whether a channel's resolution is limited by the final band, mean first.</param>
+/// <param name="HalfSetMasks">The mask that measured each channel's FSC, mean first: "channel" or "solvent"; null
+/// entries where unknown.</param>
+/// <param name="HalfSetMaskFractions">That mask's effective share of the box, mean first; null entries where unknown.</param>
 /// <param name="Closure">Per generator, Beam's closure statistics; null for copies or unknown results. The explorer
 /// derives the sum axes' sign characters from their rank and gram, as the server does.</param>
 /// <param name="StarLatents">Which latents the particle STAR holds ("population", ...); null when unknown.</param>
@@ -67,7 +70,9 @@ public sealed record Pca3DExplorerData(
     Pca3DClosureStatistics[] Closure,
     string StarLatents,
     int? ValidEmbeddings,
-    bool? TiltSeries)
+    bool? TiltSeries,
+    string[] HalfSetMasks,
+    double?[] HalfSetMaskFractions)
 {
     /// <summary>Beam's null-artefact shell, so the browser applies the same rule.</summary>
     public int NullArtefactShell => Refund.JobResources.Pca3DModel.NullArtefactShell;
@@ -143,7 +148,9 @@ public sealed record Pca3DExplorerData(
             statistics,
             job.StarLatents,
             job.ValidEmbeddings >= 0 ? job.ValidEmbeddings : null,
-            job.ResultTiltSeries);
+            job.ResultTiltSeries,
+            job.HalfSetMasks ?? [],
+            job.HalfSetMaskFractions ?? []);
     }
 }
 

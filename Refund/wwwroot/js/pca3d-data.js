@@ -384,7 +384,13 @@ function describeChannel(data, channel) {
     // when its FSC has no significant shell (resolution null): the formatters below read that as "no resolution".
     const resolved = typeof flag === 'boolean' ? flag : resolution !== null && controlShell >= nullArtefactShell(data);
     const band = data?.halfSetBandLimited?.[channel];
-    return { resolution, controlShell, resolved, bandLimited: typeof band === 'boolean' ? band : null };
+    const mask = data?.halfSetMasks?.[channel];
+    const fraction = data?.halfSetMaskFractions?.[channel];
+    return {
+        resolution, controlShell, resolved, bandLimited: typeof band === 'boolean' ? band : null,
+        fscMask: mask === 'channel' || mask === 'solvent' ? mask : null,
+        fscMaskFraction: typeof fraction === 'number' && fraction > 0 && fraction <= 1 ? fraction : null
+    };
 }
 
 function closureSummary(entry) {
@@ -478,6 +484,16 @@ export function axisTitle(axis) {
  * Badge text of a channel: "12.2 Å" ("≤12.2 Å" when band-limited), "unresolved", or "unresolved · 51.2 Å" when it has
  * a resolution but stops short of the null-artefact shell (it is unresolved all the same, as its axis title says).
  */
+/**
+ * Which mask measured a channel's half-set FSC: "Half-set FSC in its own mask (9 % of the box)", "… in the solvent
+ * mask", or null where the data does not say.
+ */
+export function fscMaskText(channel) {
+    if (!channel?.fscMask) return null;
+    const share = channel.fscMaskFraction === null ? '' : ` (${Math.max(1, Math.round(100 * channel.fscMaskFraction))} % of the box)`;
+    return `Half-set FSC in ${channel.fscMask === 'channel' ? 'its own mask' : 'the solvent mask'}${share}`;
+}
+
 export function badgeText(channel) {
     if (channel.resolved) return formatResolution(channel.resolution, channel.bandLimited === true);
     if (channel.resolution !== null) return `unresolved · ${formatResolution(channel.resolution, channel.bandLimited === true)}`;

@@ -133,12 +133,20 @@ finalization) reads every log in full regardless.
 `BeamPca3D` runs `beam pca3d` on one refined particle set, the consensus map of
 the same refinement and its mask, all required; tilt stacks also need their
 tilt-series metadata. Relay passes `--metadata-dir`, `--max-tilts` and the
-particle diameter for tilt stacks only. `--dry-run`, `--quiet` and
+particle diameter for tilt stacks only. The population density is off unless
+the job asks for it (`--no-density`): its deconvolution weights each particle by
+a delta-method noise that depends on the particle's own latent estimate, which
+can collapse every particle onto one biased point. `--dry-run`, `--quiet` and
 `--components` cannot be set through additional arguments. The editor shows the
 cost of the chosen symmetry and components as a read-only line: G sites × K
 components = D latent coordinates per particle, a per-view cost growing as
-(1 + D)², Beam's warning threshold (more than 4 sites or 32 coordinates) and
-how many particles the explorer can open. Beam's own warnings appear above the
+(1 + D)², how many particles the explorer can open and, once the connected
+particle count is known and it reaches 1 GB, the host memory of the embedding's
+latent covariances (8·N·D² float64 values at its peak, N capped by the maximum
+particles). Validation refuses a host memory below that figure. A single-image
+run caches every image at its working band, in the particle scratch directory
+when one is set and otherwise in the system temporary directory; Beam streams
+from the stacks when neither has room. Beam's own warnings appear above the
 explorer once the run has finished, with a line of particle counts, the layout
 and the phase timings.
 
@@ -156,7 +164,9 @@ table, particle STAR and embedding exist, Relay reads the summary tolerantly
 (missing keys are unknown; keys it does not use are ignored) and keeps the grid,
 the point group and its operators, the latent layout, the run's own K, the
 per-channel half-set FSC resolutions with Beam's resolved and band-limited
-flags, each generator's closure statistics (rank, Gram, spectrum, cross-closure
+flags and the mask that measured each (its own automatic mask or the solvent
+mask, with its share of the box, shown on the card's resolution badge), each
+generator's closure statistics (rank, Gram, spectrum, cross-closure
 overlap, masked energy, cross-site correlation), the warnings and the timings.
 The density counts only when the summary says the run wrote it. The run's own K
 and point group are used from then on, even if the job's fields are edited
@@ -173,10 +183,12 @@ Beam have a row per symmetry copy instead (an embedding `copy` array); there a
 particle is its first copy, and nothing else changes from before. The output is
 a `Pca3DModel`: the output folder, K, the point group, the format and layout,
 the particles as pca3d wrote them (described like the input), the input
-particles and their tilt-series metadata, for selecting particles by latent. If
-the scheduler reports success before Relay can see the results (a shared
-filesystem can show new files late), the job fails instead of finishing without
-them, and finalizing it later collects them.
+particles and their tilt-series metadata, for selecting particles by latent. pca3d
+writes its results in its last seconds, and a shared filesystem can show them to
+Relay later, so after the scheduler reports success Relay lists the output
+folder for up to 90 s until every result is there. If they still are not, the
+job fails instead of finishing without them, and finalizing it later collects
+them.
 
 The expanded view hands the finished run's file-API URLs, the layout and the
 closure statistics to the browser in one call. The browser fetches the maps,

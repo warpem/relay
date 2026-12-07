@@ -87,9 +87,10 @@ public partial class BeamPca3DTests : IDisposable
         Assert.Contains("show-progress", args.Keys);
         Assert.Equal(1, job.GpuCount);
         Assert.Contains("beam", job.RequiredModules);
-        // Optional settings stay at Beam's defaults, and refinement options pca3d doesn't have are absent.
+        Assert.Equal("", args["no-density"]);
+        // Other optional settings stay at Beam's defaults, and refinement options pca3d doesn't have are absent.
         foreach (string name in new[] { "particle-diameter", "max-tilts", "metadata-dir", "initial-resolution", "maximum-particles",
-                     "no-density", "cache-dir", "reference-half-1", "reference-half-2", "translation-range", "local-angular-range", "beams",
+                     "cache-dir", "reference-half-1", "reference-half-2", "translation-range", "local-angular-range", "beams",
                      "dont-align-symmetry", "pose-marginalization-temperature", "regularization", "iterations", "resume" })
             Assert.DoesNotContain(name, args.Keys);
     }
@@ -101,7 +102,7 @@ public partial class BeamPca3DTests : IDisposable
         job.Components = 6;
         job.Resolution = 8.5m;
         job.Symmetry = "C2";
-        job.Density = false;
+        job.Density = true;
         job.MaximumParticles = 50000;
         job.Seed = 11;
         job.StartResolution = 20;
@@ -116,7 +117,7 @@ public partial class BeamPca3DTests : IDisposable
         Assert.Equal("6", args["components"]);
         Assert.Equal("8.5", args["resolution"]);
         Assert.Equal("C2", args["symmetry"]);
-        Assert.Equal("", args["no-density"]);
+        Assert.DoesNotContain("no-density", args.Keys);
         Assert.Equal("50000", args["maximum-particles"]);
         Assert.Equal("11", args["seed"]);
         Assert.Equal("20", args["initial-resolution"]);
@@ -286,10 +287,37 @@ public partial class BeamPca3DTests : IDisposable
     }
 
     [Fact]
+    public async Task ASuccessfulRunWaitsForResultsThatAppearLate()
+    {
+        var job = NewJob();
+        job.Components = 2;
+        job.FinalOutputsWait = TimeSpan.FromSeconds(30);
+        job.FinalOutputsPollInterval = TimeSpan.FromMilliseconds(20);
+        Directory.CreateDirectory(job.BeamDirectory);
+        Write(job.VisCard(0), "card");
+        var operations = new RelayExecutionOperations(_ => job, (updated, action) => { action(updated); return Task.CompletedTask; });
+        try
+        {
+            // The scheduler reports success before Relay can see the results, which appear a moment later.
+            var appear = Task.Run(async () => { await Task.Delay(300); WriteOutputs(job); });
+            await operations.FinalizeAsync(Attempt(), ExecutionOutcome.Succeeded, CancellationToken.None);
+            await appear;
+            Assert.True(job.HasRunToCompletion);
+            Assert.Equal(0, job.VisAvailableIteration);
+        }
+        finally
+        {
+            await operations.ShutdownAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
     public async Task ASuccessfulRunWhoseResultsRelayCannotSeeFailsSoItCanBeFinalizedLater()
     {
         var job = NewJob();
         job.Components = 2;
+        job.FinalOutputsWait = TimeSpan.FromMilliseconds(200);
+        job.FinalOutputsPollInterval = TimeSpan.FromMilliseconds(20);
         Directory.CreateDirectory(job.BeamDirectory);
         var operations = new RelayExecutionOperations(_ => job, (updated, action) => { action(updated); return Task.CompletedTask; });
         try
@@ -297,7 +325,8 @@ public partial class BeamPca3DTests : IDisposable
             // The scheduler reports success, but summary.json is not visible (yet) to Relay.
             var failure = await Assert.ThrowsAsync<InvalidOperationException>(() =>
                 operations.FinalizeAsync(Attempt(), ExecutionOutcome.Succeeded, CancellationToken.None));
-            Assert.Contains("Finalize the job", failure.Message);
+            Assert.Contains("within 0 s", failure.Message);
+            Assert.Contains("finalize the job", failure.Message);
             Assert.False(job.HasRunToCompletion);
 
             // Once the files are visible, finalizing the job collects them.
@@ -410,7 +439,7 @@ public partial class BeamPca3DTests : IDisposable
         var job = NewJob();
         job.Components = 2;
         job.Resolution = 7.5m;
-        job.Density = false;
+        job.Density = true;
         job.MaximumParticles = 1000;
         job.Seed = 3;
         job.StartResolution = 25;
@@ -425,7 +454,7 @@ public partial class BeamPca3DTests : IDisposable
         var saved = Assert.IsType<BeamPca3D>(Job.CreateFromPolymorphicJson(Job.ToPolymorphicJson(job), job.Space, new List<User>().AsReadOnly()));
         Assert.Equal(2, saved.Components);
         Assert.Equal(7.5m, saved.Resolution);
-        Assert.False(saved.Density);
+        Assert.True(saved.Density);
         Assert.Equal(1000, saved.MaximumParticles);
         Assert.Equal(3, saved.Seed);
         Assert.Equal(25m, saved.StartResolution);
@@ -444,7 +473,7 @@ public partial class BeamPca3DTests : IDisposable
             job.Space, new List<User>().AsReadOnly()));
         Assert.Null(empty.StartResolution);
         Assert.Null(empty.MaximumParticles);
-        Assert.True(empty.Density);
+        Assert.False(empty.Density);
 
         job.ClearProperties();
         Assert.False(job.HasRunToCompletion);
@@ -521,7 +550,8 @@ public partial class BeamPca3DTests : IDisposable
             "jobId", "projectId", "spaceId", "resultStamp", "canExport", "componentCount", "symmetry", "symmetryOperators",
             "pixelSize", "box", "particles", "meanUrl", "componentUrls", "maskUrl", "summaryUrl", "embeddingUrl",
             "densityUrl", "halfSetResolutions", "halfSetControlShells", "format", "sites", "latentDimension", "operators",
-            "halfSetResolved", "halfSetBandLimited", "closure", "starLatents", "validEmbeddings", "tiltSeries", "nullArtefactShell",
+            "halfSetResolved", "halfSetBandLimited", "closure", "starLatents", "validEmbeddings", "tiltSeries", "halfSetMasks",
+            "halfSetMaskFractions", "nullArtefactShell",
             "limits"
         }, json.EnumerateObject().Select(p => p.Name).ToArray());
         Assert.Equal(System.Text.Json.JsonValueKind.String, json.GetProperty("resultStamp").ValueKind);

@@ -266,27 +266,57 @@ public class SelectParticles : WarpToolsJob, ILocalJob
         float minScore = float.MaxValue;
         float maxScore = float.MinValue;
 
-        if (positionSet.IsSingleStar)
+        // Position sets from other sources (imports, deduplication, ...) may carry no score column
+        void AccumulateScores(string starPath)
         {
-            float[] scores = Star.LoadFloat(positionSet.ParticlesSingleStarPath, "rlnAutopickFigureOfMerit");
+            var table = LoadParticleTable(starPath);
+            if (!table.HasColumn("rlnAutopickFigureOfMerit"))
+                return;
+            float[] scores = table.GetFloatRobust("rlnAutopickFigureOfMerit");
+            if (scores.Length == 0)
+                return;
             minScore = Math.Min(minScore, scores.Min());
             maxScore = Math.Max(maxScore, scores.Max());
         }
+
+        if (positionSet.IsSingleStar)
+            AccumulateScores(positionSet.ParticlesSingleStarPath);
         foreach (var item in processedItems)
         {
-            try
-            {
-                float[] scores = Star.LoadFloat(positionSet.ToMultiStarPath(item.Path), "rlnAutopickFigureOfMerit");
-                minScore = Math.Min(minScore, scores.Min());
-                maxScore = Math.Max(maxScore, scores.Max());
-            }
+            try { AccumulateScores(positionSet.ToMultiStarPath(item.Path)); }
             catch {}
         }
+
+        bool anyScores = minScore <= maxScore;
         GlobalFilterSettings.Filters[FilterKeyScore] = new FilterSetting
         {
-            Min = (decimal)Math.Floor(minScore), 
-            Max = (decimal)Math.Ceiling(maxScore)
+            Min = anyScores ? (decimal)Math.Floor(minScore) : 0,
+            Max = anyScores ? (decimal)Math.Ceiling(maxScore) : 0
         };
+    }
+
+    /// <summary>
+    /// The table that holds the particles: data_particles in RELION 3.1+ files, which put data_optics before it,
+    /// or the file's only table otherwise.
+    /// </summary>
+    internal static string ParticleTableName(string path) => Star.ContainsTable(path, "particles") ? "particles" : null;
+
+    internal static Star LoadParticleTable(string path) => new(path, ParticleTableName(path));
+
+    /// <summary>
+    /// Writes selected particles next to the input's optics table, if it has one, so the output stays readable
+    /// by the tools that take their pixel size and optics from it.
+    /// </summary>
+    private static void SaveParticleTable(Star particles, string inputPath, string outputPath)
+    {
+        if (Star.ContainsTable(inputPath, "optics"))
+            Star.SaveMultitable(outputPath, new Dictionary<string, Star>
+            {
+                ["optics"] = new Star(inputPath, "optics"),
+                ["particles"] = particles
+            });
+        else
+            particles.Save(outputPath);
     }
 
     private void WriteLog(string message)
@@ -346,7 +376,9 @@ public class SelectParticles : WarpToolsJob, ILocalJob
         }
 
         // Create output directory if it doesn't exist
-        if (!inputPositionSet.IsSingleStar)
+        if (inputPositionSet.IsSingleStar)
+            Directory.CreateDirectory(Path.GetDirectoryName(outputPositionSet.ParticlesSingleStarPath)!);
+        else
             Directory.CreateDirectory(outputPositionSet.ParticlesMultiStarDirectory);
 
         // Prepare to process each tomogram
@@ -426,7 +458,7 @@ public class SelectParticles : WarpToolsJob, ILocalJob
     {
         try
         {
-            var tableIn = new Star(inputStarPath);
+            var tableIn = LoadParticleTable(inputStarPath);
 
             Dictionary<string, FilterSetting> currentFilters = new();
             foreach (var key in FilterKeys)
@@ -495,7 +527,7 @@ public class SelectParticles : WarpToolsJob, ILocalJob
 
             // Create a new star file with only the filtered particles
             var filteredStar = tableIn.CreateSubset(filteredIndices.ToArray());
-            filteredStar.Save(outputStarPath);
+            SaveParticleTable(filteredStar, inputStarPath, outputStarPath);
 
             // Log per-tomogram filter details if custom settings exist
             bool hasCustomFilters = TomogramFilterSettings.ContainsKey(tomogramName);
@@ -532,7 +564,7 @@ public class SelectParticles : WarpToolsJob, ILocalJob
     {
         try
         {
-            var tableIn = new Star(inputStarPath);
+            var tableIn = LoadParticleTable(inputStarPath);
 
             WriteLog($"Loaded {tableIn.RowCount} particles from combined STAR file");
 
@@ -622,7 +654,8 @@ public class SelectParticles : WarpToolsJob, ILocalJob
                         filteredIndices.Add(i);
 
                 // Create a new star file with only the filtered particles
-                filteredTomoTables[tomogramName] = tableIn.CreateSubset(filteredIndices.ToArray());
+                // The indices refer to this tomogram's rows, not to the whole file's
+                filteredTomoTables[tomogramName] = tomoTableIn.CreateSubset(filteredIndices.ToArray());
                 totalKept += filteredIndices.Count;
 
                 bool hasCustomFilters = TomogramFilterSettings.ContainsKey(tomogramName);
@@ -643,7 +676,7 @@ public class SelectParticles : WarpToolsJob, ILocalJob
             }
 
             var filteredStar = new Star(filteredTomoTables.Values.ToArray());
-            filteredStar.Save(outputStarPath);
+            SaveParticleTable(filteredStar, inputStarPath, outputStarPath);
 
             WriteLog($"Selected {totalKept}/{tableIn.RowCount} particles total");
             WriteLog($"Saved to {outputStarPath}");
@@ -678,13 +711,44 @@ public class SelectParticles : WarpToolsJob, ILocalJob
             ParticleSet particleSet = GetParticleSetResource(0);
             TomogramSet tomogramSet = GetTomogramSetResource(0);
 
-            int secondIndex = Math.Min(1, processedItems.Count - 1);
-            renderCard(tomogramSet.ToTomogramPath(processedItems[0].Path),
-                                                   particleSet.ToMultiStarPath(processedItems[0].Path),
-                                                   tomogramSet.ToTomogramPath(processedItems[secondIndex].Path),
-                                                   particleSet.ToMultiStarPath(processedItems[secondIndex].Path),
-                                                   particleSet.Diameter,
-                                                   VisCard(0));
+            // The card draws particles from per-tomogram files
+            var cardInputs = new List<(string Tomogram, string Star)>();
+            if (particleSet.IsSingleStar)
+            {
+                // Carve them out of the combined file, for the first tomograms that kept any particles
+                var byTomogram = Star.LoadSplitByValue(particleSet.ParticlesSingleStarPath, "rlnTomoName",
+                                                      ParticleTableName(particleSet.ParticlesSingleStarPath));
+                foreach (var item in processedItems)
+                {
+                    if (!byTomogram.TryGetValue(item.Path, out var table))
+                        continue;
+
+                    string starPath = Path.Combine(RelayResultsDirectoryPath, $"card_{cardInputs.Count}.star");
+                    table.Save(starPath);
+                    cardInputs.Add((tomogramSet.ToTomogramPath(item.Path), starPath));
+                    if (cardInputs.Count == 2)
+                        break;
+                }
+
+                if (cardInputs.Count == 0)
+                    return baseUpdate;
+                if (cardInputs.Count == 1)
+                    cardInputs.Add(cardInputs[0]);
+            }
+            else
+            {
+                int secondIndex = Math.Min(1, processedItems.Count - 1);
+                foreach (int index in new[] { 0, secondIndex })
+                    cardInputs.Add((tomogramSet.ToTomogramPath(processedItems[index].Path),
+                                    particleSet.ToMultiStarPath(processedItems[index].Path)));
+            }
+
+            renderCard(cardInputs[0].Tomogram,
+                       cardInputs[0].Star,
+                       cardInputs[1].Tomogram,
+                       cardInputs[1].Star,
+                       particleSet.Diameter,
+                       VisCard(0));
             
             return () =>
             {
