@@ -154,6 +154,23 @@ public sealed class WarpTomoJobTests : IDisposable
         Assert.Equal(80, restored.Settings.Alignment.MinFieldOfViewPercent);
     }
 
+    // A job saved with one series count for both checkpoint estimates estimates each from that many series.
+    [Fact]
+    public void ASavedSingleEstimateCountSetsBothCounts()
+    {
+        _job.Settings = new WarpTomoSettings { Checkpoint = new() { SeriesForTiltAxis = 4, SeriesForHandedness = 4 } };
+        string saved = _job.ToJson().ToJsonString();
+        Assert.Contains("\"SeriesForTiltAxis\":4,\"SeriesForHandedness\":4", saved);
+        Assert.DoesNotContain("SeriesForEstimate", saved);
+        var old = System.Text.Json.Nodes.JsonNode.Parse(saved.Replace("\"SeriesForTiltAxis\":4,\"SeriesForHandedness\":4", "\"SeriesForEstimate\":3"))!.AsObject();
+
+        var restored = new WarpTomoJob { Space = _job.Space };
+        restored.ReadFromJson(old);
+
+        Assert.Equal((3, 3), (restored.Settings.Checkpoint.SeriesForTiltAxis, restored.Settings.Checkpoint.SeriesForHandedness));
+        Assert.DoesNotContain("SeriesForEstimate", restored.ToJson().ToJsonString());
+    }
+
     [Fact]
     public void ValidationNamesWhatKeepsProcessingFromStarting()
     {

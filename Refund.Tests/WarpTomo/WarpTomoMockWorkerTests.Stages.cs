@@ -19,7 +19,7 @@ public sealed partial class WarpTomoMockWorkerTests
         // 64 voxels along each axis: the denoiser's training window.
         Import = new() { TomogramXPx = 256, TomogramYPx = 256, TomogramZPx = 256, MinUsableTilts = 3 },
         Alignment = new() { AlignmentPixelSizeAngstrom = 4 },
-        Checkpoint = new() { SeriesForEstimate = 2 },
+        Checkpoint = new() { SeriesForTiltAxis = 2, SeriesForHandedness = 2 },
         Reconstruction = new() { PixelSizeAngstrom = 4 }
     };
     static WarpTomoSettings Known(WarpTomoSettings s, decimal axis, WarpTomoHandedness handedness) =>
@@ -243,6 +243,29 @@ public sealed partial class WarpTomoMockWorkerTests
         Assert.Equal(["flipped3", "flipped4"], again.State.AxisMembers.Select(m => m.Series).Order());
         Assert.Equal((1, true), (again.State.Generation, again.Flipped));
         Assert.All(f.Session.Series, s => Assert.All(Metadata(f, s.Name).TiltAxisAngles, a => Assert.Equal((float)again.AxisDegrees!.Value, a, 1e-3f)));
+    }
+
+    // The tilt axis is estimated from more series than the defocus handedness, which takes the first of them.
+    [Fact]
+    public async Task TheHandednessIsEstimatedFromTheFirstOfTheAxisMembers()
+    {
+        await using var f = new Fixture(s => SeriesSettings(s) with
+        {
+            MissAlignment = new() { Enabled = false }, Checkpoint = new() { SeriesForTiltAxis = 3, SeriesForHandedness = 2 }
+        });
+        f.WriteSeries("flipped1");
+        await f.StartAsync();
+        await f.UntilAsync(() => f.Session.Checkpoint is { Phase: WarpTomoCheckpointPhase.Collecting, Collected: 1 });
+        Assert.Equal(3, f.Session.Checkpoint.Needed);
+        f.WriteSeries("flipped2"); f.WriteSeries("flipped3");
+        await f.UntilAsync(() => f.Session.Series.Count == 3 && f.Session.Series.All(Finished), 120);
+
+        var settled = f.Session.Checkpoint;
+        Assert.Equal((WarpTomoCheckpointPhase.Settled, true), (settled.Phase, settled.Flipped));
+        Assert.Equal(3, settled.State.AxisMembers.Count);
+        var handInputs = Directory.GetDirectories(Path.Combine(f.Identity.SessionDirectory, "checkpoint"), "defocus-handedness-0-*").Single();
+        Assert.Equal(settled.State.Members.Take(2).Select(name => name + ".xml").Order(), Directory.GetFiles(handInputs).Select(Path.GetFileName).Order());
+        Assert.Equal(settled.State.Members.Take(2), settled.State.Handedness!.Members.Select(m => m.Series));
     }
 
     // Without other series, Re-estimate takes the earlier members again: their alignments are searched anew and the

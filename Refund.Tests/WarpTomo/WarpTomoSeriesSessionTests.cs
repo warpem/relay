@@ -250,6 +250,26 @@ public sealed class WarpTomoSeriesSessionTests
         Assert.Equal(WarpTomoRunOutcome.Interrupted, saved.Outcome);
     }
 
+    // A session saved with one series count for both checkpoint estimates estimates each from that many series.
+    [Fact]
+    public async Task ASavedSingleEstimateCountSetsBothCounts()
+    {
+        await using var f = new Fixture();
+        await f.Session.FlushAsync();
+        f.Manager.Remove(f.Identity);
+        string path = Path.Combine(f.Identity.SessionDirectory, "warp-tomo.json");
+        var state = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(path))!;
+        var checkpoint = state["Settings"]!["Checkpoint"]!.AsObject();
+        Assert.True(checkpoint.Remove("SeriesForTiltAxis") && checkpoint.Remove("SeriesForHandedness"));
+        checkpoint["SeriesForEstimate"] = 3;
+        File.WriteAllText(path, state.ToJsonString());
+
+        f.Reload();
+        Assert.Equal((3, 3), (f.Session.Settings.Checkpoint.SeriesForTiltAxis, f.Session.Settings.Checkpoint.SeriesForHandedness));
+        Assert.Equal(WarpTomoCheckpointPhase.Collecting, f.Session.Checkpoint.Phase);
+        Assert.Equal(3, f.Session.Checkpoint.Needed);
+    }
+
     // A series keeps its newest runs.
     [Fact]
     public void ASeriesKeepsItsNewestRuns()

@@ -414,8 +414,9 @@ public sealed partial class WarpTomoSession
         if (then == null) return [];
         if (ReferenceEquals(_sinceApplied.Under, then) && ReferenceEquals(_sinceApplied.Now, now) && _sinceApplied.Key == key && _sinceApplied.History == _history.Count)
             return _sinceApplied.Changes;
-        var c = _checkpoint; ulong hand = HandInputs(c, s => s.HandKey);
-        ulong? KeyUnder(WarpTomoSettings s) => SessionMatchKey(s, CheckpointAxis(s.Checkpoint, c), CheckpointFlipped(s.Checkpoint, c, hand) ?? c.KeptFlipped, TemplateFingerprint(s));
+        var c = _checkpoint;
+        ulong? KeyUnder(WarpTomoSettings s) => SessionMatchKey(s, CheckpointAxis(s.Checkpoint, c),
+            CheckpointFlipped(s.Checkpoint, c, HandInputs(s.Checkpoint, c, x => x.HandKey)) ?? c.KeptFlipped, TemplateFingerprint(s));
         var changes = NetChanges(then, now, setBack => KeyUnder(setBack) != key);
         _sinceApplied = (then, now, key, _history.Count, changes);
         return changes;

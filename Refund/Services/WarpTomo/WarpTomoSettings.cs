@@ -174,7 +174,17 @@ public enum WarpTomoHandedness { Estimate, [Display(Name = "Not flipped")] NotFl
 /// <summary>The tilt axis and defocus handedness checkpoint.</summary>
 public sealed record WarpTomoCheckpoint
 {
-    public int SeriesForEstimate { get; init; } = 5;
+    /// <summary>The first imported series the tilt axis is estimated from.</summary>
+    public int SeriesForTiltAxis { get; init; } = 10;
+    /// <summary>The first imported series the defocus handedness is estimated from.</summary>
+    public int SeriesForHandedness { get; init; } = 5;
+    /// <summary>Reads settings saved with one count for both estimates.</summary>
+    [JsonInclude, JsonPropertyName("SeriesForEstimate"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    private int? SeriesForEstimate
+    {
+        get => null;
+        init { if (value is { } n) { SeriesForTiltAxis = n; SeriesForHandedness = n; } }
+    }
     public WarpTomoAxisSource TiltAxis { get; init; } = WarpTomoAxisSource.Estimate;
     /// <summary>Where the axis search starts; null takes the mdoc's.</summary>
     public decimal? StartingAxisDegrees { get; init; }

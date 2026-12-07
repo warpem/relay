@@ -285,12 +285,12 @@ public static class WarpTomoSetupModel
             case WarpTomoSetupPage.Checkpoint:
                 var cp = s.Checkpoint; var status = context.Checkpoint;
                 string axis = cp.TiltAxis == WarpTomoAxisSource.Known ? cp.KnownAxisDegrees is { } known ? $"{known:0.##}° known" : "axis not set"
-                    : status.AxisDegrees is { } estimated ? $"{estimated:0.##}°" : $"axis from {Count(cp.SeriesForEstimate, "series", "series")}";
+                    : status.AxisDegrees is { } estimated ? $"{estimated:0.##}°" : $"axis from {Count(cp.SeriesForTiltAxis, "series", "series")}";
                 string hand = cp.DefocusHandedness switch
                 {
                     WarpTomoHandedness.Flipped => "flipped",
                     WarpTomoHandedness.NotFlipped => "not flipped",
-                    _ => status.Flipped switch { true => "flipped", false => "not flipped", _ => "handedness estimated" }
+                    _ => status.Flipped switch { true => "flipped", false => "not flipped", _ => $"handedness from {Count(cp.SeriesForHandedness, "series", "series")}" }
                 };
                 return Join(axis, hand);
             case WarpTomoSetupPage.MissAlignment:

@@ -526,7 +526,7 @@ public sealed partial class WarpTomoMockWorkerTests
         Assert.Equal((2, 0, 0, true), (cleared.WaitingSeries, cleared.HeldSeries, cleared.ReplacedSeries, cleared.AsksFirst));
         Assert.Empty(cleared.Redo);
 
-        var estimate = settings with { Checkpoint = settings.Checkpoint with { DefocusHandedness = WarpTomoHandedness.Estimate, SeriesForEstimate = 2 } };
+        var estimate = settings with { Checkpoint = settings.Checkpoint with { DefocusHandedness = WarpTomoHandedness.Estimate, SeriesForTiltAxis = 2, SeriesForHandedness = 2 } };
         var starts = Draft(estimate);
         Assert.Equal((WarpTomoCheckpointEffect.StartsEstimating, 2, 0, true), (starts.Checkpoint, starts.HeldSeries, starts.ReplacedSeries, starts.AsksFirst));
         var before = f.Session.Series.ToDictionary(s => s.Name, s => (s.Completed, Tomogram: File.GetLastWriteTimeUtc(s.TomogramPath)));

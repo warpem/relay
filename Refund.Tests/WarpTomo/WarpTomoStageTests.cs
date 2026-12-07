@@ -196,7 +196,7 @@ public sealed class WarpTomoStageTests
 
         // The checkpoint's own settings reach the stages only through the values it gives them; tilt settings, only through
         // the import's key.
-        Assert.Empty(Outdated(s, x, s with { Checkpoint = s.Checkpoint with { SeriesForEstimate = 3, DefocusHandedness = WarpTomoHandedness.Flipped } }));
+        Assert.Empty(Outdated(s, x, s with { Checkpoint = s.Checkpoint with { SeriesForTiltAxis = 3, DefocusHandedness = WarpTomoHandedness.Flipped } }));
         Assert.Empty(Outdated(s, x, s with { MotionAndCtf = s.MotionAndCtf with { CtfHighResolutionAngstrom = 6 } }));
     }
     // The denoiser's versions are dropped by what changes the half-tomograms it trained on and by its starting model; the

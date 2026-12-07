@@ -261,7 +261,7 @@ public sealed partial class WarpTomoSession
         var c = _checkpoint; var cpNow = settings.Checkpoint; var cpDraft = draft.Checkpoint;
         bool restart = HasEstimates(c) && (reestimate || CheckpointBasis(cpDraft) != c.Basis);
         double? axis = KnownAxis(cpDraft) ? (double)cpDraft.KnownAxisDegrees!.Value : restart ? null : c.AxisDegrees;
-        ulong handNow = HandInputs(c, s => s.HandKey), handDraft = HandInputs(c, s => import.TryGetValue(s, out var k) ? k.Hand : s.HandKey);
+        ulong handNow = HandInputs(cpNow, c, s => s.HandKey), handDraft = HandInputs(cpDraft, c, s => import.TryGetValue(s, out var k) ? k.Hand : s.HandKey);
         bool? flippedNow = CheckpointFlipped(cpNow, c, handNow);
         bool? flipped = restart && !KnownHandedness(cpDraft) ? null : CheckpointFlipped(cpDraft, c, handDraft);
         bool? keyFlipped = flipped ?? flippedNow ?? c.KeptFlipped;
@@ -312,10 +312,11 @@ public sealed partial class WarpTomoSession
         }
 
         int neededNow = SeriesForEstimate(cpNow), neededDraft = SeriesForEstimate(cpDraft);
-        bool handDueNow = !KnownHandedness(cpNow) && neededNow > 0 && c.Handedness?.Inputs != handNow;
-        bool handDue = !KnownHandedness(cpDraft) && neededDraft > 0 && (restart || neededDraft > neededNow || c.Handedness?.Inputs != handDraft);
+        bool handDueNow = HandSeries(cpNow) > 0 && c.Handedness?.Inputs != handNow;
+        bool handDue = HandSeries(cpDraft) > 0 && (restart || HandSeries(cpDraft) > HandSeries(cpNow) || c.Handedness?.Inputs != handDraft);
         // A known handedness is for the members' data, or every imported series' while nothing is estimated.
-        var handSeries = c.Members.Count > 0 ? imported.Where(s => c.Members.Contains(s.Name)) : imported;
+        var handMembers = HandMembers(cpDraft, c).ToHashSet(StringComparer.Ordinal);
+        var handSeries = handMembers.Count > 0 ? imported.Where(s => handMembers.Contains(s.Name)) : imported;
         bool handChanges = handSeries.Any(s => import.TryGetValue(s, out var k) && k.Hand != s.HandKey);
         // A restart with the tilt axis known estimates only the defocus handedness: the series keep their alignment.
         var effect = neededNow > 0 && neededDraft == 0 ? WarpTomoCheckpointEffect.Manual

@@ -404,7 +404,8 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
         if (a.Aligner == WarpTomoAligner.EtomoFiducials && (a.FiducialDiameterNanometer <= 0 || a.Fiducials < 1))
             yield return Error(a.FiducialDiameterNanometer <= 0 ? "Alignment.FiducialDiameterNanometer" : "Alignment.Fiducials", "Set the fiducials' diameter and how many to track.");
         var cp = s.Checkpoint;
-        if (cp.SeriesForEstimate < 1) yield return Error("Checkpoint.SeriesForEstimate", "The checkpoint estimates from at least one series.");
+        if (cp.SeriesForTiltAxis < 1) yield return Error("Checkpoint.SeriesForTiltAxis", "The tilt axis is estimated from at least one series.");
+        if (cp.SeriesForHandedness < 1) yield return Error("Checkpoint.SeriesForHandedness", "The defocus handedness is estimated from at least one series.");
         if (cp.TiltAxis == WarpTomoAxisSource.Known && cp.KnownAxisDegrees is null) yield return Missing("Checkpoint.KnownAxisDegrees", "Set the known tilt axis.");
         var ma = s.MissAlignment;
         if (ma.WarpGridX < 1 || ma.WarpGridY < 1) yield return Error(ma.WarpGridX < 1 ? "MissAlignment.WarpGridX" : "MissAlignment.WarpGridY", "MissAlignment's warp grid needs at least 1 node along X and Y.");

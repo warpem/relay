@@ -416,7 +416,7 @@ public sealed partial class WarpTomoMockWorkerTests
         await using var f = new Fixture(s =>
         {
             var m = Matching(s, FileTemplate());
-            return m with { Checkpoint = m.Checkpoint with { DefocusHandedness = WarpTomoHandedness.Estimate, SeriesForEstimate = 1 } };
+            return m with { Checkpoint = m.Checkpoint with { DefocusHandedness = WarpTomoHandedness.Estimate, SeriesForTiltAxis = 1, SeriesForHandedness = 1 } };
         });
         WriteTemplate(Path.Combine(f.Root, TemplateFile), 5);
         f.WriteSeries("A"); f.WriteSeries("B");

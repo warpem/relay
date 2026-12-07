@@ -239,13 +239,13 @@ public sealed class WarpTomoGalleryTests
             Input = new() { MovieFolder = "/data/frames" },
             Microscope = new() { GainPath = null },
             Import = new() { TiltOffsetDegrees = null, InvertTiltAngles = false },
-            Checkpoint = new() { DefocusHandedness = WarpTomoHandedness.Flipped, KnownAxisDegrees = -84.5m, SeriesForEstimate = 7 },
+            Checkpoint = new() { DefocusHandedness = WarpTomoHandedness.Flipped, KnownAxisDegrees = -84.5m, SeriesForTiltAxis = 7 },
             MissAlignment = new() { Enabled = false },
         };
         var after = new WarpTomoSettings { Microscope = new() { GainPath = "/data/gain.mrc" }, Import = new() { TiltOffsetDegrees = 1.5m } };
         var changes = WarpTomoSession.SettingChanges(before, after);
         Assert.Equal(new[] { "Input.MovieFolder", "Microscope.GainPath", "Import.InvertTiltAngles", "Import.TiltOffsetDegrees", "Checkpoint.DefocusHandedness",
-            "Checkpoint.KnownAxisDegrees", "Checkpoint.SeriesForEstimate", "MissAlignment.Enabled" }.Order(), changes.Select(c => c.Setting).Order());
+            "Checkpoint.KnownAxisDegrees", "Checkpoint.SeriesForTiltAxis", "MissAlignment.Enabled" }.Order(), changes.Select(c => c.Setting).Order());
         var byName = changes.ToDictionary(c => c.Setting);
         Assert.Equal(("null", "null"), (byName["Microscope.GainPath"].Before, byName["Import.TiltOffsetDegrees"].Before));
         foreach (var change in changes)
