@@ -37,6 +37,7 @@ public static class WarpTomoSetupCatalog
 {
     private static bool Eer(WarpTomoSettings s) => MovieCommands.IsEerPattern(s.Input.MoviePattern);
     private static string Number(decimal value) => value.ToString("0.###");
+    private static bool AreTomo(WarpTomoSettings s) => s.Alignment.Aligner is WarpTomoAligner.AreTomo2 or WarpTomoAligner.AreTomo3;
     private static bool CorrectsCamera(WarpTomoSettings s) => s.Microscope.CorrectGain || WarpTomoSession.CorrectsDefects(s);
     /// <summary>A tomogram dimension's physical size at the unbinned pixel size: "6312 Å at 1.7005 Å/px".</summary>
     private static string TomogramNote(WarpTomoSettings s, int? px) =>
@@ -141,11 +142,11 @@ public static class WarpTomoSetupCatalog
             Help: "Exclude tilts whose CTF fit is worse, and tilts without a fit."),
         new("Import.MinUsableTilts", "Tilt exclusion", "Minimum usable tilts", WarpTomoSetupControl.Int, "tilts", true, 1, 1000,
             Help: "A series with fewer tilts left after every exclusion fails to import."),
-        new("Import.TomogramXPx", "Tomogram", "Tomogram X", WarpTomoSetupControl.OptionalInt, "unbinned px", Min: 2, Max: 1e5, Step: 2, Placeholder: "Required",
+        new("Import.TomogramXPx", "Tomogram", "Tomogram X", WarpTomoSetupControl.OptionalInt, "unbinned px", Min: 2, Max: 1e5, Step: 2, Placeholder: "Needed for import",
             Help: "The tomogram's size along X in unbinned pixels.", Note: s => TomogramNote(s, s.Import.TomogramXPx)),
-        new("Import.TomogramYPx", "Tomogram", "Tomogram Y", WarpTomoSetupControl.OptionalInt, "unbinned px", Min: 2, Max: 1e5, Step: 2, Placeholder: "Required",
+        new("Import.TomogramYPx", "Tomogram", "Tomogram Y", WarpTomoSetupControl.OptionalInt, "unbinned px", Min: 2, Max: 1e5, Step: 2, Placeholder: "Needed for import",
             Help: "The tomogram's size along Y in unbinned pixels.", Note: s => TomogramNote(s, s.Import.TomogramYPx)),
-        new("Import.TomogramZPx", "Tomogram", "Tomogram Z", WarpTomoSetupControl.OptionalInt, "unbinned px", Min: 2, Max: 1e5, Step: 2, Placeholder: "Required",
+        new("Import.TomogramZPx", "Tomogram", "Tomogram Z", WarpTomoSetupControl.OptionalInt, "unbinned px", Min: 2, Max: 1e5, Step: 2, Placeholder: "Needed for import",
             Help: "The tomogram's thickness in unbinned pixels.", Note: s => TomogramNote(s, s.Import.TomogramZPx)),
 
         new("Alignment.Aligner", "Aligner", "Aligner", WarpTomoSetupControl.Choice, Help: "The program that aligns each tilt series."),
@@ -157,11 +158,11 @@ public static class WarpTomoSetupCatalog
             Help: "The diameter of the fiducial markers."),
         new("Alignment.Fiducials", "Aligner", "Fiducials to track", WarpTomoSetupControl.Int, "fiducials", true, Min: 1, Max: 1000, Shown: s => s.Alignment.Aligner == WarpTomoAligner.EtomoFiducials,
             Help: "How many fiducials Etomo finds per field of view."),
-        new("Alignment.ExpectedThicknessAngstrom", "Aligner", "Expected sample thickness", WarpTomoSetupControl.OptionalDecimal, "Å", Max: 1e5, Step: 10, Placeholder: "Estimated",
+        new("Alignment.ExpectedThicknessAngstrom", "Aligner", "Expected sample thickness", WarpTomoSetupControl.OptionalDecimal, "Å", Max: 1e5, Step: 10, Placeholder: "Estimated", Shown: AreTomo,
             Help: "The sample's thickness along Z for AreTomo; AreTomo 2 takes the tomogram's thickness without one, AreTomo 3 measures it."),
-        new("Alignment.LocalPatchesX", "Aligner", "Local patches X", WarpTomoSetupControl.OptionalInt, "patches", true, Min: 1, Max: 100, Placeholder: "None",
+        new("Alignment.LocalPatchesX", "Aligner", "Local patches X", WarpTomoSetupControl.OptionalInt, "patches", true, Min: 1, Max: 100, Placeholder: "None", Shown: AreTomo,
             Help: "AreTomo's local alignment patches along X; none aligns globally only."),
-        new("Alignment.LocalPatchesY", "Aligner", "Local patches Y", WarpTomoSetupControl.OptionalInt, "patches", true, Min: 1, Max: 100, Placeholder: "None",
+        new("Alignment.LocalPatchesY", "Aligner", "Local patches Y", WarpTomoSetupControl.OptionalInt, "patches", true, Min: 1, Max: 100, Placeholder: "None", Shown: AreTomo,
             Help: "AreTomo's local alignment patches along Y; none aligns globally only."),
         new("Alignment.MinFieldOfViewPercent", "Results", "Minimum field of view", WarpTomoSetupControl.Decimal, "%", true, Max: 100,
             Help: "Exclude tilts that hold less of the tomogram's field of view because of excessive shifts."),
