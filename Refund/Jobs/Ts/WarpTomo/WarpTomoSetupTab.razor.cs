@@ -202,7 +202,7 @@ public partial class WarpTomoSetupTab
     /// <summary>The settings the template card edits.</summary>
     private static readonly string[] TemplateSettings = WarpTomoSetupCatalog.Fields.Where(f => f.Control == WarpTomoSetupControl.Template).Select(f => f.Setting).ToArray();
     private static readonly UiEmdbEntry EmdbField = new("TemplateMatching.EmdbEntry", "EMDB entry");
-    private static readonly UiPath TemplateFileField = new("TemplateMatching.TemplatePath", "Map file", SelectionMode.SingleFile, [".mrc", ".map"]);
+    private static readonly UiPath TemplateFileField = new("TemplateMatching.TemplatePath", "Map file", SelectionMode.SingleFile, ["*.mrc", "*.map"]);
     private Dictionary<string, object> TemplateParameters(UiFieldBase field, object value, string setting) => new()
     {
         ["FieldDescription"] = field,
