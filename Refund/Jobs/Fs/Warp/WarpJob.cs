@@ -15,7 +15,7 @@ public class WarpJob : LiveSessionJob
 {
     public const string GuidString = "3ed171b9-d182-47d8-a381-e922a5ec4bf3";
     public override string TypeGuid => GuidString;
-    public override string TypeCategory => "Frame-series.Motion & CTF.Warp";
+    public override string TypeCategory => "On-the-fly.Warp";
     public override string TypeName => "Warp";
     public override string TypeNameShort => "Warp";
     public override string TypeDescription => "On-the-fly motion correction, CTF estimation, denoising and particle picking";

@@ -19,7 +19,7 @@ public class WarpTomoJob : LiveSessionJob
 {
     public const string GuidString = "3332608d-08f9-4382-8678-74d9ba74ed64";
     public override string TypeGuid => GuidString;
-    public override string TypeCategory => "Tilt-series.Import.Warp Tomo";
+    public override string TypeCategory => "On-the-fly.Warp Tomo";
     public override string TypeName => "Warp Tomo";
     public override string TypeNameShort => "Warp Tomo";
     public override string TypeDescription => "On-the-fly tilt-series processing from tilt movies to tomograms";

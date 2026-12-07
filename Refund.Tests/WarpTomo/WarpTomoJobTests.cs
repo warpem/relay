@@ -23,7 +23,7 @@ public sealed class WarpTomoJobTests : IDisposable
         JobRegistry.EnsurePopulated();
         Assert.Equal(typeof(WarpTomoJob), Job.Types[WarpTomoJob.GuidString]);
         var created = (WarpTomoJob)Activator.CreateInstance(Job.Types[WarpTomoJob.GuidString])!;
-        Assert.Equal("Tilt-series.Import.Warp Tomo", created.TypeCategory);
+        Assert.Equal("On-the-fly.Warp Tomo", created.TypeCategory);
         Assert.Empty(created.PortsIn); Assert.Empty(created.PortsOut);
     }
 

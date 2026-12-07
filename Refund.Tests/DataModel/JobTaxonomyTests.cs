@@ -20,12 +20,15 @@ public class JobTaxonomyTests
     // class short name -> expected TypeCategory (the locked taxonomy)
     private static readonly Dictionary<string, string> Expected = new()
     {
+        // On-the-fly
+        ["WarpJob"]                = "On-the-fly.Warp",
+        ["WarpTomoJob"]            = "On-the-fly.Warp Tomo",
+
         // Frame-series
         ["ImportDataSetFs"]        = "Frame-series.Import.Frame series",
         ["Motion2D"]               = "Frame-series.Motion & CTF.Motion",
         ["CTF2D"]                  = "Frame-series.Motion & CTF.CTF",
         ["MotionAndCTF2D"]         = "Frame-series.Motion & CTF.Motion and CTF",
-        ["WarpJob"]             = "Frame-series.Motion & CTF.Warp",
         ["WarpMicrographsExportJob"] = "Frame-series.Export.Warp micrographs",
         ["WarpParticlesExportJob"] = "Frame-series.Export.Warp particles",
         ["BoxNetInference2D"]      = "Frame-series.Picking.BoxNet",
@@ -34,7 +37,6 @@ public class JobTaxonomyTests
         // Tilt-series
         ["ImportDataSetTs"]        = "Tilt-series.Import.Tilt series",
         ["ImportMetadataTs"]       = "Tilt-series.Import.Warp metadata",
-        ["WarpTomoJob"]            = "Tilt-series.Import.Warp Tomo",
         ["WarpTomoTiltSeriesExportJob"] = "Tilt-series.Export.Warp Tomo tilt series",
         ["WarpTomoTomogramsExportJob"]  = "Tilt-series.Export.Warp Tomo tomograms",
         ["WarpTomoParticlesExportJob"]  = "Tilt-series.Export.Warp Tomo particles",
@@ -117,7 +119,7 @@ public class JobTaxonomyTests
     }
 
     [Fact]
-    public void MenuHierarchy_HasSixTopLevelGroups()
+    public void MenuHierarchy_HasSevenTopLevelGroups()
     {
         EnsurePopulated();
 
@@ -127,7 +129,7 @@ public class JobTaxonomyTests
                      .ToArray();
 
         Assert.Equal(
-            new[] { "Common", "Frame-series", "M", "Refinement", "Tilt-series", "💥 Beam" },
+            new[] { "Common", "Frame-series", "M", "On-the-fly", "Refinement", "Tilt-series", "💥 Beam" },
             top);
     }
 }

@@ -25,7 +25,7 @@ public static class StorageStages
         if (group == "Export") return leaf.Contains("particles") ? StorageStage.Particles : StorageStage.Preprocessing;
         if (group == "Selection") return leaf == "Select particles" ? StorageStage.Particles : StorageStage.Preprocessing;
         if (group == "Reconstruction" && leaf == "Map") return StorageStage.Refinement;
-        if (top is "Frame-series" or "Tilt-series") return StorageStage.Preprocessing;
+        if (top is "Frame-series" or "Tilt-series" or "On-the-fly") return StorageStage.Preprocessing;
         return StorageStage.Other;
     }
 }

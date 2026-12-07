@@ -1,6 +1,6 @@
 # Warp in Relay
 
-Create **Frame-series → Motion & CTF → Warp**, then open its expanded view. Setup, processing controls, worker queue selection, filters, picking inspection, and exports live there. Processing parameters are editable only after the execution attempt and its workers have stopped. Filters and Keep/Exclude decisions apply immediately.
+Create **On-the-fly → Warp**, then open its expanded view. Setup, processing controls, worker queue selection, filters, picking inspection, and exports live there. Processing parameters are editable only after the execution attempt and its workers have stopped. Filters and Keep/Exclude decisions apply immediately.
 
 ## Execution and persistence
 
