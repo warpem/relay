@@ -5,7 +5,7 @@
     // Read once per render: the session publishes Setup, the checkpoint and the template as they change.
     var setup = Session.Setup; var editing = setup.Draft ?? Session.Settings; var checkpoint = Session.Checkpoint; var template = Session.Template;
     var context = new SummaryContext(checkpoint, template, Lanes.Select(l => (l.Name, l.Target)).ToArray(), setup.History, DateTime.UtcNow);
-    var rail = Rail(editing, setup, p => Summary(p, editing, context));
+    var rail = Rail(editing, setup, p => Summary(p, editing, context), LanesIssue(Job.PoolQueueId >= 0));
     var entries = rail.ToDictionary(e => e.Page);
     var changed = setup.Impact.Changes.Select(c => c.Setting).ToHashSet(StringComparer.Ordinal);
     var issues = setup.Issues.GroupBy(i => i.Setting).ToDictionary(g => g.Key, g => g.First());

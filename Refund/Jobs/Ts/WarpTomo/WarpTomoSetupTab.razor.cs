@@ -230,7 +230,9 @@ public partial class WarpTomoSetupTab
     {
         ["FieldDescription"] = lane == WarpTomoSession.Live ? LiveQueueField : LaneQueueField,
         ["Value"] = OwnQueue(lane) ?? -1,
-        ["ValueChanged"] = EventCallback.Factory.Create<object>(this, v => ConfigureLane(lane, l => ((int)v < 0 ? (int?)null : (int)v, l.GpuMemoryGb, l.ProcessesPerWorker, l.MemoryPerProcessGb))),
+        // The Live queue's "Select a queue" chooses nothing; a later queue's "Same as Live" follows the Live queue's.
+        ["ValueChanged"] = EventCallback.Factory.Create<object>(this, v => (int)v < 0 && lane == WarpTomoSession.Live ? Task.CompletedTask
+            : ConfigureLane(lane, l => ((int)v < 0 ? (int?)null : (int)v, l.GpuMemoryGb, l.ProcessesPerWorker, l.MemoryPerProcessGb))),
         ["IsDisabled"] = Busy || ExecutionActive
     };
 

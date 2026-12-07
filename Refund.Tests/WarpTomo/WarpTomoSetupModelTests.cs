@@ -73,6 +73,29 @@ public sealed class WarpTomoSetupModelTests
         };
     }
 
+    // Without the Live queue's cluster queue, Queues & workers needs input and says what keeps processing from starting.
+    [Fact]
+    public void QueuesAndWorkersNeedTheLiveQueue()
+    {
+        var setup = Setup(Impact([], []), Base);
+        Assert.Null(Rail(Base, setup, _ => "", LanesIssue(true)).Single(e => e.Page == WarpTomoSetupPage.Lanes).Issue);
+        var issue = Rail(Base, setup, _ => "", LanesIssue(false)).Single(e => e.Page == WarpTomoSetupPage.Lanes).Issue;
+        Assert.Equal((WarpTomoIssueKind.NeedsInput, NoLiveQueue), (issue.Kind, issue.Message));
+    }
+
+    // Only AreTomo reads the expected sample thickness and the local patches; Etomo's settings leave them out.
+    [Theory]
+    [InlineData(WarpTomoAligner.EtomoPatchTracking, false)]
+    [InlineData(WarpTomoAligner.EtomoFiducials, false)]
+    [InlineData(WarpTomoAligner.AreTomo2, true)]
+    [InlineData(WarpTomoAligner.AreTomo3, true)]
+    public void AreTomoSettingsShowOnlyForAreTomo(WarpTomoAligner aligner, bool shown)
+    {
+        var s = Base with { Alignment = Base.Alignment with { Aligner = aligner } };
+        foreach (string setting in new[] { "Alignment.ExpectedThicknessAngstrom", "Alignment.LocalPatchesX", "Alignment.LocalPatchesY" })
+            Assert.Equal(shown, WarpTomoSetupCatalog.Field(setting).ShownFor(s));
+    }
+
     // A page's entry counts its changed settings, shows its worst issue, is off with its stage, and counts what its step redoes.
     [Fact]
     public void RailEntriesMarkChangesIssuesStagesOffAndRedoneResults()

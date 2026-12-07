@@ -1,4 +1,6 @@
+using Refund.Components;
 using Refund.DataModel;
+using Refund.DataModel.ReadOnly;
 
 namespace Refund.Jobs.LiveSession;
 
@@ -58,4 +60,15 @@ public static class SessionText
 
     /// <summary>Items processed per hour, e.g. "1,290 / h"; null without an estimate.</summary>
     public static string Rate(double? perHour) => perHour is { } rate ? $"{rate:N0} / h" : null;
+
+    /// <summary>
+    /// The worker queue select's options: the GPU queues, with "Select a queue" while <paramref name="current"/> is none
+    /// (-1), so the select never shows a queue as chosen that is not.
+    /// </summary>
+    public static IEnumerable<SelectOption<string>> QueueOptions(IReadOnlyList<ReadOnlyJobQueue> queues, int current)
+    {
+        if (queues.Count == 0) return [new SelectOption<string> { Value = "-1", Text = "No GPU queues configured" }];
+        var options = queues.Select(q => new SelectOption<string> { Value = q.Id.ToString(), Text = string.IsNullOrWhiteSpace(q.Alias) ? $"Queue {q.Id}" : q.Alias });
+        return queues.Any(q => q.Id == current) ? options : options.Prepend(new SelectOption<string> { Value = "-1", Text = "Select a queue" });
+    }
 }

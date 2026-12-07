@@ -28,8 +28,9 @@
             var includeLocal = queueField?.IncludeLocal ?? true;
             var options = new List<SelectOption<string>>();
 
-            if (includeLocal)
-                options.Add(new() { Value = "-1", Text = queueField?.LocalText ?? "Local (no pool)", Selected = current == -1 });
+            // Without a local entry, a field with no queue yet says so; the select would otherwise show the first queue as chosen.
+            if (includeLocal || current == -1)
+                options.Add(new() { Value = "-1", Text = includeLocal ? queueField?.LocalText ?? "Local (no pool)" : "Select a queue", Selected = current == -1 });
 
             options.AddRange((queueField?.WarpWorkerQueuesOnly == true ? DataManager.GetWarpWorkerQueues() : DataManager.ClusterQueues).Select(q => new SelectOption<string>
             {

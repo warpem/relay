@@ -32,7 +32,12 @@
             @if (problem) { <li>@Setup.DraftProblem</li> }
             else if (conflicted) { <li>@ConflictsText(Setup.Conflicts.Count)</li> }
             else if (refused) { <li>@Setup.RunningRefusal</li> }
-            else { @foreach (var line in ImpactLines(shown)) { <li>@line</li> } }
+            else
+            {
+                @if (primary.Blocked is { Length: > 0 } blocked) { <li class="blocked">@blocked</li> }
+                @foreach (var line in ImpactLines(shown)) { <li>@line</li> }
+                @if (primary.Kind == ActionKind.ApplyAndStart) { @foreach (var wait in Waits(Setup)) { <li>@wait</li> } }
+            }
         </ul>
         @if (conflicted)
         {
@@ -120,10 +125,14 @@ else
             }
         </div>
         @if (primary?.Blocked is { Length: > 0 } blocked) { <div class="row muted">@blocked</div> }
+        else if (primary?.Kind == ActionKind.Start) { @foreach (var wait in Waits(Setup)) { <div class="row muted">@wait</div> } }
     </div>
 }
 
 @code {
+    /// <summary>What a start leaves waiting: the settings it starts without, such as the tomogram size series wait for.</summary>
+    private static IEnumerable<string> Waits(WarpTomoSetupStatus setup) =>
+        setup.Issues.Where(i => !i.Blocks && i.Kind == WarpTomoIssueKind.NeedsInput).Select(i => i.Message);
     [Parameter, EditorRequired] public WarpTomoSetupStatus Setup { get; set; }
     [Parameter] public bool ExecutionActive { get; set; }
     [Parameter] public string StartBlocked { get; set; }

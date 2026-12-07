@@ -18,7 +18,7 @@
 /* What applying does, a consequence per line; each wraps rather than truncates. */
 .consequences { list-style: none; margin: 0; padding: 0 0 2px 16px; color: var(--colorNeutralForeground1); line-height: 18px; }
 .consequences > li { overflow-wrap: anywhere; }
-.consequences.issue-error { color: var(--w-bad); }
+.consequences.issue-error, .consequences > .blocked { color: var(--w-bad); }
 .actions { flex: none; display: flex; align-items: center; flex-wrap: wrap; gap: var(--w-space-xs); margin-left: auto; }
 .clean-line { flex: 1; min-width: 0; color: var(--colorNeutralForeground2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .link { flex: none; border: 0; background: none; padding: 0; font: inherit; color: var(--colorBrandForegroundLink); cursor: pointer; white-space: nowrap; }

@@ -55,14 +55,7 @@ public partial class WarpExpandedView
     private string StartBlockedReason => ExecutionActive ? null : _queueId < 0 ? "Configure a GPU worker queue first" : Dirty ? "Apply or revert the settings changes first" : BoundsDirty ? "Apply or revert the particle score bounds in Inspect picking first" :
         _resourcesOpen && ResourceDirty ? "Apply or revert the worker resources first" : null;
     private bool HasWorkerQueues => DataManager.GetWarpWorkerQueues().Count > 0;
-    private IEnumerable<SelectOption<string>> QueueOptions {
-        get {
-            var queues = DataManager.GetWarpWorkerQueues();
-            return queues.Count == 0
-                ? [new SelectOption<string> { Value = "-1", Text = "No GPU queues configured" }]
-                : queues.Select(q => new SelectOption<string> { Value = q.Id.ToString(), Text = string.IsNullOrWhiteSpace(q.Alias) ? $"Queue {q.Id}" : q.Alias });
-        }
-    }
+    private IEnumerable<SelectOption<string>> QueueOptions => SessionText.QueueOptions(DataManager.GetWarpWorkerQueues(), _queueId);
     protected override ILiveSessionLease<WarpSession> AcquireSession(ReadOnlyWarpJob job) => DataManager.WarpSessions.Acquire(job.Identity, job.Settings);
     protected override bool IsCurrent(WarpSession session) => DataManager.WarpSessions.IsCurrent(session);
 

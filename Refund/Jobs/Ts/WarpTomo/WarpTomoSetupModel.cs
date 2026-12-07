@@ -61,11 +61,20 @@ public static class WarpTomoSetupModel
 
     private static int Rank(WarpTomoIssueKind kind) => kind switch { WarpTomoIssueKind.Error => 0, WarpTomoIssueKind.NeedsInput => 1, _ => 2 };
 
-    /// <summary>The rail's entries for the settings being edited (<paramref name="s"/>: the draft, or the applied ones without one).</summary>
-    public static IReadOnlyList<RailEntry> Rail(WarpTomoSettings s, WarpTomoSetupStatus setup, Func<WarpTomoSetupPage, string> summary)
+    /// <summary>What keeps a session without the Live queue's cluster queue from starting; the other queues default to it.</summary>
+    public const string NoLiveQueue = "Select the Live queue's cluster queue in Queues & workers.";
+    /// <summary>The Queues &amp; workers page's issue: the Live queue's cluster queue missing.</summary>
+    public static WarpTomoSettingIssue LanesIssue(bool liveQueue) => liveQueue ? null : new("Lanes.Live.Queue", WarpTomoIssueKind.NeedsInput, NoLiveQueue);
+
+    /// <summary>
+    /// The rail's entries for the settings being edited (<paramref name="s"/>: the draft, or the applied ones without one);
+    /// <paramref name="lanes"/> is the Queues &amp; workers page's issue, which no setting has.
+    /// </summary>
+    public static IReadOnlyList<RailEntry> Rail(WarpTomoSettings s, WarpTomoSetupStatus setup, Func<WarpTomoSetupPage, string> summary, WarpTomoSettingIssue lanes = null)
     {
         var changed = setup.Impact.Changes.GroupBy(c => WarpTomoSetupCatalog.PageOf(c.Setting)).ToDictionary(g => g.Key, g => g.Count());
         var issues = setup.Issues.GroupBy(i => WarpTomoSetupCatalog.PageOf(i.Setting)).ToDictionary(g => g.Key, g => g.OrderBy(i => Rank(i.Kind)).First());
+        if (lanes != null) issues[WarpTomoSetupPage.Lanes] = lanes;
         var redo = setup.Impact.Redo.GroupBy(StepOf).ToDictionary(g => g.Key, g => (Count: g.Max(r => r.Count), Tilts: g.First().Tilts));
         return Pages.Select(page =>
         {

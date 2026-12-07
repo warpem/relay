@@ -390,9 +390,10 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
         if (i.MinUsableTilts < 1) yield return Error("Import.MinUsableTilts", "A series needs at least one usable tilt.");
         if (i.TomogramXPx is <= 0 || i.TomogramYPx is <= 0 || i.TomogramZPx is <= 0)
             yield return Error(i.TomogramXPx is <= 0 ? "Import.TomogramXPx" : i.TomogramYPx is <= 0 ? "Import.TomogramYPx" : "Import.TomogramZPx", "The tomogram size must be positive.");
-        // Processing starts without it; series wait for it before import.
-        else if (SeriesImport.MissingSettings(i) is { } size)
-            yield return Missing(i.TomogramXPx is null ? "Import.TomogramXPx" : i.TomogramYPx is null ? "Import.TomogramYPx" : "Import.TomogramZPx", size, blocks: false);
+        // Tilts are processed without it; series wait for it before import.
+        else if (SeriesImport.MissingSettings(i) != null)
+            yield return Missing(i.TomogramXPx is null ? "Import.TomogramXPx" : i.TomogramYPx is null ? "Import.TomogramYPx" : "Import.TomogramZPx",
+                "Set the tomogram size: tilts are processed without it, but series wait for it before import.", blocks: false);
         var a = s.Alignment;
         if (target is { } t2 && a.AlignmentPixelSizeAngstrom < t2) yield return Error("Alignment.AlignmentPixelSizeAngstrom", $"The alignment pixel size must be at least the binned pixel size, {t2:0.###} Å.");
         if (a.MinFieldOfViewPercent is < 0 or > 100) yield return Error("Alignment.MinFieldOfViewPercent", "The minimum field of view is a percentage from 0 to 100.");

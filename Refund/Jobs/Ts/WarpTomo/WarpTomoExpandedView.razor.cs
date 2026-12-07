@@ -25,19 +25,10 @@ public partial class WarpTomoExpandedView
     private WarpTomoSeriesDetail.SeriesCommands _commands;
 
     // Also what disables Start, so the button and its tooltip agree.
-    private string StartBlockedReason => ExecutionActive ? null : Job.PoolQueueId < 0 ? "Configure a GPU worker queue first"
+    private string StartBlockedReason => ExecutionActive ? null : Job.PoolQueueId < 0 ? WarpTomoSetupModel.NoLiveQueue
         : Session.Setup.Start is { Enabled: false } gate ? (gate.Reason is { Length: > 0 } reason ? reason : "Start needs a setting first") : null;
     private bool HasWorkerQueues => DataManager.GetWarpWorkerQueues().Count > 0;
-    private IEnumerable<SelectOption<string>> QueueOptions
-    {
-        get
-        {
-            var queues = DataManager.GetWarpWorkerQueues();
-            return queues.Count == 0
-                ? [new SelectOption<string> { Value = "-1", Text = "No GPU queues configured" }]
-                : queues.Select(q => new SelectOption<string> { Value = q.Id.ToString(), Text = string.IsNullOrWhiteSpace(q.Alias) ? $"Queue {q.Id}" : q.Alias });
-        }
-    }
+    private IEnumerable<SelectOption<string>> QueueOptions => SessionText.QueueOptions(DataManager.GetWarpWorkerQueues(), Job.PoolQueueId);
 
     private bool InputLate => Session.Running && InputReference is { } t && DateTime.UtcNow - t > TimeSpan.FromMinutes(5);
     private DateTime? InputReference => Session.LastInputAt > Session.StartedAt ? Session.LastInputAt : Session.StartedAt ?? Session.LastInputAt;
@@ -235,10 +226,15 @@ public partial class WarpTomoExpandedView
         await DataManager.StartLiveSession(RelaySession.User, Job);
     });
     /// <summary>Keeps the Live lane's queue on the job; it changes only while processing is stopped.</summary>
-    private Task SetQueue(string id) => Run(() =>
+    // "Select a queue" chooses nothing.
+    private Task SetQueue(string id)
     {
-        var live = Job.WorkerLanes[0];
-        return DataManager.ConfigureLiveSessionWorkers(RelaySession.User, Job, int.Parse(id), live.Workers, live.ProcessesPerWorker, live.MemoryPerProcessGb, live.Name, live.GpuMemoryGb);
-    });
+        int queue = int.Parse(id);
+        return queue < 0 ? Task.CompletedTask : Run(() =>
+        {
+            var live = Job.WorkerLanes[0];
+            return DataManager.ConfigureLiveSessionWorkers(RelaySession.User, Job, queue, live.Workers, live.ProcessesPerWorker, live.MemoryPerProcessGb, live.Name, live.GpuMemoryGb);
+        });
+    }
     private Task Resize(string lane, int size) => Run(() => DataManager.ResizeLiveSession(RelaySession.User, Job, size, lane));
 }
