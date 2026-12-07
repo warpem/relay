@@ -92,7 +92,7 @@ public sealed class WarpTomoSetupModelTests
     public void AreTomoSettingsShowOnlyForAreTomo(WarpTomoAligner aligner, bool shown)
     {
         var s = Base with { Alignment = Base.Alignment with { Aligner = aligner } };
-        foreach (string setting in new[] { "Alignment.ExpectedThicknessAngstrom", "Alignment.LocalPatchesX", "Alignment.LocalPatchesY" })
+        foreach (string setting in new[] { "Alignment.ExpectedThicknessAngstrom", "Alignment.LocalPatchesX", "Alignment.LocalPatchesY", "Checkpoint.AxisSearchPasses" })
             Assert.Equal(shown, WarpTomoSetupCatalog.Field(setting).ShownFor(s));
     }
 

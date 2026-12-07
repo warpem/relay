@@ -405,6 +405,7 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
             yield return Error(a.FiducialDiameterNanometer <= 0 ? "Alignment.FiducialDiameterNanometer" : "Alignment.Fiducials", "Set the fiducials' diameter and how many to track.");
         var cp = s.Checkpoint;
         if (cp.SeriesForTiltAxis < 1) yield return Error("Checkpoint.SeriesForTiltAxis", "The tilt axis is estimated from at least one series.");
+        if (cp.AxisSearchPasses < 1) yield return Error("Checkpoint.AxisSearchPasses", "The tilt axis is searched at least once.");
         if (cp.SeriesForHandedness < 1) yield return Error("Checkpoint.SeriesForHandedness", "The defocus handedness is estimated from at least one series.");
         if (cp.TiltAxis == WarpTomoAxisSource.Known && cp.KnownAxisDegrees is null) yield return Missing("Checkpoint.KnownAxisDegrees", "Set the known tilt axis.");
         var ma = s.MissAlignment;

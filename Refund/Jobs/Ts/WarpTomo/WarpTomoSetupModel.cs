@@ -285,7 +285,8 @@ public static class WarpTomoSetupModel
             case WarpTomoSetupPage.Checkpoint:
                 var cp = s.Checkpoint; var status = context.Checkpoint;
                 string axis = cp.TiltAxis == WarpTomoAxisSource.Known ? cp.KnownAxisDegrees is { } known ? $"{known:0.##}° known" : "axis not set"
-                    : status.AxisDegrees is { } estimated ? $"{estimated:0.##}°" : $"axis from {Count(cp.SeriesForTiltAxis, "series", "series")}";
+                    : status.AxisDegrees is { } estimated ? $"{estimated:0.##}°" : $"axis from {Count(cp.SeriesForTiltAxis, "series", "series")}"
+                        + (s.Alignment.Aligner is WarpTomoAligner.AreTomo2 or WarpTomoAligner.AreTomo3 && cp.AxisSearchPasses > 1 ? $" in {cp.AxisSearchPasses} passes" : "");
                 string hand = cp.DefocusHandedness switch
                 {
                     WarpTomoHandedness.Flipped => "flipped",
@@ -357,7 +358,7 @@ public static class WarpTomoSetupModel
     public static string PhaseText(WarpTomoCheckpointStatus c) => c.Phase switch
     {
         WarpTomoCheckpointPhase.Manual => "known from the settings",
-        WarpTomoCheckpointPhase.Collecting => $"{(c.AxisDegrees == null ? "tilt axis" : "defocus handedness")}: {c.Collected:N0} of {c.Needed:N0} aligned",
+        WarpTomoCheckpointPhase.Collecting => $"{(c.AxisDegrees != null ? "defocus handedness" : c.AxisPassCount > 1 ? $"tilt axis pass {c.AxisPass} of {c.AxisPassCount}" : "tilt axis")}: {c.Collected:N0} of {c.Needed:N0} aligned",
         WarpTomoCheckpointPhase.Estimating => "estimating",
         WarpTomoCheckpointPhase.Settled when c.HandednessStale => "defocus handedness re-estimating",
         WarpTomoCheckpointPhase.Settled => "settled",

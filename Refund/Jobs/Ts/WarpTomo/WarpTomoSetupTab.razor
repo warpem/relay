@@ -293,6 +293,10 @@
                     @if (hand is { Slope: { } k }) { <span class="muted"> · k = @k.ToString("0.###")@(hand.SlopeStandardError is { } se ? $" ± {se:0.###}" : "")@(hand.AgreeingMembers is { } agree ? $" · {agree} of {hand.UsableMembers} members agree" : "")</span> }
                 </p>
             }
+            @if (state.AxisPasses.Count > 0)
+            {
+                <p class="muted">@(c.AxisDegrees is { } || c.AxisPassCount == 0 ? "Searched from" : "Searching again from") @string.Join(" → ", state.AxisPasses.Select(p => $"{p:0.00}°"))</p>
+            }
             @if (EstimatedBefore(c) is { } before) { <p class="attention estimated-before">@before</p> }
             @if (!string.IsNullOrEmpty(state.HandednessError)) { <p class="issue-error">@state.HandednessError</p> }
             @if (members.Length > 0)

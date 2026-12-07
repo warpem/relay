@@ -160,9 +160,9 @@ public sealed class WarpTomoJobTests : IDisposable
     {
         _job.Settings = new WarpTomoSettings { Checkpoint = new() { SeriesForTiltAxis = 4, SeriesForHandedness = 4 } };
         string saved = _job.ToJson().ToJsonString();
-        Assert.Contains("\"SeriesForTiltAxis\":4,\"SeriesForHandedness\":4", saved);
+        Assert.Contains("\"SeriesForTiltAxis\":4,\"AxisSearchPasses\":3,\"SeriesForHandedness\":4", saved);
         Assert.DoesNotContain("SeriesForEstimate", saved);
-        var old = System.Text.Json.Nodes.JsonNode.Parse(saved.Replace("\"SeriesForTiltAxis\":4,\"SeriesForHandedness\":4", "\"SeriesForEstimate\":3"))!.AsObject();
+        var old = System.Text.Json.Nodes.JsonNode.Parse(saved.Replace("\"SeriesForTiltAxis\":4,\"AxisSearchPasses\":3,\"SeriesForHandedness\":4", "\"SeriesForEstimate\":3"))!.AsObject();
 
         var restored = new WarpTomoJob { Space = _job.Space };
         restored.ReadFromJson(old);

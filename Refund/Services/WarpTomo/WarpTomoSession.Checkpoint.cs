@@ -51,7 +51,7 @@ public sealed partial class WarpTomoSession
         var c = _checkpoint; var was = _checkpointStatus;
         // The values of this generation only: one restarted again before its estimates were in had none.
         c.Restart = was.State.Generation == c.Generation ? new(Clock(), was.AxisDegrees, was.Flipped) : new(Clock(), null, null);
-        c.Generation++; c.Members = []; c.Previous = [.. previous]; c.AxisDegrees = null; c.AxisMembers = []; c.AxisProblem = "";
+        c.Generation++; c.Members = []; c.Previous = [.. previous]; c.AxisPasses = []; c.AxisDegrees = null; c.AxisMembers = []; c.AxisProblem = "";
         c.Handedness = null; c.HandednessError = ""; c.HandednessErrorInputs = null; c.EstimatedUnder = null; c.ChangedMembers = [];
     }
 
@@ -68,6 +68,11 @@ public sealed partial class WarpTomoSession
     private static bool KnownHandedness(WarpTomoCheckpoint cp) => cp.DefocusHandedness != WarpTomoHandedness.Estimate;
     /// <summary>The members the tilt axis is estimated from; none when the settings know it.</summary>
     private static int AxisSeries(WarpTomoCheckpoint cp) => KnownAxis(cp) ? 0 : cp.SeriesForTiltAxis;
+    /// <summary>The tilt axis search passes: AreTomo's from the settings, Etomo's one; none when the settings know the axis.</summary>
+    private static int AxisSearchPasses(WarpTomoSettings s) => KnownAxis(s.Checkpoint) ? 0
+        : s.Alignment.Aligner is WarpTomoAligner.AreTomo2 or WarpTomoAligner.AreTomo3 ? s.Checkpoint.AxisSearchPasses : 1;
+    /// <summary>Where the members' next tilt axis search starts: the latest pass' consensus; null for the first pass.</summary>
+    private static double? SearchFrom(WarpTomoCheckpointState c) => c.AxisPasses.Count > 0 ? c.AxisPasses[^1] : null;
     /// <summary>The members the defocus handedness is estimated from; none when the settings know it.</summary>
     private static int HandSeries(WarpTomoCheckpoint cp) => KnownHandedness(cp) ? 0 : cp.SeriesForHandedness;
     /// <summary>The series the checkpoint estimates from; none when the settings know both values.</summary>
@@ -93,8 +98,9 @@ public sealed partial class WarpTomoSession
     private static ulong? SessionMatchKey(WarpTomoSettings s, double? axis, bool? flipped, ulong? template) =>
         axis is { } a && flipped is { } f && template is { } t
         && SeriesStageKeys(s, new SeriesKeyInputs(0, a, 0, f, s.MissAlignment.Enabled, t)).TryGetValue("match", out ulong match) ? match : null;
-    private static SeriesKeyInputs KeyInputs(WarpTomoSettings s, WarpTomoSeries x, ulong import, double? axis, bool? flipped, ulong? template, SeriesPicks picks) =>
-        new(import, axis, (double?)s.Checkpoint.StartingAxisDegrees ?? MdocAxis(x), flipped, MissApplied(s, x), template, picks);
+    /// <summary>A series' key inputs; its axis search starts at <paramref name="searchFrom"/>, else the starting axis or the mdoc's.</summary>
+    private static SeriesKeyInputs KeyInputs(WarpTomoSettings s, WarpTomoSeries x, ulong import, double? axis, double? searchFrom, bool? flipped, ulong? template, SeriesPicks picks) =>
+        new(import, axis, searchFrom ?? (double?)s.Checkpoint.StartingAxisDegrees ?? MdocAxis(x), flipped, MissApplied(s, x), template, picks);
 
     /// <summary>Under the lock: the checkpoint, and each imported series' stage keys, statuses and the stages it makes next.</summary>
     private void DecideStages(DateTime now)
@@ -126,7 +132,7 @@ public sealed partial class WarpTomoSession
             var members = _picking.Members.ToDictionary(m => m.Series, StringComparer.Ordinal);
             foreach (var s in imported)
             {
-                var x = KeyInputs(settings, s, s.Completed["import"], Axis(), keyFlipped, template, PicksWithin(members, s.Name, _picking.Applied));
+                var x = KeyInputs(settings, s, s.Completed["import"], Axis(), SearchFrom(c), keyFlipped, template, PicksWithin(members, s.Name, _picking.Applied));
                 _keyInputs[s] = x; s.StageKeys = SeriesStageKeys(settings, x);
             }
         }
@@ -164,8 +170,14 @@ public sealed partial class WarpTomoSession
         {
             var consensus = TiltAxisConsensus.Estimate(axisSeries.Select(s => (s.AlignedAxisDegrees, s.AlignedAxisDegrees == null ? s.AlignedAxisProblem : null)).ToArray());
             c.AxisMembers = axisSeries.Zip(consensus.Members, (s, m) => new WarpTomoAxisMember(s.Name, m.AxisDegrees, m.DeviationDegrees, m.MissingReason ?? "")).ToArray();
-            if (consensus.AxisDegrees is { } axis) c.AxisDegrees = axis; else c.AxisProblem = consensus.MissingReason ?? "";
-            EstimateCompleted(); _seriesChanged = true; Key();
+            // Before the last pass, the members search again from this pass' consensus.
+            if (consensus.AxisDegrees is { } axis && c.AxisPasses.Count + 1 < AxisSearchPasses(settings)) c.AxisPasses = [.. c.AxisPasses, axis];
+            else
+            {
+                if (consensus.AxisDegrees is { } final) c.AxisDegrees = final; else c.AxisProblem = consensus.MissingReason ?? "";
+                EstimateCompleted();
+            }
+            _seriesChanged = true; Key();
         }
 
         bool handStale = !knownHand && flipped == null && c.Handedness is { Flipped: not null } previous && previous.Inputs != handInputs;
@@ -273,7 +285,10 @@ public sealed partial class WarpTomoSession
         if (!gathering && c.Restart != null) { c.Restart = null; _seriesChanged = true; }
         if (!gathering && !handStale && c.StaleBy != null) { c.StaleBy = null; _seriesChanged = true; }
         _checkpointStatus = new(phase, Math.Min(collected, target), target, Axis(), flipped ?? (handStale ? c.Handedness.Flipped : null), handStale, holds, problem, c with { })
-            { SinceEstimate = phase == WarpTomoCheckpointPhase.Settled ? SinceEstimate() : [] };
+            {
+                SinceEstimate = phase == WarpTomoCheckpointPhase.Settled ? SinceEstimate() : [],
+                AxisPass = Axis() == null && axisNeeded > 0 ? c.AxisPasses.Count + 1 : 0, AxisPassCount = Axis() == null ? AxisSearchPasses(settings) : 0
+            };
         NoteCheckpoint();
         DecideDenoiser(settings, now);
         _seriesViewDirty = true;

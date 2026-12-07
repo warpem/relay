@@ -367,6 +367,29 @@ public sealed partial class WarpTomoMockWorkerTests
         Assert.Equal(["A.rawtlt", "A.st", TiltSeries.TiltStackThumbnailDirName], Directory.EnumerateFileSystemEntries(stack).Select(Path.GetFileName).Order(StringComparer.Ordinal));
     }
 
+    // AreTomo searches the tilt axis in passes, each from the previous pass' consensus, and fixes the last pass' consensus;
+    // nothing after the alignment runs until then.
+    [Fact]
+    public async Task AreTomoSearchesTheTiltAxisInPasses()
+    {
+        await using var f = new Fixture(s => SeriesSettings(s) with
+        {
+            MissAlignment = new() { Enabled = false }, Alignment = SeriesSettings(s).Alignment with { Aligner = WarpTomoAligner.AreTomo3 },
+            Checkpoint = new() { SeriesForTiltAxis = 2, SeriesForHandedness = 2, AxisSearchPasses = 3 }
+        });
+        f.WriteSeries("flipped1"); f.WriteSeries("flipped2");
+        await f.StartAsync();
+        await f.UntilAsync(() => f.Session.Checkpoint is { Phase: WarpTomoCheckpointPhase.Collecting, AxisPass: 2 });
+        Assert.Equal((3, 0), (f.Session.Checkpoint.AxisPassCount, f.Session.Checkpoint.Collected));
+        Assert.Single(f.Session.Checkpoint.State.AxisPasses);
+        Assert.All(f.Session.Series, s => Assert.Equal(WarpTomoStageStatus.Held, s.Stages["ctf"]));
+        await f.UntilAsync(() => f.Session.Series.Count == 2 && f.Session.Series.All(Finished), 180);
+
+        var settled = f.Session.Checkpoint;
+        Assert.Equal((WarpTomoCheckpointPhase.Settled, 2, 0), (settled.Phase, settled.State.AxisPasses.Count, settled.AxisPassCount));
+        Assert.All(f.Session.Series, s => Assert.All(Metadata(f, s.Name).TiltAxisAngles, a => Assert.Equal((float)settled.AxisDegrees!.Value, a, 1e-3f)));
+    }
+
     // A snapshot that cannot be read makes its stage and those after it anew; the session goes on.
     [Fact]
     public async Task AnUnreadableSnapshotIsMadeAnew()

@@ -176,6 +176,11 @@ public sealed record WarpTomoCheckpoint
 {
     /// <summary>The first imported series the tilt axis is estimated from.</summary>
     public int SeriesForTiltAxis { get; init; } = 10;
+    /// <summary>
+    /// AreTomo's tilt axis searches: each after the first starts from the previous one's consensus, and the last one's
+    /// consensus is the axis. Etomo searches once.
+    /// </summary>
+    public int AxisSearchPasses { get; init; } = 3;
     /// <summary>The first imported series the defocus handedness is estimated from.</summary>
     public int SeriesForHandedness { get; init; } = 5;
     /// <summary>Reads settings saved with one count for both estimates.</summary>

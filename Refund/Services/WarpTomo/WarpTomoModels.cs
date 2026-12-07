@@ -132,6 +132,8 @@ public sealed record WarpTomoCheckpointState
     /// a Re-estimate on its own.
     /// </summary>
     public DateTime? StaleBy { get; set; }
+    /// <summary>The consensus of each tilt axis search pass before the last, °, the next pass searching from the latest.</summary>
+    public IReadOnlyList<double> AxisPasses { get; set; } = [];
     /// <summary>The members' consensus tilt axis, °; null until estimated, or with <see cref="AxisProblem"/>.</summary>
     public double? AxisDegrees { get; set; }
     public IReadOnlyList<WarpTomoAxisMember> AxisMembers { get; set; } = [];
@@ -205,6 +207,9 @@ public sealed record WarpTomoCheckpointStatus(WarpTomoCheckpointPhase Phase, int
     public static readonly WarpTomoCheckpointStatus Unknown = new(WarpTomoCheckpointPhase.Collecting, 0, 0, null, null, false, true, "", new());
     /// <summary>The applied settings the estimates predate that change a member's alignment input, in the settings' order.</summary>
     public IReadOnlyList<WarpTomoNetChange> SinceEstimate { get; init; } = [];
+    /// <summary>While the tilt axis is searched: the pass the members align for (from 1), and how many there are.</summary>
+    public int AxisPass { get; init; }
+    public int AxisPassCount { get; init; }
 }
 
 /// <summary>

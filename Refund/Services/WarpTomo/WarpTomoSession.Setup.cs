@@ -280,7 +280,7 @@ public sealed partial class WarpTomoSession
         bool memberAligns = false;
         foreach (var s in import.Keys)
         {
-            var next = nextKeys[s] = SeriesStageKeys(draft, KeyInputs(draft, s, import[s].Key, axis, keyFlipped, template, PicksWithin(members, s.Name, appliedDraft)));
+            var next = nextKeys[s] = SeriesStageKeys(draft, KeyInputs(draft, s, import[s].Key, axis, restart ? null : SearchFrom(c), keyFlipped, template, PicksWithin(members, s.Name, appliedDraft)));
             var forced = Forced(s);
             foreach (string stage in chainDraft.Order)
             {
@@ -452,7 +452,7 @@ public sealed partial class WarpTomoSession
         return members.Select(s =>
         {
             ulong import = ImportKey(settings, s, s.Tilts.Select(t => TiltOf(s, t)).ToArray(), s.Completion.Dropped, TiltKey).Key;
-            return SeriesStageKeys(settings, KeyInputs(settings, s, import, axis, null, null, null)).TryGetValue("align", out ulong align) ? align : (ulong?)null;
+            return SeriesStageKeys(settings, KeyInputs(settings, s, import, axis, SearchFrom(_checkpoint), null, null, null)).TryGetValue("align", out ulong align) ? align : (ulong?)null;
         }).ToArray();
     }
     /// <summary>Under the lock: keeps a series action in the history, by whom and what it redid.</summary>
