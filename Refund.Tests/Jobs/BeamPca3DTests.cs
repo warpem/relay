@@ -87,10 +87,9 @@ public partial class BeamPca3DTests : IDisposable
         Assert.Contains("show-progress", args.Keys);
         Assert.Equal(1, job.GpuCount);
         Assert.Contains("beam", job.RequiredModules);
-        Assert.Equal("", args["no-density"]);
-        // Other optional settings stay at Beam's defaults, and refinement options pca3d doesn't have are absent.
+        // Optional settings stay at Beam's defaults, and refinement options pca3d doesn't have are absent.
         foreach (string name in new[] { "particle-diameter", "max-tilts", "metadata-dir", "initial-resolution", "maximum-particles",
-                     "cache-dir", "reference-half-1", "reference-half-2", "translation-range", "local-angular-range", "beams",
+                     "density", "no-density", "cache-dir", "reference-half-1", "reference-half-2", "translation-range", "local-angular-range", "beams",
                      "dont-align-symmetry", "pose-marginalization-temperature", "regularization", "iterations", "resume" })
             Assert.DoesNotContain(name, args.Keys);
     }
@@ -117,6 +116,7 @@ public partial class BeamPca3DTests : IDisposable
         Assert.Equal("6", args["components"]);
         Assert.Equal("8.5", args["resolution"]);
         Assert.Equal("C2", args["symmetry"]);
+        Assert.Equal("", args["density"]);
         Assert.DoesNotContain("no-density", args.Keys);
         Assert.Equal("50000", args["maximum-particles"]);
         Assert.Equal("11", args["seed"]);

@@ -97,9 +97,8 @@ public partial class BeamPca3D : BeamParticleJob
         helpText: "Target band edge. The working grid is a Fourier crop of the particles that puts it at 2/3 of Nyquist.")]
     [RelayProperty] public decimal Resolution { get; set; } = 10;
 
-    [UiBool("no-density", "Population density", reverse: true,
+    [UiBool("density", "Population density",
         helpText: "Deconvolve the population density of the latents: a Gaussian mixture sized by half-set cross-validation. Takes a few minutes.")]
-    // Off by default: the deconvolution weights each particle by a noise that depends on its own latent estimate.
     [RelayProperty] public bool Density { get; set; }
 
     [UiIntNullable("maximum-particles", "Maximum particles", min: 4, max: int.MaxValue, isAdvanced: true,
