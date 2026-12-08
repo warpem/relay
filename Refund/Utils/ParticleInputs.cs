@@ -18,6 +18,7 @@ public static class ParticleInputs
     // tilt-series particle sets carry no tomograms STAR, so merging them must not ask for one.
     internal static bool UsesWarpMetadata(PortIn port) => port.Job is Jobs.Refinement.Refinement3D.BeamRefine3D.BeamParticleJob
         || (port.Job is Jobs.Common.Tools.DeduplicateParticles.DeduplicateParticles
+                or Jobs.Common.Tools.RelayDeduplicateParticles.RelayDeduplicateParticles
             && Sources(port).All(s => string.IsNullOrEmpty(s.Resource?.TomogramsStarPath)));
 
     public static List<Issue> Validate(IReadOnlyList<(string Label, ParticleSet Resource)> inputs, bool warpMetadata = false)

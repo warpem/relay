@@ -201,10 +201,17 @@ internal sealed class ParticleStarMerger(CancellationToken cancellationToken)
                     AddHash(hash, Value(optics.Row[Array.IndexOf(optics.Columns, label)]));
                 }
             }
+            else if (column == "rlnTomoTiltSeriesName" && IsWarpDummyTiltSeries(value))
+                AddHash(hash, "warp:dummy_tiltseries");
             else AddHash(hash, value);
         }
         return Convert.ToHexString(hash.GetHashAndReset());
     }
+
+    // WarpTools ts_export_particles points every tomogram at a header-only placeholder MRC written
+    // into its own output folder, so two exports of the same tomogram differ only in that folder.
+    private static bool IsWarpDummyTiltSeries(string value) =>
+        System.IO.Path.GetFileName(value) == "dummy_tiltseries.mrc";
 
     private string BlockSignature(Input input, Block block)
     {
