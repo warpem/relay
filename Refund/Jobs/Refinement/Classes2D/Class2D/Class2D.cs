@@ -641,8 +641,9 @@ public class Class2D : RelionJob, IClusterJob
     {
         var result = base.ComposeCommandArguments();
 
-        // Double the sampling steps for RELION's command line
-        result["offset_step"] = (OffsetSampling * 2).ToString(CultureInfo.InvariantCulture);
+        // RELION takes offsets in pixels (the UI is in Å); the step, like the in-plane step, is the
+        // pre-oversampling one and therefore doubled. Must precede the additional arguments (raw CLI values).
+        RelionSampling.ConvertOffsets(result, RelionSampling.GetParticlePixelSize(PortsIn["Particles"], Space.RootDirectory));
         result["psi_step"] = (AngularSampling * 2).ToString(CultureInfo.InvariantCulture);
 
         // Add any user-specified additional arguments

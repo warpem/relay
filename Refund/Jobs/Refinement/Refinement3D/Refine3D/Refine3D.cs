@@ -808,11 +808,10 @@ public class Refine3D : RelionJob, IClusterJob, IPooledJob, IPoolStatus
     {
         var result = base.ComposeCommandArguments();
 
-        result["offset_step"] = (OffsetSampling * 2).ToString(CultureInfo.InvariantCulture);
-        result["healpix_order"] = Math.Max(1, HealpixOrder - 1).ToString(CultureInfo.InvariantCulture);
-
         // add CLI options based on input resources
         ParticleSet particleSet = ParticleInputs.Describe(PortsIn["Particles"]);
+
+        ApplySamplingArguments(result, RelionSampling.GetParticlePixelSize(PortsIn["Particles"], Space.RootDirectory));
         Map reference = PortsIn["Reference"].GetSingleResource<MapList>().Maps.First();
 
         if (particleSet.DataDimensionality == ParticleType.Tiltseries)
@@ -860,6 +859,30 @@ public class Refine3D : RelionJob, IClusterJob, IPooledJob, IPoolStatus
         // Applied last so pool-owned arguments win over the above (incl. AdditionalArguments and --gpu).
         if (IsPooled)
             ApplyPoolArguments(result);
+
+        return result;
+    }
+
+    /// <summary>
+    /// Converts the angular and offset search parameters in <paramref name="result"/> from the UI's conventions to
+    /// RELION's, as the RELION GUI does: HEALPix orders are given before adaptive oversampling (one lower), offsets
+    /// are in pixels rather than Å (step also doubled), and helical angular ranges become Gaussian sigmas, which
+    /// the GUI only passes while the sampling is still coarser than the local-search threshold.
+    /// </summary>
+    /// <param name="result">Arguments as composed by the base class.</param>
+    /// <param name="pixelSize">Pixel size of the particle images in Å.</param>
+    public Dictionary<string, string> ApplySamplingArguments(Dictionary<string, string> result, decimal pixelSize)
+    {
+        result["healpix_order"] = RelionSampling.ToCliHealpixOrder(HealpixOrder).ToString(CultureInfo.InvariantCulture);
+        if (result.ContainsKey("auto_local_healpix_order"))
+            result["auto_local_healpix_order"] = RelionSampling.ToCliHealpixOrder(LocalSearchesFrom).ToString(CultureInfo.InvariantCulture);
+
+        RelionSampling.ConvertOffsets(result, pixelSize);
+
+        if (HealpixOrder == LocalSearchesFrom)
+            RelionSampling.RemoveHelicalSigmas(result);
+        else
+            RelionSampling.ConvertHelicalSigmas(result);
 
         return result;
     }

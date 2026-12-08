@@ -155,10 +155,11 @@ public sealed class ParticleMergeTests : IDisposable
     [Fact]
     public void SingleInputDoesNotReadOrCopyFiles()
     {
-        var resource = new ParticleSet { HasData = true, ParticlesSingleStarPath = Path.Combine(_root, "nonexistent.star") };
+        // The star file is only read for its pixel size when composing the command, never merged or copied.
+        var resource = Spa("single.star");
         var job = Connect(new Class2D(), resource);
         job.Stage(CancellationToken.None);
-        Assert.Equal("nonexistent.star", job.ComposeCommandArguments()["i"]);
+        Assert.Equal("single.star", job.ComposeCommandArguments()["i"]);
         Assert.False(Directory.Exists(ParticleInputs.DirectoryFor(job.PortsIn["Particles"])));
     }
 

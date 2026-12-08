@@ -10,6 +10,10 @@
 /// initial alignment, and 1.875° at order 5, the standard for local searches.
 /// 
 /// Higher HEALPix orders provide finer angular sampling but increase computational requirements.
+///
+/// The UI value is the sampling after adaptive oversampling, as in the RELION GUI. RELION's command line takes the
+/// order before oversampling, one lower, for both "healpix_order" and "auto_local_healpix_order"; the jobs convert
+/// with <see cref="Refund.Utils.RelionSampling.ToCliHealpixOrder"/>. Order 0 (60°) has no RELION equivalent.
 /// 
 /// Used in two main contexts:
 /// 1. Initial angular sampling ("healpix_order") - Controls the density of initial orientation search

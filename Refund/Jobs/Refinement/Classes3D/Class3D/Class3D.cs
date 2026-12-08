@@ -966,6 +966,28 @@ public class Class3D : RelionJob, IClusterJob, IPooledJob, IPoolStatus
     /// Like other RelionJob subclasses, this implementation follows a consistent pattern of
     /// parameter handling, making it easier to maintain across the codebase.
     /// </remarks>
+    /// <summary>
+    /// Converts the angular and offset search parameters in <paramref name="result"/> from the UI's conventions to
+    /// RELION's, as the RELION GUI does: the HEALPix order is given before adaptive oversampling (one lower),
+    /// offsets are in pixels rather than Å (step also doubled), and helical angular ranges become Gaussian sigmas,
+    /// which the GUI only passes for global searches.
+    /// </summary>
+    /// <param name="result">Arguments as composed by the base class.</param>
+    /// <param name="pixelSize">Pixel size of the particle images in Å.</param>
+    public Dictionary<string, string> ApplySamplingArguments(Dictionary<string, string> result, decimal pixelSize)
+    {
+        result["healpix_order"] = RelionSampling.ToCliHealpixOrder(HealpixOrder).ToString(CultureInfo.InvariantCulture);
+
+        RelionSampling.ConvertOffsets(result, pixelSize);
+
+        if (!DoAlignment || AlignmentType == Class3DAlignmentType.Local)
+            RelionSampling.RemoveHelicalSigmas(result);
+        else
+            RelionSampling.ConvertHelicalSigmas(result);
+
+        return result;
+    }
+
     public override Dictionary<string, string> ComposeCommandArguments()
     {
         // Start with base arguments from RelionJob, IClusterJob
@@ -973,10 +995,9 @@ public class Class3D : RelionJob, IClusterJob, IPooledJob, IPoolStatus
 
         var reference = PortsIn[PortInMaps].GetSingleResource<MapList>().Maps.First();
 
-        // Apply RELION-specific adjustments to parameters
-        // Note: RELION offset_step is 2x the UI value, and healpix_order is 1 lower than the UI value 
-        result["offset_step"] = (OffsetSampling * 2).ToString(CultureInfo.InvariantCulture);
-        result["healpix_order"] = Math.Max(1, HealpixOrder - 1).ToString(CultureInfo.InvariantCulture);
+        // Apply RELION-specific unit conversions (HEALPix order, offsets in pixels, helical sigmas).
+        // Must precede the additional arguments, which are raw RELION CLI values.
+        ApplySamplingArguments(result, RelionSampling.GetParticlePixelSize(PortsIn[PortInParticles], Space.RootDirectory));
 
         // Add any user-provided additional arguments
         if (!string.IsNullOrWhiteSpace(AdditionalArguments))
