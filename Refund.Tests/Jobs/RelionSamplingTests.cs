@@ -2,25 +2,22 @@ using Refund.DataModel;
 using Refund.JobResources;
 using Refund.Jobs.Refinement.Classes2D.Class2D;
 using Refund.Jobs.Refinement.Classes3D.Class3D;
+using Refund.UIFields;
 using Refund.Utils;
 using Refine3DJob = Refund.Jobs.Refinement.Refinement3D.Refine3D.Refine3D;
 
 namespace Refund.Tests.Jobs;
 
 /// <summary>
-/// Relay's angular sampling and offset parameters must reach RELION in RELION's units. The expected values mirror
-/// what the RELION GUI (pipeline_jobs.cpp, Refine3D/Class3D/Class2D getCommands) writes for the same settings, and
-/// were checked against relion_refine 5.0.1: <c>--offset_range 2.5 --offset_step 1</c> on 2.0 Å/px data is recorded
-/// in run_it000_sampling.star as an offset range of 5 Å and a step of 2 Å, i.e. the CLI takes pixels.
+/// Relay's angular sampling and search parameters must reach RELION in RELION's conventions. The expected values
+/// mirror what the RELION GUI (pipeline_jobs.cpp, Refine3D/Class3D/Class2D getCommands) writes for the same settings,
+/// and were checked against relion_refine 5.0.1: offsets are in pixels (as in the GUI and in Relay's UI), the offset
+/// step is doubled, and HEALPix orders are given before adaptive oversampling.
 /// </summary>
 [Collection("JobRegistry")]
-public class RelionSamplingTests : IDisposable
+public class RelionSamplingTests
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "relay sampling " + Guid.NewGuid().ToString("N"));
-
-    public RelionSamplingTests() => Directory.CreateDirectory(_root);
-
-    public void Dispose() => Directory.Delete(_root, true);
+    private const string Root = "/tmp/relay-sampling-tests";
 
     #region Pure conversions
 
@@ -42,19 +39,8 @@ public class RelionSamplingTests : IDisposable
         Assert.Throws<ArgumentOutOfRangeException>(() => RelionSampling.ToCliHealpixOrder(ui));
 
     [Fact]
-    public void Offsets_AreConvertedFromAngstromToPixels_AndTheStepIsDoubled()
-    {
-        Assert.Equal(2.5m, RelionSampling.ToCliOffsetRange(5m, 2m));
-        Assert.Equal(1m, RelionSampling.ToCliOffsetStep(1m, 2m));  // 1 Å = 0.5 px, doubled for oversampling 1
-        Assert.Equal(1.5m, RelionSampling.ToCliOffsetStep(1.5m, 2m));
-    }
-
-    [Fact]
-    public void Offsets_RejectAMissingPixelSize()
-    {
-        Assert.Throws<ArgumentOutOfRangeException>(() => RelionSampling.ToCliOffsetRange(5m, 0m));
-        Assert.Throws<ArgumentOutOfRangeException>(() => RelionSampling.ToCliOffsetStep(5m, -1m));
-    }
+    public void OffsetStep_IsDoubledForOversampling() =>
+        Assert.Equal(1.5m, RelionSampling.ToCliOffsetStep(0.75m));
 
     [Theory]
     [InlineData(15f, 5f)]
@@ -67,50 +53,42 @@ public class RelionSamplingTests : IDisposable
 
     #endregion
 
-    #region Pixel size lookup
+    #region UI
 
-    private string WriteParticles(string name, string pixelSize)
+    [Fact]
+    public void RelionJobs_DoNotOfferTheSixtyDegreeSampling()
     {
-        string path = Path.Combine(_root, name);
-        File.WriteAllText(path,
-            "data_optics\n\nloop_\n_rlnOpticsGroup #1\n_rlnImagePixelSize #2\n_rlnImageSize #3\n" +
-            $"1 {pixelSize} 64\n\ndata_particles\n\nloop_\n_rlnImageName #1\n000001@a.mrcs\n");
-        return path;
+        foreach (var (type, property) in new[]
+                 {
+                     (typeof(Class3D), nameof(Class3D.HealpixOrder)),
+                     (typeof(Class3DContinue), nameof(Class3D.HealpixOrder)),
+                     (typeof(Refine3DJob), nameof(Refine3DJob.HealpixOrder)),
+                     (typeof(Refine3DJob), nameof(Refine3DJob.LocalSearchesFrom)),
+                 })
+        {
+            var field = (UiHealpix)type.GetProperty(property)!.GetCustomAttributes(typeof(UiHealpix), true).Single();
+            Assert.Equal(1, field.MinOrder);
+        }
     }
 
     [Fact]
-    public void PixelSize_IsReadFromTheOpticsTable()
-    {
-        var particles = new ParticleSet { ParticlesSingleStarPath = WriteParticles("p.star", "1.3") };
-        Assert.Equal(1.3m, RelionSampling.GetParticlePixelSize(particles, _root));
-    }
+    public void FieldsWithoutAMinimumStillOfferEveryOrder() =>
+        Assert.Equal(0, new UiHealpix("subdivisions", "x").MinOrder);
 
     [Fact]
-    public void PixelSize_ForTiltSeriesFollowsTheOptimisationSetToTheParticles()
+    public void OffsetFields_AreInPixels()
     {
-        Directory.CreateDirectory(Path.Combine(_root, "Select", "job001"));
-        WriteParticles("Select/job001/particles.star", "3.4");
-        string set = Path.Combine(_root, "Select", "job001", "optimisation_set.star");
-        File.WriteAllText(set, "data_\n\n_rlnTomoParticlesFile Select/job001/particles.star\n_rlnTomoTomogramsFile tomograms.star\n");
-
-        var particles = new ParticleSet { DataDimensionality = ParticleType.Tiltseries, OptimisationSetStarPath = set };
-        Assert.Equal(3.4m, RelionSampling.GetParticlePixelSize(particles, _root));
+        foreach (var (type, property) in new[]
+                 {
+                     (typeof(Class3D), nameof(Class3D.OffsetRange)), (typeof(Class3D), nameof(Class3D.OffsetSampling)),
+                     (typeof(Class2D), nameof(Class2D.OffsetRange)), (typeof(Class2D), nameof(Class2D.OffsetSampling)),
+                     (typeof(Refine3DJob), nameof(Refine3DJob.OffsetRange)), (typeof(Refine3DJob), nameof(Refine3DJob.OffsetSampling)),
+                 })
+        {
+            var field = (UiFieldBase)type.GetProperty(property)!.GetCustomAttributes(typeof(UiFieldBase), true).Single();
+            Assert.Equal("px", ((UiDecimal)field).Unit);
+        }
     }
-
-    [Theory]
-    [InlineData("0")]
-    [InlineData("-2")]
-    [InlineData("abc")]
-    public void PixelSize_RejectsInvalidValues(string value)
-    {
-        var particles = new ParticleSet { ParticlesSingleStarPath = WriteParticles("bad.star", value) };
-        Assert.Throws<InvalidOperationException>(() => RelionSampling.GetParticlePixelSize(particles, _root));
-    }
-
-    [Fact]
-    public void PixelSize_ThrowsWhenTheParticlesAreMissing() =>
-        Assert.Throws<FileNotFoundException>(() => RelionSampling.GetParticlePixelSize(
-            new ParticleSet { ParticlesSingleStarPath = Path.Combine(_root, "none.star") }, _root));
 
     #endregion
 
@@ -122,55 +100,46 @@ public class RelionSamplingTests : IDisposable
         input.Edges.Add(new Edge { Source = source, Target = input });
     }
 
-    private ParticleSet Particles(string pixelSize = "2") => new()
+    private static ParticleSet Particles() => new()
     {
         HasData = true, HasAngles = true, HasShifts = true, HasCtf = true,
-        ParticlesSingleStarPath = WriteParticles("input.star", pixelSize)
+        ParticlesSingleStarPath = Root + "/input.star"
     };
 
-    private Refine3DJob NewRefine3D(string pixelSize = "2")
+    private static Refine3DJob NewRefine3D()
     {
         JobRegistry.EnsurePopulated();
-        var job = new Refine3DJob { Id = 1, Space = new Space { RootDirectory = _root } };
-        Connect(job.PortsIn["Particles"], Particles(pixelSize));
-        Connect(job.PortsIn["Reference"], new MapList([new Map(averageVolumePath: Path.Combine(_root, "map.mrc"))]));
+        var job = new Refine3DJob { Id = 1, Space = new Space { RootDirectory = Root } };
+        Connect(job.PortsIn["Particles"], Particles());
+        Connect(job.PortsIn["Reference"], new MapList([new Map(averageVolumePath: Root + "/map.mrc")]));
         return job;
     }
 
-    private Class3D NewClass3D(string pixelSize = "2")
+    private static Class3D NewClass3D()
     {
         JobRegistry.EnsurePopulated();
-        var job = new Class3D { Id = 1, Space = new Space { RootDirectory = _root } };
-        Connect(job.PortsIn[Class3D.PortInParticles], Particles(pixelSize));
-        Connect(job.PortsIn[Class3D.PortInMaps], new MapList([new Map(averageVolumePath: Path.Combine(_root, "map.mrc"))]));
+        var job = new Class3D { Id = 1, Space = new Space { RootDirectory = Root } };
+        Connect(job.PortsIn[Class3D.PortInParticles], Particles());
+        Connect(job.PortsIn[Class3D.PortInMaps], new MapList([new Map(averageVolumePath: Root + "/map.mrc")]));
         return job;
     }
 
     [Fact]
     public void Refine3D_PassesOffsetsInPixelsAndOrdersBeforeOversampling()
     {
-        var job = NewRefine3D(pixelSize: "2");
+        var job = NewRefine3D();
         job.HealpixOrder = 3;      // 7.5°
         job.LocalSearchesFrom = 5; // 1.8°
-        job.OffsetRange = 5m;      // Å
-        job.OffsetSampling = 1m;   // Å
+        job.OffsetRange = 5m;
+        job.OffsetSampling = 1m;
 
         var args = job.ComposeCommandArguments();
 
         Assert.Equal("2", args["healpix_order"]);
         Assert.Equal("4", args["auto_local_healpix_order"]);
-        Assert.Equal("2.5", args["offset_range"]);
-        Assert.Equal("1", args["offset_step"]);
+        Assert.Equal("5", args["offset_range"]);
+        Assert.Equal("2", args["offset_step"]);
         Assert.Equal("1", args["oversampling"]);
-    }
-
-    [Fact]
-    public void Refine3D_OffsetsFollowThePixelSizeOfTheParticles()
-    {
-        var args = NewRefine3D(pixelSize: "1.25").ComposeCommandArguments();
-
-        Assert.Equal("4", args["offset_range"]);  // 5 Å / 1.25
-        Assert.Equal("1.6", args["offset_step"]); // 1 Å / 1.25 * 2
     }
 
     [Fact]
@@ -205,21 +174,30 @@ public class RelionSamplingTests : IDisposable
     }
 
     [Fact]
+    public void Refine3D_SixtyDegreeSamplingFailsLoudly()
+    {
+        var job = NewRefine3D();
+        job.HealpixOrder = 0;
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => job.ComposeCommandArguments());
+    }
+
+    [Fact]
     public void Refine3D_AdditionalArgumentsAreRawRelionValues()
     {
-        var job = NewRefine3D(pixelSize: "2");
-        job.AdditionalArguments = "--offset_range 7 --auto_local_healpix_order 3";
+        var job = NewRefine3D();
+        job.AdditionalArguments = "--offset_step 3 --auto_local_healpix_order 3";
 
         var args = job.ComposeCommandArguments();
 
-        Assert.Equal("7", args["offset_range"]);
+        Assert.Equal("3", args["offset_step"]);
         Assert.Equal("3", args["auto_local_healpix_order"]);
     }
 
     [Fact]
     public void Class3D_PassesOffsetsInPixelsAndOrdersBeforeOversampling()
     {
-        var job = NewClass3D(pixelSize: "2");
+        var job = NewClass3D();
         job.HealpixOrder = 3;
         job.OffsetRange = 5m;
         job.OffsetSampling = 1m;
@@ -227,8 +205,8 @@ public class RelionSamplingTests : IDisposable
         var args = job.ComposeCommandArguments();
 
         Assert.Equal("2", args["healpix_order"]);
-        Assert.Equal("2.5", args["offset_range"]);
-        Assert.Equal("1", args["offset_step"]);
+        Assert.Equal("5", args["offset_range"]);
+        Assert.Equal("2", args["offset_step"]);
     }
 
     [Fact]
@@ -261,24 +239,17 @@ public class RelionSamplingTests : IDisposable
     public void Class3D_AdditionalArgumentsAreRawRelionValues()
     {
         var job = NewClass3D();
-        job.AdditionalArguments = "--offset_range 7";
+        job.AdditionalArguments = "--offset_step 3";
 
-        Assert.Equal("7", job.ComposeCommandArguments()["offset_range"]);
+        Assert.Equal("3", job.ComposeCommandArguments()["offset_step"]);
     }
 
     [Fact]
-    public void Class3DContinue_ConvertsUsingThePixelSizeOfTheContinuedRun()
+    public void Class3DContinue_PassesOffsetsInPixelsAndOrdersBeforeOversampling()
     {
         JobRegistry.EnsurePopulated();
-        string optimiser = Path.Combine(_root, "Class3D", "job001", "run_it010_optimiser.star");
-        Directory.CreateDirectory(Path.GetDirectoryName(optimiser)!);
-        File.WriteAllText(Path.Combine(_root, "Class3D", "job001", "run_it010_model.star"),
-                          "data_model_general\n\n_rlnReferenceDimensionality 3\n_rlnPixelSize 2.000000\n");
-        File.WriteAllText(optimiser,
-                          "data_optimiser_general\n\n_rlnModelStarFile Class3D/job001/run_it010_model.star\n");
-
-        var job = new Class3DContinue { Id = 2, Space = new Space { RootDirectory = _root } };
-        Connect(job.PortsIn[Class3DContinue.PortInOptimizer], new ContinuableClass3D(optimiser));
+        var job = new Class3DContinue { Id = 2, Space = new Space { RootDirectory = Root } };
+        Connect(job.PortsIn[Class3DContinue.PortInOptimizer], new ContinuableClass3D(Root + "/run_it010_optimiser.star"));
         job.HealpixOrder = 4;
         job.OffsetRange = 5m;
         job.OffsetSampling = 1m;
@@ -286,23 +257,23 @@ public class RelionSamplingTests : IDisposable
         var args = job.ComposeCommandArguments();
 
         Assert.Equal("3", args["healpix_order"]);
-        Assert.Equal("2.5", args["offset_range"]);
-        Assert.Equal("1", args["offset_step"]);
+        Assert.Equal("5", args["offset_range"]);
+        Assert.Equal("2", args["offset_step"]);
     }
 
     [Fact]
     public void Class2D_PassesOffsetsInPixels()
     {
         JobRegistry.EnsurePopulated();
-        var job = new Class2D { Id = 1, Space = new Space { RootDirectory = _root } };
-        Connect(job.PortsIn["Particles"], Particles(pixelSize: "2"));
+        var job = new Class2D { Id = 1, Space = new Space { RootDirectory = Root } };
+        Connect(job.PortsIn["Particles"], Particles());
         job.OffsetRange = 5m;
         job.OffsetSampling = 1m;
 
         var args = job.ComposeCommandArguments();
 
-        Assert.Equal("2.5", args["offset_range"]);
-        Assert.Equal("1", args["offset_step"]);
+        Assert.Equal("5", args["offset_range"]);
+        Assert.Equal("2", args["offset_step"]);
     }
 
     #endregion

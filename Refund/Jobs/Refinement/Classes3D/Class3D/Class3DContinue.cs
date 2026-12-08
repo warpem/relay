@@ -145,8 +145,8 @@ public class Class3DContinue : Class3D
             result["skip_align"] = "";
         result["offset_range"] = OffsetRange.ToString(CultureInfo.InvariantCulture);
         result["offset_step"] = OffsetSampling.ToString(CultureInfo.InvariantCulture);
-        // Å -> pixels of the continued run's images, and the HEALPix order before oversampling
-        ApplySamplingArguments(result, RelionSampling.GetOptimizerPixelSize(continuedJob.OptimizerStarPath, Space.RootDirectory));
+        // HEALPix order before oversampling, doubled offset step
+        ApplySamplingArguments(result);
         if (AllowCoarserSampling)
             result["allow_coarser_sampling"] = "";
         if (AlignmentType == Class3DAlignmentType.Local)

@@ -92,21 +92,9 @@ public class RelionParticleInputTests
     private static ParticleSet ParticleOutput(Job job) => Assert.IsType<ParticleSet>(
         job.PortsOut.Values.First(p => p.ResourceType == typeof(ParticleSet)).GetResource());
 
-    // RELION jobs read the particle pixel size (to give offsets in pixels), so the inputs must exist.
-    private static void WriteInputFiles()
-    {
-        Directory.CreateDirectory(Root + "/input");
-        File.WriteAllText(Root + "/input/particles.star",
-            "data_optics\n\nloop_\n_rlnOpticsGroup #1\n_rlnImagePixelSize #2\n1 1.5\n\n" +
-            "data_particles\n\nloop_\n_rlnImageName #1\n000001@a.mrcs\n");
-        File.WriteAllText(Root + "/input/optimisation_set.star",
-            "data_\n\n_rlnTomoParticlesFile input/particles.star\n_rlnTomoTomogramsFile input/tomograms.star\n");
-    }
-
     private static void ConnectInputs(Job job, ParticleType type)
     {
         JobRegistry.EnsurePopulated();
-        WriteInputFiles();
         job.Id = 424;
         job.Space = new Space { RootDirectory = Root };
         if (job is Class3DContinue)

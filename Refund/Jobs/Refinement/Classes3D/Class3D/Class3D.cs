@@ -364,7 +364,8 @@ public class Class3D : RelionJob, IClusterJob, IPooledJob, IPoolStatus
                          "on the sphere. The samplings are approximate numbers and vary slightly over " +
                          "the sphere.",
                ConditionalOnField = nameof(DoAlignment),
-               ConditionalOnValue = true)]
+               ConditionalOnValue = true,
+               MinOrder = 1)]
     [RelayProperty]
     public int HealpixOrder { get; set; } = 3;
 
@@ -373,10 +374,10 @@ public class Class3D : RelionJob, IClusterJob, IPooledJob, IPoolStatus
                max: 1000,
                stepSize: 0.1,
                helpText: "Probabilities will be calculated only for translations in a circle " +
-                         "with this radius (in Angstrom). The center of this circle changes at " +
+                         "with this radius (in pixels). The center of this circle changes at " +
                          "every iteration and is placed at the optimal translation for each " +
                          "image in the previous iteration.",
-               Unit = "Å",
+               Unit = "px",
                ConditionalOnField = nameof(DoAlignment),
                ConditionalOnValue = true)]
     [RelayProperty]
@@ -386,8 +387,8 @@ public class Class3D : RelionJob, IClusterJob, IPooledJob, IPoolStatus
                min: 0.1,
                max: 1000,
                stepSize: 0.1,
-               helpText: "Translations will be sampled with this step-size (in Angstrom).",
-               Unit = "Å",
+               helpText: "Translations will be sampled with this step-size (in pixels).",
+               Unit = "px",
                ConditionalOnField = nameof(DoAlignment),
                ConditionalOnValue = true)]
     [RelayProperty]
@@ -969,16 +970,15 @@ public class Class3D : RelionJob, IClusterJob, IPooledJob, IPoolStatus
     /// <summary>
     /// Converts the angular and offset search parameters in <paramref name="result"/> from the UI's conventions to
     /// RELION's, as the RELION GUI does: the HEALPix order is given before adaptive oversampling (one lower),
-    /// offsets are in pixels rather than Å (step also doubled), and helical angular ranges become Gaussian sigmas,
+    /// the offset step is doubled, and helical angular ranges become Gaussian sigmas,
     /// which the GUI only passes for global searches.
     /// </summary>
     /// <param name="result">Arguments as composed by the base class.</param>
-    /// <param name="pixelSize">Pixel size of the particle images in Å.</param>
-    public Dictionary<string, string> ApplySamplingArguments(Dictionary<string, string> result, decimal pixelSize)
+    public Dictionary<string, string> ApplySamplingArguments(Dictionary<string, string> result)
     {
         result["healpix_order"] = RelionSampling.ToCliHealpixOrder(HealpixOrder).ToString(CultureInfo.InvariantCulture);
 
-        RelionSampling.ConvertOffsets(result, pixelSize);
+        RelionSampling.ConvertOffsetStep(result);
 
         if (!DoAlignment || AlignmentType == Class3DAlignmentType.Local)
             RelionSampling.RemoveHelicalSigmas(result);
@@ -995,9 +995,9 @@ public class Class3D : RelionJob, IClusterJob, IPooledJob, IPoolStatus
 
         var reference = PortsIn[PortInMaps].GetSingleResource<MapList>().Maps.First();
 
-        // Apply RELION-specific unit conversions (HEALPix order, offsets in pixels, helical sigmas).
+        // Apply RELION-specific unit conversions (HEALPix order, offset step, helical sigmas).
         // Must precede the additional arguments, which are raw RELION CLI values.
-        ApplySamplingArguments(result, RelionSampling.GetParticlePixelSize(PortsIn[PortInParticles], Space.RootDirectory));
+        ApplySamplingArguments(result);
 
         // Add any user-provided additional arguments
         if (!string.IsNullOrWhiteSpace(AdditionalArguments))

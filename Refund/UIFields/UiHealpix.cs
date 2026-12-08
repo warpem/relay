@@ -13,7 +13,8 @@
 ///
 /// The UI value is the sampling after adaptive oversampling, as in the RELION GUI. RELION's command line takes the
 /// order before oversampling, one lower, for both "healpix_order" and "auto_local_healpix_order"; the jobs convert
-/// with <see cref="Refund.Utils.RelionSampling.ToCliHealpixOrder"/>. Order 0 (60°) has no RELION equivalent.
+/// with <see cref="Refund.Utils.RelionSampling.ToCliHealpixOrder"/>. Order 0 (60°) has no RELION equivalent, so
+/// RELION jobs set <see cref="MinOrder"/> to 1.
 /// 
 /// Used in two main contexts:
 /// 1. Initial angular sampling ("healpix_order") - Controls the density of initial orientation search
@@ -34,6 +35,11 @@ public class UiHealpix : UiFieldBase
     /// <param name="label">Display label in the UI (e.g., "Angular sampling" or "Local searches from angular sampling")</param>
     /// <param name="helpText">Optional tooltip text explaining HEALPix usage in this context</param>
     /// <param name="isAdvanced">Whether this is an advanced option (typically false as angular sampling is a critical parameter)</param>
+    /// <summary>
+    /// Coarsest order offered in the dropdown. RELION jobs set this to 1, as RELION has no 60° sampling.
+    /// </summary>
+    public int MinOrder { get; init; } = 0;
+
     public UiHealpix(string cliName, string label, string helpText = "", bool isAdvanced = false)
         : base(cliName, label, helpText, isAdvanced)
     {
