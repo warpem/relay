@@ -105,6 +105,35 @@ public static class RelayMcpProjections
         return -1;
     }
 
+    /// <summary>
+    /// Parses a class selection such as "1,3", "2-4" or "1, 3-5" into sorted, distinct 1-based class numbers.
+    /// Strings rather than a JSON array, because some MCP clients drop array-typed parameters.
+    /// </summary>
+    /// <exception cref="ArgumentException">The text is empty, malformed, or a range runs backwards.</exception>
+    public static int[] ParseClassList(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+            throw new ArgumentException("Select at least one class, e.g. \"1,3\" or \"2-4\".");
+
+        var result = new SortedSet<int>();
+        foreach (var part in text.Split([',', ';', ' '], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            var bounds = part.Split('-', StringSplitOptions.TrimEntries);
+            if (bounds.Length is < 1 or > 2 || !int.TryParse(bounds[0], out int from) ||
+                !int.TryParse(bounds[^1], out int to))
+                throw new ArgumentException($"Cannot read '{part}' as a class number or range; use e.g. \"1,3\" or \"2-4\".");
+            if (to < from)
+                throw new ArgumentException($"Range '{part}' runs backwards.");
+            if (to - from >= 1000)
+                throw new ArgumentException($"Range '{part}' is too large.");
+            for (int c = from; c <= to; c++)
+                result.Add(c);
+        }
+        if (result.Count == 0)
+            throw new ArgumentException("Select at least one class, e.g. \"1,3\" or \"2-4\".");
+        return result.ToArray();
+    }
+
     public static JobResultDto ToResultDto(string port, Downloadable d, int iteration) =>
         new(port, d.Name, d.Description, iteration);
 
