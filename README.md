@@ -208,6 +208,13 @@ spent. A worker that Slurm preempts is replaced at once and never uses the budge
 MCP clients can call `resize_job_pool(projectId, spaceId, jobId, desiredSize)`. The `Pool` field returned
 by `get_job` reports `DesiredSize`, `Running`, `Pending`, `Stopping`, `Submitted`, and `CanResize`.
 
+### Labelling jobs over MCP
+
+`update_job_info(projectId, spaceId, jobId, alias?, notes?)` sets a job's alias and notes, for example to
+describe what each arm of an A/B comparison changes. An omitted field is left alone and an empty string
+clears it. Notes are replaced, not appended. `list_jobs` and `get_job` return `Notes` when set. It needs
+`EditRun` access and also works on running jobs, since it never touches execution.
+
 ### Submission script template
 
 The script template is a shell script submitted to your scheduler for each job. It uses `{{ variable }}` placeholders that Relay fills in at submission time:

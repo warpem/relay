@@ -25,6 +25,22 @@ public class RelayMcpProjectionsTests
     }
 
     [Fact]
+    public void JobDtos_IncludeNotesOnlyWhenSet()
+    {
+        EnsurePopulated();
+        var mutable = new MotionAndCTF2D();
+        Assert.Null(RelayMcpProjections.ToDto(mutable.AsReadOnly()).Notes);
+        Assert.Null(RelayMcpProjections.ToDetailDto(mutable.AsReadOnly()).Notes);
+
+        mutable.Alias = "arm B";
+        mutable.Notes = "B: gain-corrected, patch 5x5";
+        var dto = RelayMcpProjections.ToDto(mutable.AsReadOnly());
+        Assert.Equal("arm B", dto.Alias);
+        Assert.Equal("B: gain-corrected, patch 5x5", dto.Notes);
+        Assert.Equal("B: gain-corrected, patch 5x5", RelayMcpProjections.ToDetailDto(mutable.AsReadOnly()).Notes);
+    }
+
+    [Fact]
     public void BuildJobTypeSummaries_IncludesKnownTypeWithCategoryPath()
     {
         EnsurePopulated();
