@@ -248,7 +248,8 @@ public class Refine3D : RelionJob, IClusterJob, IPooledJob, IPoolStatus
                helpText: "There are only a few discrete angular samplings possible because we use " +
                          "the HealPix library to generate the sampling of the first two Euler angles " +
                          "on the sphere. The samplings are approximate numbers and vary slightly over " +
-                         "the sphere. hp2=15deg, hp3=7.5deg, etc")]
+                         "the sphere. hp2=15deg, hp3=7.5deg, etc",
+               MinOrder = 1)]
     [RelayProperty]
     public int HealpixOrder { get; set; } = 3;
 
@@ -257,10 +258,10 @@ public class Refine3D : RelionJob, IClusterJob, IPooledJob, IPoolStatus
                max: 1000,
                stepSize: 0.1,
                helpText: "Probabilities will be calculated only for translations in a circle " +
-                         "with this radius (in Angstrom). The center of this circle changes at " +
+                         "with this radius (in pixels). The center of this circle changes at " +
                          "every iteration and is placed at the optimal translation for each " +
                          "image in the previous iteration.",
-               Unit = "Å")]
+               Unit = "px")]
     [RelayProperty]
     public decimal OffsetRange { get; set; } = 5m;
 
@@ -268,8 +269,8 @@ public class Refine3D : RelionJob, IClusterJob, IPooledJob, IPoolStatus
                min: 0.1,
                max: 1000,
                stepSize: 0.1,
-               helpText: "Translations will be sampled with this step-size (in Angstrom).",
-               Unit = "Å")]
+               helpText: "Translations will be sampled with this step-size (in pixels).",
+               Unit = "px")]
     [RelayProperty]
     public decimal OffsetSampling { get; set; } = 1m;
 
@@ -278,7 +279,8 @@ public class Refine3D : RelionJob, IClusterJob, IPooledJob, IPoolStatus
                          "angular searches of -6/+6 times the sampling rate will be used from this " +
                          "angular sampling rate onwards. For most lower-symmetric particles a value of " +
                          "1.8 degrees will be sufficient. Perhaps icosahedral symmetries may benefit from " +
-                         "a smaller value such as 0.9 degrees.")]
+                         "a smaller value such as 0.9 degrees.",
+               MinOrder = 1)]
     [RelayProperty]
     public int LocalSearchesFrom { get; set; } = 5;
 
@@ -808,11 +810,10 @@ public class Refine3D : RelionJob, IClusterJob, IPooledJob, IPoolStatus
     {
         var result = base.ComposeCommandArguments();
 
-        result["offset_step"] = (OffsetSampling * 2).ToString(CultureInfo.InvariantCulture);
-        result["healpix_order"] = Math.Max(1, HealpixOrder - 1).ToString(CultureInfo.InvariantCulture);
-
         // add CLI options based on input resources
         ParticleSet particleSet = ParticleInputs.Describe(PortsIn["Particles"]);
+
+        ApplySamplingArguments(result);
         Map reference = PortsIn["Reference"].GetSingleResource<MapList>().Maps.First();
 
         if (particleSet.DataDimensionality == ParticleType.Tiltseries)
@@ -860,6 +861,29 @@ public class Refine3D : RelionJob, IClusterJob, IPooledJob, IPoolStatus
         // Applied last so pool-owned arguments win over the above (incl. AdditionalArguments and --gpu).
         if (IsPooled)
             ApplyPoolArguments(result);
+
+        return result;
+    }
+
+    /// <summary>
+    /// Converts the angular and offset search parameters in <paramref name="result"/> from the UI's conventions to
+    /// RELION's, as the RELION GUI does: HEALPix orders are given before adaptive oversampling (one lower), the offset
+    /// step is doubled, and helical angular ranges become Gaussian sigmas, which
+    /// the GUI only passes while the sampling is still coarser than the local-search threshold.
+    /// </summary>
+    /// <param name="result">Arguments as composed by the base class.</param>
+    public Dictionary<string, string> ApplySamplingArguments(Dictionary<string, string> result)
+    {
+        result["healpix_order"] = RelionSampling.ToCliHealpixOrder(HealpixOrder).ToString(CultureInfo.InvariantCulture);
+        if (result.ContainsKey("auto_local_healpix_order"))
+            result["auto_local_healpix_order"] = RelionSampling.ToCliHealpixOrder(LocalSearchesFrom).ToString(CultureInfo.InvariantCulture);
+
+        RelionSampling.ConvertOffsetStep(result);
+
+        if (HealpixOrder == LocalSearchesFrom)
+            RelionSampling.RemoveHelicalSigmas(result);
+        else
+            RelionSampling.ConvertHelicalSigmas(result);
 
         return result;
     }

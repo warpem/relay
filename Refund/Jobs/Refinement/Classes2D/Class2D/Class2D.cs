@@ -264,10 +264,10 @@ public class Class2D : RelionJob, IClusterJob
                max: 1000,
                stepSize: 0.1,
                helpText: "Probabilities will be calculated only for translations in a circle " +
-                         "with this radius (in Angstrom). The center of this circle changes at " +
+                         "with this radius (in pixels). The center of this circle changes at " +
                          "every iteration and is placed at the optimal translation for each " +
                          "image in the previous iteration.",
-               Unit = "Å",
+               Unit = "px",
                ConditionalOnField = nameof(DoAlignment),
                ConditionalOnValue = true)]
     [RelayProperty]
@@ -277,8 +277,8 @@ public class Class2D : RelionJob, IClusterJob
                min: 0.1,
                max: 1000,
                stepSize: 0.1,
-               helpText: "Translations will be sampled with this step-size (in Angstrom).",
-               Unit = "Å",
+               helpText: "Translations will be sampled with this step-size (in pixels).",
+               Unit = "px",
                ConditionalOnField = nameof(DoAlignment),
                ConditionalOnValue = true)]
     [RelayProperty]
@@ -641,8 +641,9 @@ public class Class2D : RelionJob, IClusterJob
     {
         var result = base.ComposeCommandArguments();
 
-        // Double the sampling steps for RELION's command line
-        result["offset_step"] = (OffsetSampling * 2).ToString(CultureInfo.InvariantCulture);
+        // The offset step, like the in-plane step, is the pre-oversampling one and therefore doubled.
+        // Must precede the additional arguments (raw CLI values).
+        RelionSampling.ConvertOffsetStep(result);
         result["psi_step"] = (AngularSampling * 2).ToString(CultureInfo.InvariantCulture);
 
         // Add any user-specified additional arguments
