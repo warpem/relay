@@ -566,7 +566,7 @@ public class RelayMcpTools(IHttpContextAccessor contextAccessor, DataManager dat
         [Description("The project id.")] int projectId,
         [Description("The space id.")] int spaceId,
         [Description("The id of the 3D classification or initial-model job.")] int jobId,
-        [Description("1-based class numbers to select, as numbered in the job's results (list_job_results shows 'Class N: ...'). An initial model is one class if the job was run with a single class.")] int[] classes,
+        [Description("1-based class numbers to select, as numbered in the job's results (list_job_results shows 'Class N: ...'), as a comma-separated list and/or ranges: \"2\", \"1,3\" or \"2-4\". An initial model with a single class is \"1\".")] string classes,
         [Description("Optional iteration to select from; omit for the latest iteration with results. Initial-model Beam jobs only allow their final iteration.")] int? iteration = null,
         [Description("Optional view id (from list_views); omit for the first view that shows the job.")] int? viewId = null)
     {
@@ -582,7 +582,10 @@ public class RelayMcpTools(IHttpContextAccessor contextAccessor, DataManager dat
             view = space.FindView(viewId.Value);
             if (view == null) throw new McpException($"View {viewId} not found in space {spaceId}.");
         }
-        var created = await Invoke(() => dataManager.CreateClass3DSelection(user, job, classes ?? [], iteration, view));
+        int[] parsed;
+        try { parsed = RelayMcpProjections.ParseClassList(classes); }
+        catch (ArgumentException ex) { throw new McpException(ex.Message); }
+        var created = await Invoke(() => dataManager.CreateClass3DSelection(user, job, parsed, iteration, view));
         return new CreatedDto(created.Id, created.AliasOrId);
     }
 
