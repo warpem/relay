@@ -627,7 +627,7 @@ public partial class DataManager
     /// A live session starts as <see cref="StartLiveSession"/> does, with the worker queue and pool size it is configured for.
     /// </remarks>
     public Task QueueLocalJob(ReadOnlyUser user, ReadOnlyJob job) =>
-        QueueJob(user, job, _queueRepository.LocalQueue.AsReadOnly());
+        QueueJob(user, job, _queueRepository.LocalQueue.AsReadOnly(), continuation: false);
 
     /// <summary>
     /// Queues a job for execution on a remote cluster.
@@ -649,7 +649,7 @@ public partial class DataManager
     /// Jobs that control their own execution, such as live sessions, run only in Relay, so a cluster queue refuses them.
     /// </remarks>
     public Task QueueClusterJob(ReadOnlyUser user, ReadOnlyJob job, ReadOnlyJobQueue queue) =>
-        QueueJob(user, job, queue);
+        QueueJob(user, job, queue, continuation: false);
 
     /// <summary>A live session runs in Relay and sends its GPU workers to its own worker queue, so it is queued only locally.</summary>
     private void EnsureLiveSessionQueuedLocally(string session, string type, int queueId, string queue)
@@ -660,13 +660,21 @@ public partial class DataManager
                 $"so it cannot be queued on {queue}. Queue it locally to start processing.");
     }
 
-    private async Task QueueJob(ReadOnlyUser user, ReadOnlyJob job, ReadOnlyJobQueue queue)
+    /// <summary>
+    /// Continues a failed, aborted or interrupted job in place from its last completely written iteration
+    /// (e.g. after a cluster time limit), instead of clearing it and starting over. Parameters stay as they were;
+    /// the queue may differ from the stopped run's. See <see cref="Job.SupportsContinuation"/>.
+    /// </summary>
+    public Task ContinueJob(ReadOnlyUser user, ReadOnlyJob job, ReadOnlyJobQueue queue) =>
+        QueueJob(user, job, queue, continuation: true);
+
+    private async Task QueueJob(ReadOnlyUser user, ReadOnlyJob job, ReadOnlyJobQueue queue, bool continuation)
     {
         try
         {
             // A live session starts as Start processing does, on the workers it is configured for: the generic path
-            // would skip its settings and worker queue.
-            if (job is Refund.Jobs.LiveSession.ReadOnlyLiveSessionJob session)
+            // would skip its settings and worker queue. It can't be continued, which the generic path reports.
+            if (!continuation && job is Refund.Jobs.LiveSession.ReadOnlyLiveSessionJob session)
             {
                 EnsureLiveSessionQueuedLocally(job.QualifiedName, job.TypeName, queue.Id, queue.QualifiedName);
                 await StartLiveSession(user, session);
@@ -679,8 +687,15 @@ public partial class DataManager
                 var mutableJob = ResolveJob(job.Space.Project.Id, job.Space.Id, job.Id);
                 var mutableQueue = ResolveQueue(queue.Id);
 
-                if (_queueRepository.HasExecutionAttempt(mutableJob) ||
-                    !mutableJob.CanTransitionState(JobStatus.Waiting))
+                if (_queueRepository.HasExecutionAttempt(mutableJob))
+                    throw new Exception("Job cannot be started.");
+                if (continuation)
+                {
+                    // A stopped job goes straight back to Waiting; the attempt's projection sets the status.
+                    if (mutableJob.WhyCannotContinue() is { } reason)
+                        throw new Exception(reason);
+                }
+                else if (!mutableJob.CanTransitionState(JobStatus.Waiting))
                     throw new Exception("Job cannot be started.");
 
                 EnsureJobInputsValid(mutableJob);
@@ -701,6 +716,10 @@ public partial class DataManager
                     {
                         queued.QueueId = mutableQueue.Id;
                         queued.SubmittedByUsername = originalUser.Username;
+                        if (continuation)
+                            queued.BeginContinuation();
+                        else
+                            queued.EndContinuation();
                     });
                 await _queueRepository.QueueJobAsync(mutableJob, mutableQueue);
             });

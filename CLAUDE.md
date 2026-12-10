@@ -255,6 +255,14 @@ Parameter edits use `UpdateJobParameters`; general `UpdateJob` is for metadata a
 updates. Parameters, input connections, and consumed upstream files cannot change while owned.
 A live session's settings change while owned only through its Apply command, under the same lock.
 
+`DataManager.ContinueJob(user, job, queue)` (menu "Continue job", MCP `continue_job`) resumes a Failed,
+Aborted or Interrupted job in place instead of rerunning it, for types with `SupportsContinuation`
+(RELION Class2D, Class3D and variants, Refine3D, InitialReference; see `RelionJob`'s Continuation region). The new
+attempt keeps the job directory and calls `StageContinuation` instead of staging inputs. RELION jobs
+continue from the newest iteration whose optimiser/model/data/sampling files all exist, passing only
+compute options plus `--continue`; `--o` is spelled differently from the optimiser's stored root
+because an identical root makes RELION rename outputs to `run_ct{N}_*`.
+
 ### Secure File Handling
 
 ```csharp
