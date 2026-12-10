@@ -86,7 +86,7 @@ public class UniqueViewNameAttribute : ValidationAttribute
         if (value is string viewName &&
             session.Space.Views.Any(p => p.Alias.Equals(viewName.Trim(), StringComparison.OrdinalIgnoreCase)))
         {
-            return new ValidationResult("A view with this name already exists");
+            return context.Invalid("A view with this name already exists");
         }
         
         return ValidationResult.Success;

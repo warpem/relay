@@ -88,7 +88,7 @@ public class UniqueSpaceNameAttribute : ValidationAttribute
         if (value is string spaceName &&
             session.Project?.Spaces.Any(s => s.Alias.Equals(spaceName.Trim(), StringComparison.OrdinalIgnoreCase)) == true)
         {
-            return new ValidationResult("A space with this name already exists in this project");
+            return context.Invalid("A space with this name already exists in this project");
         }
         
         return ValidationResult.Success;
@@ -111,20 +111,19 @@ public class DirectoryValidAttribute : ValidationAttribute
     protected override ValidationResult IsValid(object value, ValidationContext context)
     {
         var model = context.ObjectInstance as CreateSpaceModel;
-        if (model == null) return new ValidationResult("Invalid model type");
+        if (model == null) return context.Invalid("Invalid model type");
         
         if (value is string spaceDir)
         {
             if (!Directory.Exists(spaceDir))
             {
-                return new ValidationResult("This directory does not exist");
+                return context.Invalid("This directory does not exist");
             }
 
             try
             {
                 // Test write permissions by creating and deleting a temporary file
-                var tempFile = Path.GetTempFileName();
-                tempFile = Path.Combine(spaceDir, Path.GetFileName(tempFile));
+                var tempFile = Path.Combine(spaceDir, Path.GetRandomFileName());
 
                 using (var file = File.Create(tempFile))
                 {
@@ -133,9 +132,9 @@ public class DirectoryValidAttribute : ValidationAttribute
 
                 File.Delete(tempFile);
             }
-            catch (Exception e)
+            catch (Exception)
             {
-                return new ValidationResult("Relay doesn't have write permissions in this directory");
+                return context.Invalid("Relay doesn't have write permissions in this directory");
             }
             
             // Check if a Relay space already exists in this directory
@@ -155,7 +154,7 @@ public class DirectoryValidAttribute : ValidationAttribute
                     model.ExistingSpacePath = string.Empty;
                     model.ExistingSpaceId = -1;
                     
-                    return new ValidationResult("A Relay space already exists in this directory and is connected to a project");
+                    return context.Invalid("A Relay space already exists in this directory and is connected to a project");
                 }
                 else
                 {
@@ -171,7 +170,7 @@ public class DirectoryValidAttribute : ValidationAttribute
                     }
                     catch (Exception ex)
                     {
-                        return new ValidationResult($"Found a space file but it appears to be invalid: {ex.Message}");
+                        return context.Invalid($"Found a space file but it appears to be invalid: {ex.Message}");
                     }
                 }
             }

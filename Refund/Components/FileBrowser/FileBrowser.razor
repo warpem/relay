@@ -16,9 +16,12 @@
     <!-- Address Bar -->
     <div class="address-bar">
         <span class="non-editable-part">@TopLevelFolderLabel</span>
+        @* Enter navigates. Without the form attribute it also submits the host form (e.g. Create space) before the
+           typed path is committed; the id names no element, so the input belongs to no form. *@
         <RelayTextInput Value="@EditableAddress"
                          Placeholder="Enter path"
                          ValueChanged="@HandleAddressBarKeyDown"
+                         form="file-browser-address-no-form"
                          Style="flex: 1;" />
     </div>
 

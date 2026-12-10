@@ -121,9 +121,11 @@ public static class Helper
                 {
                     if(File.Exists(path: path))
                     {
-                        using(var stream = File.Open(path: path, mode: FileMode.Open, access: FileAccess.Read))
+                        // Only readability matters. Without sharing, Unix .NET takes an exclusive flock, which fails
+                        // while anything else, including another validation of the same file, has it open.
+                        using(var stream = File.Open(path: path, mode: FileMode.Open, access: FileAccess.Read,
+                                                     share: FileShare.ReadWrite | FileShare.Delete))
                         {
-                            // Successfully opened the file, so it's not restricted
                         }
                     }
                     else if(Directory.Exists(path: path))

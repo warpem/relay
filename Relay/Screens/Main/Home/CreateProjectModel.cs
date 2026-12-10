@@ -54,7 +54,7 @@ public class UniqueProjectNameAttribute : ValidationAttribute
         if (value is string projectName &&
             dataManager.Projects.Any(p => p.Alias.Equals(projectName.Trim(), StringComparison.OrdinalIgnoreCase)))
         {
-            return new ValidationResult("A project with this name already exists");
+            return context.Invalid("A project with this name already exists");
         }
         
         return ValidationResult.Success;
