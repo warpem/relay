@@ -15,7 +15,7 @@ namespace Refund.Jobs.Ts.Reconstruction.Denoising;
 /// This is based on the WarpTools ReconstructTiltseries command.
 /// </summary>
 [GenerateReadOnly]
-public class Denoising : WarpToolsJob, IClusterJob
+public class Denoising : WarpToolsJob, IClusterJob, ITomogramSelection
 {
     public override string TypeGuid => "ef2ac481-e330-4f3c-9238-8f5e270e2d58";
     
@@ -49,6 +49,12 @@ public class Denoising : WarpToolsJob, IClusterJob
     public const string PortInModel = "Model";
     public const string PortOutTomogramSet = "Tomograms";
     public const string PortOutModel = "Model";
+
+    /// <summary>
+    /// Names of tomograms deselected in the expanded view, to be exported as a tomogram selection.
+    /// </summary>
+    [RelayProperty]
+    public HashSet<string> DeselectedTomograms { get; set; } = new();
     
     #region Parameters
 
