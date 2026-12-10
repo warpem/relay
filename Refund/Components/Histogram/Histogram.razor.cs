@@ -207,7 +207,8 @@ public partial class Histogram : IAsyncDisposable
         // Update JS if needed
         if (binsChanged || secondaryBinsChanged || MinRange != _previousMinRange || MaxRange != _previousMaxRange || 
             Color != _previousColor || SecondaryColor != _previousSecondaryColor || SelectedRangeStart != _previousRangeStart || 
-            SelectedRangeEnd != _previousRangeEnd || LogarithmicY != _previousLogarithmicY || MinBinWidth != _previousMinBinWidth)
+            SelectedRangeEnd != _previousRangeEnd || LogarithmicY != _previousLogarithmicY || MinBinWidth != _previousMinBinWidth ||
+            IsDisabled != _previousIsDisabled)
         {
             await UpdateHistogramAsync();
             
@@ -219,6 +220,7 @@ public partial class Histogram : IAsyncDisposable
             _previousRangeEnd = SelectedRangeEnd;
             _previousLogarithmicY = LogarithmicY;
             _previousMinBinWidth = MinBinWidth;
+            _previousIsDisabled = IsDisabled;
         }
 
         await base.OnParametersSetAsync();
@@ -430,6 +432,7 @@ public partial class Histogram : IAsyncDisposable
     // Field tracking for parameter changes
     private double _previousMinBinWidth;
     private bool _previousLogarithmicY;
+    private bool _previousIsDisabled;
     private decimal _previousMinRange;
     private decimal _previousMaxRange;
     private string _previousColor = "#0078D4";

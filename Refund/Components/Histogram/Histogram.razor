@@ -16,8 +16,6 @@
                 Max="@(Math.Max(SelectedRangeEnd - MinGapInValues, MinRange).ToString(CultureInfo.InvariantCulture))"
                 Step="@GetEffectiveStepSize().ToString(CultureInfo.InvariantCulture)"
                 Style="width: 100%"
-                Immediate="true"
-                ImmediateDelay="300"
                 AutoComplete="off"
                 Disabled="@IsDisabled"/>
 
@@ -29,8 +27,6 @@
                 Max="@MaxRange.ToString(CultureInfo.InvariantCulture)"
                 Step="@GetEffectiveStepSize().ToString(CultureInfo.InvariantCulture)"
                 Style="width: 100%"
-                Immediate="true"
-                ImmediateDelay="300"
                 AutoComplete="off"
                 Disabled="@IsDisabled"/>
         </div>
