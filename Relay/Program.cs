@@ -143,6 +143,9 @@ builder.Services.AddRazorComponents()
            options.MaximumParallelInvocationsPerClient = 1;
            options.MaximumReceiveMessageSize = 64 * 1024;
            options.StreamBufferCapacity = 10;
+           // Autofac reports every array type as a service, so SignalR would bind the byte[] of an uploaded
+           // file chunk from DI and reject the client's call. Blazor's hub takes all its arguments from the client.
+           options.DisableImplicitFromServicesParameters = true;
        });
 
 // Add user secrets for development

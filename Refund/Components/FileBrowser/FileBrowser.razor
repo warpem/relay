@@ -11,6 +11,7 @@
                      MaximumFileSize="@((long)1 << 31)"
                      BufferSize="@(1 << 20)"
                      OnProgressChange="@OnFileUploadProgressChange"
+                     OnFileError="@OnFileUploadError"
                      OnCompleted="@OnFileUploadCompleted" />
 
     <!-- Address Bar -->

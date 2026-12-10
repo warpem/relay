@@ -1038,15 +1038,12 @@ public partial class FileBrowser : ComponentBase, IAsyncDisposable
         StateHasChanged();
     }
 
-    /// <summary>
-    /// Handles errors during file upload.
-    /// Removes the toast notification for the failed upload.
-    /// </summary>
-    /// <param name="file">Event arguments for the file that failed to upload</param>
-    void OnFileUploadError(FluentInputFileEventArgs file)
+    void OnFileUploadError(FluentInputFileErrorEventArgs error)
     {
-        RemoveUploadToast(file.Name);
-        
+        if (error.FileName != null)
+            RemoveUploadToast(error.FileName);
+        _ = ToastService.ShowErrorToastAsync($"Couldn't upload {error.FileName}: {error.ErrorMessage}");
+
         StateHasChanged();
     }
     
