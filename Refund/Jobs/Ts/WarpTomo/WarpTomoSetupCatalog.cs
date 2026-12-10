@@ -209,13 +209,13 @@ public static class WarpTomoSetupCatalog
 
         new("Reconstruction.PixelSizeAngstrom", "Tomogram", "Tomogram pixel size", WarpTomoSetupControl.Decimal, "Å/px", Max: 100, Step: .5,
             Note: s => WarpTomoSession.ReconstructionVoxels(s) is { } v ? $"{v.X} × {v.Y} × {v.Z} voxels" : null, Help: "The pixel size of the reconstructed tomograms."),
-        new("Reconstruction.NormalizeTilts", "Tomogram", "Normalize tilt images", WarpTomoSetupControl.Switch, Advanced: true, Help: "Normalize the tilt images before reconstruction."),
+        new("Reconstruction.NormalizeTilts", "Tomogram", "Normalize tilt images", WarpTomoSetupControl.Switch, Advanced: true, Help: "Convert each tilt to contrast, I/Ī − 1, and scale the series to an RMS standard deviation of 1. Needs averages proportional to electron counts, without an offset or high-pass."),
         new("Reconstruction.InvertContrast", "Tomogram", "Invert contrast", WarpTomoSetupControl.Switch, Advanced: true,
-            Help: "Invert the contrast, which template matching on cryo data needs: density is dark in the tilt images."),
+            Help: "Invert the contrast, so density that is dark in the tilt images is bright in the tomogram."),
         new("Reconstruction.HalvesFrom", "Tomogram", "Half-tomograms from", WarpTomoSetupControl.Choice, Advanced: true,
             Help: "What the half-tomograms the denoiser trains on are reconstructed from: odd and even frames, or alternating tilts, which works less well."),
         new("Reconstruction.OnlyFullySampledVoxels", "Tomogram", "Only fully sampled voxels", WarpTomoSetupControl.Switch, Advanced: true,
-            Help: "Mask out voxels some tilt images miss because of excessive shifts; don't use with template matching."),
+            Help: "Mask out voxels some tilt images miss because of excessive shifts."),
 
         new("Denoising.Enabled", "", "Denoise tomograms", WarpTomoSetupControl.Switch, Help: "Denoise the tomograms with a model trained on their half-tomograms."),
         new("Denoising.Base", "Model", "Base model", WarpTomoSetupControl.Choice, Help: "The model the first training fine-tunes."),

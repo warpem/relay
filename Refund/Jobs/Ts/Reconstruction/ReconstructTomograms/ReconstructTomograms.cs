@@ -83,22 +83,20 @@ public class ReconstructTomograms : WarpToolsJobGpu, IClusterJob
     public decimal DeconvHighpass { get; set; } = 300.0M;
 
     /// <summary>
-    /// Mask out voxels that aren't contained in some of the tilt images (due to excessive sample shifts); 
-    /// don't use if you intend to run template matching
+    /// Mask out voxels that aren't contained in some of the tilt images (due to excessive sample shifts)
     /// </summary>
     [RelayProperty]
     [UiFieldGroup("Post-processing", 1)]
     [UiBool("keep_full_voxels", "Only keep fully sampled voxels",
-            "Mask out voxels that aren't contained in some of the tilt images (due to excessive sample shifts); don't use if you intend to run template matching")]
+            "Mask out voxels that aren't contained in some of the tilt images (due to excessive sample shifts)")]
     public bool KeepFullVoxels { get; set; } = false;
 
     /// <summary>
-    /// Don't invert the contrast; contrast inversion is needed for template matching on cryo data,
-    /// i.e. when the density is dark in original images
+    /// Don't invert the contrast
     /// </summary>
     [RelayProperty]
     [UiBool("dont_invert", "Don't invert contrast",
-            "Don't invert the contrast; contrast inversion is needed for template matching on cryo data, i.e., when the density is dark in original images")]
+            "Don't invert the contrast, leaving density as dark as in the tilt images")]
     public bool NoInvert { get; set; } = false;
 
     /// <summary>
@@ -106,7 +104,8 @@ public class ReconstructTomograms : WarpToolsJobGpu, IClusterJob
     /// </summary>
     [RelayProperty]
     [UiBool("dont_normalize", "Don't normalize",
-            "Don't normalize the tilt images")]
+            "Don't normalize the tilt images. Normalization converts each tilt to contrast, I/Ī − 1, and scales the series " +
+            "to an RMS standard deviation of 1; it needs averages proportional to electron counts, without an offset or high-pass")]
     public bool NoNormalize { get; set; } = false;
 
     /// <summary>
@@ -144,23 +143,6 @@ public class ReconstructTomograms : WarpToolsJobGpu, IClusterJob
             "Also produce two half-tomograms, each reconstructed from half of the tilts (doesn't work quite as well as generating from frames)")]
     public bool DoHalfmapTilts { get; set; } = false;
 
-    /// <summary>
-    /// Reconstruction is performed locally using sub-volumes of this size in pixels
-    /// </summary>
-    [RelayProperty]
-    [UiFieldGroup("Advanced Options", 3)]
-    [UiInt("subvolume_size", "Subvolume size", min: 16, max: 512, stepSize: 16,
-           helpText: "Reconstruction is performed locally using sub-volumes of this size in pixels")]
-    public int SubVolumeSize { get; set; } = 64;
-
-    /// <summary>
-    /// Padding factor for the reconstruction sub-volumes (helps with aliasing effects at sub-volume borders)
-    /// </summary>
-    [RelayProperty]
-    [UiInt("subvolume_padding", "Subvolume padding", min: 1, max: 10, stepSize: 1,
-           helpText: "Padding factor for the reconstruction sub-volumes (helps with aliasing effects at sub-volume borders)")]
-    public int SubVolumePadding { get; set; } = 3;
-    
     #endregion
 
     public ReconstructTomograms()
