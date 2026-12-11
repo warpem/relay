@@ -85,7 +85,7 @@ public sealed class WarpTomoCardTests
         Assert.DoesNotContain("<li>", html);
         Assert.Contains("<dt>Tomograms</dt><dd>—</dd>", html);
         Assert.Contains("<dt>Denoiser</dt><dd>Off</dd>", html);
-        Assert.Contains("<dt>Tilt axis · hand</dt><dd>collecting 0 of 3</dd>", html);
+        Assert.Contains("<dt>Tilt axis · hand</dt><dd>tilt axis: 0 of 3 aligned</dd>", html);
     }
 
     // The markup without the attributes that scope isolated CSS, its entities decoded.
