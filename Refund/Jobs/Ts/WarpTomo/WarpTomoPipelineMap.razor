@@ -6,8 +6,8 @@
     bool started = Overview.EverStarted;
     var summary = Session.Summary; var checkpoint = Session.Checkpoint; var picking = Session.Picking;
     var setup = Session.Setup; var editing = setup.Draft ?? Session.Settings;
-    IReadOnlyDictionary<WarpTomoSetupPage, RailEntry> rail = started ? null
-        : Rail(editing, setup, p => Summary(p, editing, new(checkpoint, Session.Template, [], setup.History, DateTime.UtcNow))).ToDictionary(e => e.Page);
+    IReadOnlyDictionary<WarpTomoSetupPage, SetupRailEntry<WarpTomoSetupPage>> rail = started ? null
+        : Rail(editing, setup, checkpoint, p => Summary(p, editing, new(checkpoint, Session.Template, [], setup.History, DateTime.UtcNow))).ToDictionary(e => e.Page);
     bool matchOff = WarpTomoSession.StageOff(Session.Settings, "match");
 }
 <section class="pipeline-map @(started ? null : "not-started")" aria-labelledby="@($"{_uid}-title")">
@@ -37,14 +37,14 @@
                     <div class="map-cell branch @place @(matchOff ? "off" : null)" aria-hidden="true"></div>
                     break;
                 case CellKind.Checkpoint:
-                    string look = checkpoint.Phase == WarpTomoCheckpointPhase.Manual ? "known" : started ? CheckpointLook(checkpoint) : "collecting";
+                    string look = (checkpoint.Phase == WarpTomoCheckpointPhase.Manual || started ? CheckpointLook(checkpoint) : SetupCheckpointLook.Collecting).ToString().ToLowerInvariant();
                     var cpReady = started ? null : ReadinessOf(cell, rail);
                     <div class="map-cell diamond-cell cell-checkpoint @place @(cpReady?.Look)" role="listitem" data-step="checkpoint">
                         <button id="@AnchorId(cell)" class="diamond-button" @onclick="@(() => Open(cell))" aria-expanded="@(_popover && _open == cell ? "true" : "false")">
                             <svg class="diamond @look" viewBox="0 0 16 16" aria-hidden="true">
                                 <path d="M8 1.2 L14.8 8 L8 14.8 L1.2 8 Z" />
                                 @* The tilt axis is settled while only the defocus handedness is re-estimated: half green, half amber. *@
-                                @if (look == "handstale") { <path class="axis-half" d="M8 1.2 L8 14.8 L1.2 8 Z" /><path class="outline" d="M8 1.2 L14.8 8 L8 14.8 L1.2 8 Z" /> }
+                                @if (look == "reestimating") { <path class="axis-half" d="M8 1.2 L8 14.8 L1.2 8 Z" /><path class="outline" d="M8 1.2 L14.8 8 L8 14.8 L1.2 8 Z" /> }
                             </svg>
                             <span class="diamond-name">Axis &amp; defocus handedness</span>
                             @if (started)

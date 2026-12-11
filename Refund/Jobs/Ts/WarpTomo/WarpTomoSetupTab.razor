@@ -7,52 +7,15 @@
     // Read once per render: the session publishes Setup, the checkpoint and the template as they change.
     var setup = Session.Setup; var editing = setup.Draft ?? Session.Settings; var checkpoint = Session.Checkpoint; var template = Session.Template;
     var context = new SummaryContext(checkpoint, template, Lanes.Select(l => (l.Name, l.Target)).ToArray(), setup.History, DateTime.UtcNow);
-    var rail = Rail(editing, setup, p => Summary(p, editing, context), LanesIssue(Job.PoolQueueId >= 0));
-    var entries = rail.ToDictionary(e => e.Page);
+    var rail = Rail(editing, setup, checkpoint, p => Summary(p, editing, context), LanesIssue(Job.PoolQueueId >= 0));
+    var entry = rail.First(e => e.Page == State.Page);
     var changed = setup.Impact.Changes.Select(c => c.Setting).ToHashSet(StringComparer.Ordinal);
     var issues = setup.Issues.GroupBy(i => i.Setting).ToDictionary(g => g.Key, g => g.First());
     var conflicts = setup.Conflicts.ToDictionary(c => c.Setting, Conflict);
-    var page = State.Page; var entry = entries[page];
-    string Seg(WarpTomoSetupPage owner) => entries[owner].Off ? "seg off" : entries[owner].Redo > 0 ? "seg redo" : "seg";
+    var page = State.Page;
 }
 <div class="tomo-setup">
-    <nav class="setup-rail" aria-label="Setup pages">
-        <div class="rail-entries" role="tablist" aria-orientation="vertical">
-            @foreach (var e in rail)
-            {
-                @if (e.Page == WarpTomoSetupPage.Lanes) { <div class="rail-divider" role="separator"></div> }
-                bool selected = e.Page == page, line = e.Page is not (WarpTomoSetupPage.Summary or WarpTomoSetupPage.Lanes or WarpTomoSetupPage.History);
-                <button class="rail-entry @(selected ? "selected" : null) @(e.Changed > 0 ? "drafted" : null) @(e.Off ? "off" : null) @(line ? null : "track-off")"
-                        id="@($"rail-{e.Page}")" role="tab" aria-selected="@(selected ? "true" : "false")" title="@RailTitle(e)" @onclick="@(() => Open(e.Page))">
-                    <span class="gutter" aria-hidden="true">
-                        @if (line)
-                        {
-                            @switch (e.Page)
-                            {
-                                case WarpTomoSetupPage.Input: <i class="@Seg(e.Page) x9 below"></i> break;
-                                case WarpTomoSetupPage.Reconstruction: <i class="@Seg(e.Page) x9 above"></i><i class="@Seg(WarpTomoSetupPage.TemplateMatching) x9 below"></i><i class="@Seg(WarpTomoSetupPage.Denoising) split"></i> break;
-                                case WarpTomoSetupPage.Denoising: <i class="@Seg(WarpTomoSetupPage.TemplateMatching) x9 full"></i><i class="@Seg(e.Page) x19 above"></i> break;
-                                case WarpTomoSetupPage.ParticleExport: <i class="@Seg(e.Page) x9 above"></i> break;
-                                default: <i class="@Seg(e.Page) x9 above"></i><i class="@Seg(e.Page) x9 below"></i> break;
-                            }
-                            @if (e.Checkpoint) { <i class="diamond @CheckpointLook(checkpoint) @(ReestimatesCheckpoint(setup.Impact) ? "would-stale" : null)"></i> }
-                            else { <i class="node @NodeClass(e) @(e.Branch ? "x19" : "x9")"></i> }
-                        }
-                    </span>
-                    <span class="entry-text">
-                        <span class="entry-head">
-                            <span class="entry-label">@e.Title</span>
-                            @if (e.Redo > 0) { <span class="redo-count" title="@($"Apply redoes {Count(e.Redo, e.RedoTilts ? "tilt" : "series", e.RedoTilts ? "tilts" : "series")}")">↻ @e.Redo.ToString("N0")</span> }
-                            @if (e.Changed > 0) { <span class="count-pill">@e.Changed</span> }
-                            else if (e.Issue is { Kind: SettingIssueKind.Error }) { <span class="error-word">error</span> }
-                            else if (e.Off) { <span class="off-word">off</span> }
-                        </span>
-                        @if (!string.IsNullOrEmpty(e.Summary)) { <span class="entry-summary">@e.Summary</span> }
-                    </span>
-                </button>
-            }
-        </div>
-    </nav>
+    <SetupRail TPage="WarpTomoSetupPage" Entries="rail" Selected="page" OnOpen="Open" />
 
     <section class="setup-page" aria-labelledby="setup-page-title">
         <header class="setup-page-header">
@@ -184,7 +147,7 @@
                                     @if (!string.IsNullOrEmpty(h.SeriesAction)) { <div>@h.SeriesAction</div> }
                                     @if (h.Impact.Changes.Count > 0)
                                     {
-                                        <ul class="history-changes">@foreach (var c in h.Impact.Changes.Select(Item)) { <li><span class="item-path">@Title(c.Page) · @c.Label</span> <span class="old">@c.Before</span> → <span class="new">@c.After</span></li> }</ul>
+                                        <ul class="history-changes">@foreach (var c in h.Impact.Changes.Select(Item)) { <li><span class="item-path">@c.Path</span> <span class="old">@c.Before</span> → <span class="new">@c.After</span></li> }</ul>
                                     }
                                     <ul class="history-impact muted">@foreach (var line in ImpactLines(h.Impact)) { <li>@line</li> }</ul>
                                 </li>
@@ -214,24 +177,14 @@
             }
         </div>
 
-        <WarpTomoChangesBar Setup="setup" ExecutionActive="ExecutionActive" StartBlocked="@StartBlocked" Busy="Busy" ReestimateImpact="DraftReestimateImpact"
-                            OnAct="Act" OnReestimate="@(version => Apply(version, true))" OnRevertAll="RevertAll" OnRevert="RevertSetting" OnKeepMine="KeepMine" OnOpen="Open" />
+        <SetupChangesBar View="@Bar(setup, ExecutionActive, StartBlocked)" Busy="Busy" OnAct="Act" AlternativeImpact="DraftReestimateImpact" OnAlternative="@(version => Apply(version, true))"
+                         OnRevertAll="RevertAll" OnRevert="RevertSetting" OnKeepMine="KeepMine" OnOpen="@(setting => Open(WarpTomoSetupCatalog.PageOf(setting)))" OnHistory="@(() => Open(WarpTomoSetupPage.History))" />
     </section>
 </div>
 
 @code {
-    private string RailTitle(RailEntry e)
-    {
-        var parts = new List<string> { e.Title };
-        if (!string.IsNullOrEmpty(e.Summary)) parts.Add(e.Summary);
-        if (e.Changed > 0) parts.Add(Count(e.Changed, "unapplied change"));
-        if (e.Issue is { } issue) parts.Add(issue.Message);
-        if (e.Redo > 0) parts.Add($"Apply redoes {Count(e.Redo, e.RedoTilts ? "tilt" : "series", e.RedoTilts ? "tilts" : "series")}");
-        return string.Join(" · ", parts);
-    }
-
     private RenderFragment FieldRow(WarpTomoSetupField f, WarpTomoSettings editing, WarpTomoSetupStatus setup, ISet<string> changed, IReadOnlyDictionary<string, SettingIssue> issues,
-        IReadOnlyDictionary<string, ConflictLine> conflicts)
+        IReadOnlyDictionary<string, SetupConflictLine> conflicts)
     {
         bool isChanged = changed.Contains(f.Setting), refused = setup.RefusedSettings.Contains(f.Setting);
         var conflict = conflicts.GetValueOrDefault(f.Setting);
@@ -340,7 +293,7 @@
     }
 
     private RenderFragment TemplateCard(WarpTomoSettings editing, WarpTomoTemplateStatus status, ISet<string> changed, IReadOnlyDictionary<string, SettingIssue> issues,
-        IReadOnlyDictionary<string, ConflictLine> conflicts)
+        IReadOnlyDictionary<string, SetupConflictLine> conflicts)
     {
         var tm = editing.TemplateMatching;
         bool drafted = TemplateSettings.Any(changed.Contains);

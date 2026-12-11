@@ -115,10 +115,10 @@
 }
 .diamond { width: 18px; height: 18px; margin-top: calc(var(--line-y) - 9px); flex: none; overflow: visible; }
 .diamond path { fill: var(--w-surface); stroke: var(--colorNeutralStrokeAccessible, #8a8a8a); stroke-width: 1.8; }
-.diamond.amberoutline path, .diamond.waiting path { stroke: var(--w-warn); stroke-width: 2.6; }
-.diamond.handstale path { fill: #f6d282; stroke: var(--w-warn); }
-.diamond.handstale path.axis-half { fill: #a0d598; stroke: none; }
-.diamond.handstale path.outline { fill: none; }
+.diamond.attention path, .diamond.waiting path { stroke: var(--w-warn); stroke-width: 2.6; }
+.diamond.reestimating path { fill: #f6d282; stroke: var(--w-warn); }
+.diamond.reestimating path.axis-half { fill: #a0d598; stroke: none; }
+.diamond.reestimating path.outline { fill: none; }
 .diamond.settled path, .diamond.set path { fill: #a0d598; stroke: #6aa860; }
 .diamond.failed path { fill: #d94a4a; stroke: #d94a4a; }
 .diamond.known path { fill: var(--colorNeutralForeground3); stroke: var(--colorNeutralForeground3); }
@@ -127,7 +127,7 @@
 .diamond-name, .diamond-caption { max-width: calc(100% + var(--gap)); margin-inline: calc(var(--gap) / -2); overflow-wrap: break-word; }
 .diamond-name { margin-top: 4px; font-weight: 600; color: var(--colorNeutralForeground1); }
 .diamond-caption.sub { color: var(--w-muted); }
-.diamond-caption.handstale, .diamond-caption.amberoutline, .diamond-caption.attention { color: var(--w-warn); font-weight: 600; }
+.diamond-caption.reestimating, .diamond-caption.attention { color: var(--w-warn); font-weight: 600; }
 .diamond-caption.failed { color: var(--w-bad-text, var(--w-bad)); font-weight: 600; }
 .diamond-caption.readiness { display: block; }
 .diamond-button:hover .diamond-name { text-decoration: underline; }

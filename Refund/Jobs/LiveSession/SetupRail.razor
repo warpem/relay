@@ -2,26 +2,21 @@
 @using Refund.Services.LiveSession
 @* Setup's rail: one entry per page in pipeline order. The pages of stages sit on the pipeline's line: a hollow amber node
    marks a missing value, a red one an error, a hollow muted one a stage that is off; the line through a stage is dashed
-   amber while applying redoes its results. Each entry shows its key values, its unapplied changes and the results applying
+   amber while applying redoes its results. A branch leaves the line at the page above it and ends at its own node beside
+   the line; a checkpoint is a diamond. Each entry shows its key values, its unapplied changes and the results applying
    redoes. *@
 
-<nav class="setup-rail" aria-label="Setup pages">
+<nav class="setup-rail @(Entries.Any(e => e.Branch) ? "branched" : null)" aria-label="Setup pages">
     <div class="rail-entries" role="tablist" aria-orientation="vertical">
         @for (int i = 0; i < Entries.Count; i++)
         {
             var e = Entries[i];
-            bool above = i > 0 && Entries[i - 1].Track && !e.DividerBefore, below = i + 1 < Entries.Count && Entries[i + 1].Track && !Entries[i + 1].DividerBefore;
             bool selected = EqualityComparer<TPage>.Default.Equals(e.Page, Selected);
             @if (e.DividerBefore) { <div class="rail-divider" role="separator"></div> }
             <button class="rail-entry @(selected ? "selected" : null) @(e.Changed > 0 ? "drafted" : null) @(e.Off ? "off" : null) @(e.Track ? null : "track-off")"
                     id="@($"rail-{e.Page}")" role="tab" aria-selected="@(selected ? "true" : "false")" title="@Tooltip(e)" @onclick="@(() => OnOpen.InvokeAsync(e.Page))">
                 <span class="gutter" aria-hidden="true">
-                    @if (e.Track)
-                    {
-                        @if (above) { <i class="@Segment(e) above"></i> }
-                        @if (below) { <i class="@Segment(e) below"></i> }
-                        <i class="node @Node(e)"></i>
-                    }
+                    @if (e.Track) { @Line(i) }
                 </span>
                 <span class="entry-text">
                     <span class="entry-head">
@@ -42,6 +37,36 @@
     [Parameter, EditorRequired] public IReadOnlyList<SetupRailEntry<TPage>> Entries { get; set; }
     [Parameter] public TPage Selected { get; set; }
     [Parameter] public EventCallback<TPage> OnOpen { get; set; }
+
+    /// <summary>Whether the entry at <paramref name="i"/> continues the line from the one above it.</summary>
+    private bool Joined(int i) => i > 0 && i < Entries.Count && Entries[i].Track && Entries[i - 1].Track && !Entries[i].DividerBefore;
+
+    /// <summary>
+    /// The line through the entry at <paramref name="i"/> and its node. On the line, each segment takes the look of the
+    /// stage it leads into or out of; past a branch, the line leads into the next stage below it. A branch's own segment
+    /// splits off the line at the entry above it and comes down beside the line to its node.
+    /// </summary>
+    private RenderFragment Line(int i)
+    {
+        var e = Entries[i];
+        bool branchBelow = Joined(i + 1) && Entries[i + 1].Branch;
+        var next = branchBelow ? (Joined(i + 2) && !Entries[i + 2].Branch ? Entries[i + 2] : null) : Joined(i + 1) ? Entries[i + 1] : null;
+        return @<text>
+            @if (e.Branch)
+            {
+                @if (next != null) { <i class="@Segment(next) full"></i> }
+                <i class="@Segment(e) side above"></i>
+            }
+            else
+            {
+                @if (Joined(i)) { <i class="@Segment(e) above"></i> }
+                @if (next != null) { <i class="@Segment(branchBelow ? next : e) below"></i> }
+                @if (branchBelow) { <i class="@Segment(Entries[i + 1]) split"></i> }
+            }
+            @if (e.Checkpoint is { } checkpoint) { <i class="diamond @checkpoint.Look.ToString().ToLowerInvariant() @(checkpoint.Anew ? "anew" : null)"></i> }
+            else { <i class="node @Node(e) @(e.Branch ? "side" : null)"></i> }
+        </text>;
+    }
 
     private static string Segment(SetupRailEntry<TPage> e) => e.Off ? "seg off" : e.Redo > 0 ? "seg redo" : "seg";
     private static string Node(SetupRailEntry<TPage> e) => e.Issue?.Kind switch

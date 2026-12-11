@@ -88,12 +88,9 @@ public partial class WarpTomoSetupTab
         try { await dataManager.ApplyWarpTomoDraft(user, job, version, reestimate); }
         catch (DraftChangedException changed) { throw new InvalidOperationException(DraftChangedText(changed), changed); }
     }
-    private Task Act((SetupAction Action, int Version) act) => act.Action.Kind switch
-    {
-        ActionKind.Apply => Apply(act.Version, false),
-        _ => Start(act.Version)
-    };
-    private Task<WarpTomoImpact> DraftReestimateImpact() => Task.Run(() => Session.ReestimateImpact(withDraft: true));
+    private Task Act(int version) => Starts(Session.Setup, ExecutionActive) ? Start(version) : Apply(version, false);
+    /// <summary>What applying the draft with a re-estimate does, projected off the render thread.</summary>
+    private async Task<SetupImpactView> DraftReestimateImpact() => ImpactView(await Task.Run(() => Session.ReestimateImpact(withDraft: true)));
     private Task Reestimate() => Run(() => _reestimate.Confirm(DataManager, User, Job, Session));
     private Task RetryHandedness() => Run(() => DataManager.RetryWarpTomoDefocusHandedness(User, Job));
     /// <summary>Puts the settled estimates in the draft as known values, so later sessions start without estimating.</summary>
@@ -156,12 +153,6 @@ public partial class WarpTomoSetupTab
         SettingIssueKind.NeedsInput => "issue-needs",
         SettingIssueKind.Note => "issue-note",
         _ => null
-    };
-    private static string NodeClass(RailEntry e) => e.Issue?.Kind switch
-    {
-        SettingIssueKind.Error => "error",
-        SettingIssueKind.NeedsInput => "needs",
-        _ => e.Off ? "off" : "plain"
     };
 
     /// <summary>The stage's results this page decides, as the series show them now.</summary>

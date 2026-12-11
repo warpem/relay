@@ -1,24 +1,28 @@
 @using Microsoft.JSInterop
 @* Setup's changes bar, at the bottom of every page: the draft's changes and what applying them does, one consequence per
-   line, with Revert and Apply; an Apply that redoes results or drops a model shows what it does and asks first. Without a
-   draft: when settings were last applied and, while stopped, Start. *@
+   line, with Revert and Apply; an Apply that redoes results or drops a model shows what it does and asks first, as does
+   the alternative Apply beside it. Without a draft: when settings were last applied and, while stopped, Start. *@
 @if (View.Drafted)
 {
     bool problem = View.Problem.Length > 0, refused = !problem && View.Refusal.Length > 0, conflicted = View.Conflicts.Count > 0;
-    var primary = View.Primary;
+    var primary = View.Primary; var impact = ShownImpact; bool asking = _asking != Asking.None;
     <div class="changes-bar @(problem ? "danger" : refused || conflicted ? "warning" : "dirty")" role="region" aria-label="Unapplied changes">
         <div class="row row1">
             <i class="tone-dot" aria-hidden="true"></i>
             <span class="count" id="changes-count">@(View.ChangeCount == 1 ? "1 unapplied change" : $"{View.ChangeCount:N0} unapplied changes")</span>
             <span class="actions" id="@_actionsId">
-                @if (!problem && !_confirm && View.HasDetails)
+                @if (!problem && !asking && View.Impact.HasDetails)
                 {
                     <FluentButton Appearance="ButtonAppearance.Outline" OnClick="@(() => _details = !_details)" aria-expanded="@(_details ? "true" : "false")">Details</FluentButton>
                 }
                 <FluentButton Appearance="ButtonAppearance.Outline" Disabled="Busy" OnClick="@(() => OnRevertAll.InvokeAsync())">Revert</FluentButton>
+                @if (View.Alternative is { } alternative)
+                {
+                    <FluentButton Id="setup-apply-alternative" Appearance="ButtonAppearance.Outline" Disabled="@(Busy || alternative.Blocked != null || asking)" Title="@alternative.Blocked" OnClick="AskAlternative">@alternative.Label</FluentButton>
+                }
                 @if (primary != null)
                 {
-                    <FluentButton Id="setup-apply" Appearance="ButtonAppearance.Primary" Disabled="@(Busy || primary.Blocked != null || _confirm)" Title="@primary.Blocked" OnClick="Act">@primary.Label</FluentButton>
+                    <FluentButton Id="setup-apply" Appearance="ButtonAppearance.Primary" Disabled="@(Busy || primary.Blocked != null || asking)" Title="@primary.Blocked" OnClick="Act">@primary.Label</FluentButton>
                 }
             </span>
         </div>
@@ -29,7 +33,7 @@
             else
             {
                 @if (primary?.Blocked is { Length: > 0 } blocked) { <li class="blocked">@blocked</li> }
-                @foreach (var line in View.Consequences) { <li>@line</li> }
+                @foreach (var line in impact.Consequences) { <li>@line</li> }
                 @foreach (var wait in View.Waits) { <li>@wait</li> }
             }
         </ul>
@@ -67,26 +71,27 @@
         <RelayPopover AnchorId="@_actionsId" Position="Positioning.AboveEnd" Gap="6" Opened="@(Shown != null && !_reopen)" OpenedChanged="DetailsOpened" Class="details-popover">
             @if (Shown != null)
             {
-                <div class="details @(_confirm ? "confirm" : null)" role="@(_confirm ? "alertdialog" : "dialog")" aria-label="What applying does" tabindex="-1" @ref="_detailsRef" @onkeydown="DetailsKey">
-                    <div class="details-head"><b>@primary?.Label</b><button class="close" aria-label="Close" @onclick="Close">×</button></div>
-                    @foreach (var table in View.Tables)
+                string label = _asking == Asking.Alternative ? View.Alternative?.Label : primary?.Label;
+                <div class="details @(asking ? "confirm" : null)" role="@(asking ? "alertdialog" : "dialog")" aria-label="What applying does" tabindex="-1" @ref="_detailsRef" @onkeydown="DetailsKey">
+                    <div class="details-head"><b>@label</b><button class="close" aria-label="Close" @onclick="Close">×</button></div>
+                    @foreach (var table in impact.Tables)
                     {
                         <table class="impact-table">
-                            <thead><tr>@for (int i = 0; i < table.Heads.Count; i++) { <th scope="col" class="@(i > 0 ? "num" : null)">@table.Heads[i]</th> }</tr></thead>
+                            <thead><tr>@for (int i = 0; i < table.Heads.Count; i++) { <th scope="col" class="@(i >= table.Labels ? "num" : null)">@table.Heads[i]</th> }</tr></thead>
                             <tbody>
-                                @foreach (var row in table.Rows) { <tr>@for (int i = 0; i < row.Count; i++) { <td class="@(i > 0 ? "num" : null)">@row[i]</td> }</tr> }
+                                @foreach (var row in table.Rows) { <tr>@for (int i = 0; i < row.Count; i++) { <td class="@(i >= table.Labels ? "num" : null)">@row[i]</td> }</tr> }
                             </tbody>
                         </table>
                     }
-                    @if (View.Facts.Count > 0)
+                    @if (impact.Facts.Count > 0)
                     {
-                        <dl class="impact-facts">@foreach (var (term, detail) in View.Facts) { <dt>@term</dt><dd>@detail</dd> }</dl>
+                        <dl class="impact-facts">@foreach (var (term, detail) in impact.Facts) { <dt>@term</dt><dd>@detail</dd> }</dl>
                     }
-                    @if (_confirm)
+                    @if (asking)
                     {
                         <div class="details-actions">
                             <FluentButton Appearance="ButtonAppearance.Subtle" OnClick="Close">Cancel</FluentButton>
-                            <FluentButton Id="setup-confirm" Appearance="ButtonAppearance.Primary" Disabled="Busy" OnClick="Confirm">@primary?.Label</FluentButton>
+                            <FluentButton Id="setup-confirm" Appearance="ButtonAppearance.Primary" Disabled="Busy" OnClick="Confirm">@label</FluentButton>
                         </div>
                     }
                 </div>
@@ -117,6 +122,10 @@ else
     [Parameter] public bool Busy { get; set; }
     /// <summary>The primary action, with the draft version whose impact the user was shown.</summary>
     [Parameter] public EventCallback<int> OnAct { get; set; }
+    /// <summary>What the alternative Apply does, projected when the user asks for it; needed with <see cref="SetupBarView.Alternative"/>.</summary>
+    [Parameter] public Func<Task<SetupImpactView>> AlternativeImpact { get; set; }
+    /// <summary>The alternative Apply, with the draft version the user confirmed.</summary>
+    [Parameter] public EventCallback<int> OnAlternative { get; set; }
     [Parameter] public EventCallback OnRevertAll { get; set; }
     [Parameter] public EventCallback<string> OnRevert { get; set; }
     [Parameter] public EventCallback<string> OnKeepMine { get; set; }
@@ -124,12 +133,23 @@ else
     [Parameter] public EventCallback<string> OnOpen { get; set; }
     [Parameter] public EventCallback OnHistory { get; set; }
 
-    private bool _details, _confirm;
+    /// <summary>Which Apply asks first: none, the primary one or the alternative.</summary>
+    private enum Asking { None, Primary, Alternative }
+    private Asking _asking;
+    private bool _details;
     /// <summary>The draft version the confirm was opened for: an edit since closes it.</summary>
-    private int _confirmVersion;
+    private int _askedVersion;
+    /// <summary>What the alternative does, as projected when its confirm opened.</summary>
+    private SetupImpactView _alternativeImpact;
+    private SetupImpactView ShownImpact => _asking == Asking.Alternative ? _alternativeImpact : View.Impact;
     // What the popover shows (the details or a confirm), what it showed when it last opened, and a close-and-open pending.
-    private static readonly object DetailsShown = new(), ConfirmShown = new();
-    private object Shown => !View.Drafted || View.Problem.Length > 0 ? null : _confirm ? ConfirmShown : _details ? DetailsShown : null;
+    private static readonly object DetailsShown = new(), ConfirmShown = new(), AlternativeShown = new();
+    private object Shown => !View.Drafted || View.Problem.Length > 0 ? null : _asking switch
+    {
+        Asking.Primary => ConfirmShown,
+        Asking.Alternative => AlternativeShown,
+        _ => _details ? DetailsShown : null
+    };
     private object _rendered, _openedFor;
     private bool _reopen;
     private ElementReference _detailsRef;
@@ -139,7 +159,7 @@ else
     protected override void OnParametersSet()
     {
         if (!View.Drafted) _details = false;
-        if (_confirm && (!View.Drafted || View.Version != _confirmVersion || !View.Confirm)) _confirm = false;
+        if (_asking != Asking.None && (!View.Drafted || View.Version != _askedVersion || (_asking == Asking.Primary ? !View.Confirm : View.Alternative == null))) Close();
     }
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
@@ -155,11 +175,25 @@ else
     private Task Act()
     {
         if (!View.Confirm) return OnAct.InvokeAsync(View.Version);
-        _confirm = true; _confirmVersion = View.Version; _details = false; _focus = true;
+        Ask(Asking.Primary, View.Version);
         return Task.CompletedTask;
     }
-    private Task Confirm() { _confirm = false; return OnAct.InvokeAsync(_confirmVersion); }
-    private void Close() { _confirm = false; _details = false; }
+    private async Task AskAlternative()
+    {
+        int version = View.Version;
+        var impact = await AlternativeImpact();
+        if (!View.Drafted || View.Version != version || View.Alternative == null) return;
+        _alternativeImpact = impact;
+        Ask(Asking.Alternative, version);
+    }
+    private void Ask(Asking asking, int version) { _asking = asking; _askedVersion = version; _details = false; _focus = true; }
+    private Task Confirm()
+    {
+        var (asking, version) = (_asking, _askedVersion);
+        Close();
+        return asking == Asking.Alternative ? OnAlternative.InvokeAsync(version) : OnAct.InvokeAsync(version);
+    }
+    private void Close() { _asking = Asking.None; _alternativeImpact = null; _details = false; }
     /// <summary>
     /// A click outside the popover, or Escape, closes it. A click on the bar's actions closes it too, but reaches the bar
     /// first: when that click put a confirm in its place, the popover opens again with it.
@@ -173,7 +207,7 @@ else
     private Task DetailsKey(KeyboardEventArgs e)
     {
         if (e.Key == "Escape") Close();
-        else if (e.Key == "Enter" && _confirm && !Busy) return Confirm();
+        else if (e.Key == "Enter" && _asking != Asking.None && !Busy) return Confirm();
         return Task.CompletedTask;
     }
 }

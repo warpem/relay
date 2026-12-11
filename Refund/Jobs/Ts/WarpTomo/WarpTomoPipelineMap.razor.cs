@@ -3,6 +3,7 @@ using Refund.Services.LiveSession;
 using Refund.DataModel.ReadOnly;
 using Refund.Services.Core.DataManager;
 using Refund.Services.Core.Session;
+using Refund.Jobs.LiveSession;
 using Refund.Services.WarpTomo;
 using static Refund.Jobs.Ts.WarpTomo.WarpTomoSetupModel;
 
@@ -79,9 +80,9 @@ public partial class WarpTomoPipelineMap
     // ---------- Before the first start ----------
 
     /// <summary>A cell's readiness, folded over its pages: the first error, then the first missing value, then the draft's changes.</summary>
-    private sealed record Readiness(string Look, string Text, IReadOnlyList<RailEntry> Entries);
+    private sealed record Readiness(string Look, string Text, IReadOnlyList<SetupRailEntry<WarpTomoSetupPage>> Entries);
 
-    private Readiness ReadinessOf(Cell cell, IReadOnlyDictionary<WarpTomoSetupPage, RailEntry> rail)
+    private Readiness ReadinessOf(Cell cell, IReadOnlyDictionary<WarpTomoSetupPage, SetupRailEntry<WarpTomoSetupPage>> rail)
     {
         var entries = cell.Pages.Select(p => rail[p]).ToArray();
         if (cell.Kind == CellKind.Bounds) return new("plain", "set in Inspect picking", entries);

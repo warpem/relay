@@ -139,8 +139,8 @@ public static class WarpSetupModel
     /// <summary>The Apply button of an Apply the session asks about first (<see cref="WarpImpact.AsksFirst"/>); "Apply" otherwise.</summary>
     public static string ApplyLabel(WarpImpact impact) => impact.RetrainsDenoiser ? "Apply and retrain"
         : impact.RedoneMovies > 0 ? $"Apply and redo {Count(impact.RedoneMovies, "movie")}" : "Apply";
-    /// <summary>The details of what applying does: the movies each stage redoes or starts for, and the denoiser.</summary>
-    public static (IReadOnlyList<SetupImpactTable> Tables, IReadOnlyList<KeyValuePair<string, string>> Facts) Details(WarpImpact impact)
+    /// <summary>What applying does: <see cref="ImpactLines"/>, and the details, the movies each stage redoes or starts for, the denoiser and the tasks.</summary>
+    public static SetupImpactView ImpactView(WarpImpact impact, int folders)
     {
         var tables = new List<SetupImpactTable>();
         if (impact.Redo.Count > 0) tables.Add(new(["Redoes", "Movies"], impact.Redo.Select(r => (IReadOnlyList<string>)[StageName(r.Stage), r.Movies.ToString("N0")]).ToArray()));
@@ -148,7 +148,7 @@ public static class WarpSetupModel
         var facts = new List<KeyValuePair<string, string>>();
         if (impact.RetrainsDenoiser) facts.Add(new("Denoiser", "trains anew; until then, denoising and what follows it wait"));
         if (impact.DiscardedTasks > 0) facts.Add(new("Tasks", $"{impact.DiscardedTasks:N0} in flight: waiting ones are taken back, running ones finish and are redone"));
-        return (tables, facts);
+        return new(ImpactLines(impact, folders), tables, facts);
     }
 
     /// <summary>A conflict as the bar shows it: the draft's value and the applied one, formatted, who applied it and at what time.</summary>
@@ -176,7 +176,7 @@ public static class WarpSetupModel
     {
         var last = setup.History.LastOrDefault();
         if (setup.Draft == null)
-            return new(false, setup.DraftVersion, [], 0, "", [], "", "", [], [], executionActive ? null : new(setup.Start.Label, startBlocked), false, [], [],
+            return new(false, setup.DraftVersion, [], 0, "", [], "", "", SetupImpactView.None, [], executionActive ? null : new(setup.Start.Label, startBlocked), false, null,
                 last?.At, last?.By, setup.History.Count > 0);
         var impact = setup.Impact;
         var (items, more) = ChangeLines(impact.Changes);
@@ -184,9 +184,8 @@ public static class WarpSetupModel
             : setup.DraftProblem is { Length: > 0 } problem ? problem : null;
         bool start = !executionActive && setup.Start.AppliesDraft;
         var primary = start ? new SetupBarAction(setup.Start.Label, refused ?? startBlocked) : new SetupBarAction(ApplyLabel(impact), refused);
-        var (tables, facts) = Details(impact);
         return new(true, setup.DraftVersion, items, impact.Changes.Count, more, setup.Conflicts.Select(Conflict).ToArray(), setup.DraftProblem, "",
-            ImpactLines(impact, folders), [], primary, impact.AsksFirst, tables, facts, last?.At, last?.By, setup.History.Count > 0);
+            ImpactView(impact, folders), [], primary, impact.AsksFirst, null, last?.At, last?.By, setup.History.Count > 0);
     }
 
     private static string N(decimal value) => value.ToString("0.####", CultureInfo.InvariantCulture);

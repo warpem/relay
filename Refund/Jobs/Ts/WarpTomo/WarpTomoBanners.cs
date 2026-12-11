@@ -137,10 +137,10 @@ public static class WarpTomoBanners
 
     private static string Changes(IReadOnlyList<SettingChange> changes)
     {
-        var items = changes.Select(WarpTomoSetupModel.Item).ToList();
-        if (items.Count == 0) return "the settings";
-        string first = $"Setup › {WarpTomoSetupModel.Title(items[0].Page)} › {items[0].Label}";
-        return items.Count == 1 ? first : $"{first} and {items.Count - 1:N0} more";
+        if (changes.Count == 0) return "the settings";
+        string setting = changes[0].Setting;
+        string first = $"Setup › {WarpTomoSetupModel.Title(WarpTomoSetupCatalog.PageOf(setting))} › {WarpTomoSetupModel.Label(setting)}";
+        return changes.Count == 1 ? first : $"{first} and {changes.Count - 1:N0} more";
     }
 
     private static WarpTomoBanner Denoiser(WarpTomoDenoiserStatus d, int workers)

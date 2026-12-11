@@ -17,8 +17,8 @@ public sealed class WarpSetupModelTests
         Assert.True(bar.Drafted);
         var item=Assert.Single(bar.Items);Assert.Equal("Microscope & camera · Total dose",item.Path);Assert.Equal(1,bar.ChangeCount);
         Assert.Equal("Apply and redo 2 movies",bar.Primary.Label);Assert.Null(bar.Primary.Blocked);Assert.True(bar.Confirm);
-        Assert.StartsWith("Redoes 2 movies from ",bar.Consequences[0]);
-        Assert.Equal(["Redoes","Movies"],Assert.Single(bar.Tables.Where(t=>t.Heads[0]=="Redoes")).Heads);
+        Assert.StartsWith("Redoes 2 movies from ",bar.Impact.Consequences[0]);
+        Assert.Equal(["Redoes","Movies"],Assert.Single(bar.Impact.Tables.Where(t=>t.Heads[0]=="Redoes")).Heads);
     }
     [Fact]
     public void ADraftThatRedoesNothingAppliesWithoutAsking()
@@ -26,7 +26,7 @@ public sealed class WarpSetupModelTests
         using var f=new WarpSessionFixture();f.AddMovie();
         f.Session.EditDraft([new DraftPatch(nameof(WarpSettings.EpuOpticsGroups),!f.Session.Settings.EpuOpticsGroups)]);
         var bar=WarpSetupModel.Bar(f.Session.Setup,1,true,null);
-        Assert.Equal("Apply",bar.Primary.Label);Assert.False(bar.Confirm);Assert.Equal(["Redoes nothing"],bar.Consequences);
+        Assert.Equal("Apply",bar.Primary.Label);Assert.False(bar.Confirm);Assert.Equal(["Redoes nothing"],bar.Impact.Consequences);
     }
     [Fact]
     public void AnAddedFolderIsListedByItselfAndLookedInAnew()
@@ -36,7 +36,7 @@ public sealed class WarpSetupModelTests
         f.Session.EditDraft([new DraftPatch(nameof(WarpSettings.Folders),new ValueList<WarpInputFolder>([..folders,new(){Number=2,Path=Path.Combine(f.Root,"grid2"),Pattern="*.tiff"}]))]);
         var bar=WarpSetupModel.Bar(f.Session.Setup,2,true,null);
         Assert.Equal("folder 2 added (.../grid2 · *.tiff)",Assert.Single(bar.Items).After);
-        Assert.Contains("Looks for movies in folder 2 anew",bar.Consequences);
+        Assert.Contains("Looks for movies in folder 2 anew",bar.Impact.Consequences);
         Assert.Equal("Apply",bar.Primary.Label);
     }
     [Fact]

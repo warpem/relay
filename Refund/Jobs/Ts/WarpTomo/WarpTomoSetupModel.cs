@@ -1,24 +1,16 @@
+using Refund.Jobs.LiveSession;
 using Refund.Services.WarpTomo;
 using Refund.Services.LiveSession;
 
 namespace Refund.Jobs.Ts.WarpTomo;
 
 /// <summary>
-/// What Setup shows, from the session's published Setup and settings: the rail's entries with their marks, the changes
-/// bar's lines and the labels of its actions. The rules themselves are the session's (validation, impact, start gate);
-/// this only puts their results into words.
+/// What Setup shows, from the session's published Setup and settings: the rail's entries, the changes bar's lines and
+/// actions, and each page's key values. The rules themselves are the session's (validation, impact, start gate); this
+/// only puts their results into words.
 /// </summary>
 public static class WarpTomoSetupModel
 {
-    /// <summary>
-    /// A page in the rail: its title and key values; how many of its settings the draft changes; its first issue (by
-    /// kind: an error before a missing value before a note); whether its stage is off; and how many results of its stage
-    /// the draft redoes, of tilts or series. A <see cref="Branch"/> page sits on the line beside the trunk: Denoising, a dead
-    /// end off Reconstruction, beside Template matching and Particle export.
-    /// </summary>
-    public sealed record RailEntry(WarpTomoSetupPage Page, string Title, string Summary, int Changed, SettingIssue Issue, bool Off, int Redo, bool RedoTilts,
-        bool Branch, bool Checkpoint);
-
     /// <summary>A page's title, and the series step whose results it decides ("" for none).</summary>
     public static (string Title, string Step) Describe(WarpTomoSetupPage page) => page switch
     {
@@ -68,43 +60,48 @@ public static class WarpTomoSetupModel
     public static SettingIssue LanesIssue(bool liveQueue) => liveQueue ? null : new("Lanes.Live.Queue", SettingIssueKind.NeedsInput, NoLiveQueue);
 
     /// <summary>
-    /// The rail's entries for the settings being edited (<paramref name="s"/>: the draft, or the applied ones without one);
-    /// <paramref name="lanes"/> is the Queues &amp; workers page's issue, which no setting has.
+    /// The rail's entries for the settings being edited (<paramref name="s"/>: the draft, or the applied ones without one).
+    /// A page's issue is its worst: an error before a missing value before a note; <paramref name="lanes"/> is the Queues
+    /// &amp; workers page's, which no setting has. Denoising is a branch, a dead end off Reconstruction; the checkpoint's
+    /// page draws <paramref name="checkpoint"/>.
     /// </summary>
-    public static IReadOnlyList<RailEntry> Rail(WarpTomoSettings s, WarpTomoSetupStatus setup, Func<WarpTomoSetupPage, string> summary, SettingIssue lanes = null)
+    public static IReadOnlyList<SetupRailEntry<WarpTomoSetupPage>> Rail(WarpTomoSettings s, WarpTomoSetupStatus setup, WarpTomoCheckpointStatus checkpoint,
+        Func<WarpTomoSetupPage, string> summary, SettingIssue lanes = null)
     {
         var changed = setup.Impact.Changes.GroupBy(c => WarpTomoSetupCatalog.PageOf(c.Setting)).ToDictionary(g => g.Key, g => g.Count());
         var issues = setup.Issues.GroupBy(i => WarpTomoSetupCatalog.PageOf(i.Setting)).ToDictionary(g => g.Key, g => g.OrderBy(i => Rank(i.Kind)).First());
         if (lanes != null) issues[WarpTomoSetupPage.Lanes] = lanes;
         var redo = setup.Impact.Redo.GroupBy(StepOf).ToDictionary(g => g.Key, g => (Count: g.Max(r => r.Count), Tilts: g.First().Tilts));
+        var gate = new SetupRailCheckpoint(CheckpointLook(checkpoint), ReestimatesCheckpoint(setup.Impact));
         return Pages.Select(page =>
         {
             var (title, step) = Describe(page);
             var r = redo.GetValueOrDefault(step);
-            return new RailEntry(page, title, summary(page), changed.GetValueOrDefault(page), issues.GetValueOrDefault(page), Off(s, page), r.Count, r.Tilts,
-                page == WarpTomoSetupPage.Denoising, page == WarpTomoSetupPage.Checkpoint);
+            return new SetupRailEntry<WarpTomoSetupPage>(page, title, summary(page), changed.GetValueOrDefault(page), issues.GetValueOrDefault(page), Off(s, page),
+                r.Count, r.Count > 0 ? $"Apply redoes {Results(r.Count, r.Tilts)}" : null, HasSettings(page), page == WarpTomoSetupPage.Lanes,
+                Branch: page == WarpTomoSetupPage.Denoising, Checkpoint: page == WarpTomoSetupPage.Checkpoint ? gate : null);
         }).ToArray();
     }
+    /// <summary>"40 tilts", "6 series".</summary>
+    private static string Results(int n, bool tilts) => tilts ? Count(n, "tilt") : Count(n, "series", "series");
 
-    /// <summary>A changed setting as the bar lists it: "TS CTF · High-resolution limit 7 Å → 5 Å".</summary>
-    public sealed record ChangeItem(WarpTomoSetupPage Page, string Setting, string Label, string Before, string After)
-    {
-        public override string ToString() => $"{Title(Page)} · {Label} {Before} → {After}";
-    }
-    public static ChangeItem Item(SettingChange change)
-    {
-        var field = WarpTomoSetupCatalog.Field(change.Setting);
-        return new(WarpTomoSetupCatalog.PageOf(change.Setting), change.Setting, field?.Label ?? change.Setting,
-            WarpTomoSetupCatalog.Format(field, SettingJson.Text(change.Before)), WarpTomoSetupCatalog.Format(field, SettingJson.Text(change.After)));
-    }
+    /// <summary>A setting's label: "High-resolution limit".</summary>
+    public static string Label(string setting) => WarpTomoSetupCatalog.Field(setting)?.Label ?? setting;
+    /// <summary>A setting's value as its field shows it, from its JSON: "7 Å".</summary>
+    private static string Value(string setting, string json) => WarpTomoSetupCatalog.Format(WarpTomoSetupCatalog.Field(setting), SettingJson.Text(json));
+    /// <summary>A changed setting as the bar and the applied changes list it: "TS CTF · High-resolution limit 7 Å → 5 Å".</summary>
+    public static SetupChangeLine Item(SettingChange change) => new(change.Setting, SettingName(change.Setting), Value(change.Setting, change.Before), Value(change.Setting, change.After));
 
-    /// <summary>The changes the bar lists, at most <paramref name="shown"/>, and the rest counted per page in pipeline order: "+ 3 more: Import 2 · TS CTF 1".</summary>
-    public static (IReadOnlyList<ChangeItem> Shown, string More) ChangeLines(IReadOnlyList<SettingChange> changes, int shown = 4)
+    /// <summary>
+    /// The changes the bar lists, at most <paramref name="shown"/>, each a setting in <paramref name="refused"/> tagged as
+    /// needing a stop, and the rest counted per page in pipeline order: "+ 3 more: Import 2 · TS CTF 1".
+    /// </summary>
+    public static (IReadOnlyList<SetupChangeLine> Shown, string More) ChangeLines(IReadOnlyList<SettingChange> changes, IReadOnlyCollection<string> refused = null, int shown = 4)
     {
-        var items = changes.Select(Item).ToArray();
-        var rest = items.Skip(shown).ToArray();
-        string more = rest.Length == 0 ? "" : $"+ {rest.Length} more: " + string.Join(" · ", rest.GroupBy(i => i.Page).OrderBy(g => g.Key).Select(g => $"{Title(g.Key)} {g.Count()}"));
-        return (items.Take(shown).ToArray(), more);
+        var rest = changes.Skip(shown).ToArray();
+        string more = rest.Length == 0 ? "" : $"+ {rest.Length} more: " + string.Join(" · ", rest.GroupBy(c => WarpTomoSetupCatalog.PageOf(c.Setting)).OrderBy(g => g.Key)
+            .Select(g => $"{Title(g.Key)} {g.Count()}"));
+        return (changes.Take(shown).Select(c => Item(c) with { Tag = refused?.Contains(c.Setting) == true ? "needs a stop" : null }).ToArray(), more);
     }
 
     /// <summary>
@@ -128,11 +125,8 @@ public static class WarpTomoSetupModel
     }
 
     /// <summary>"Patch size 500 Å → 700 Å (03:38)": a setting from its value then to its value now, at the time it was last applied.</summary>
-    public static string NetChangeLine(WarpTomoNetChange c, TimeZoneInfo zone = null)
-    {
-        var i = Item(new(c.Setting, c.Before, c.After));
-        return $"{i.Label} {i.Before} → {i.After}" + (c.LastAppliedAt is { } at ? $" ({WarpTomoText.Clock(at, zone)})" : "");
-    }
+    public static string NetChangeLine(WarpTomoNetChange c, TimeZoneInfo zone = null) =>
+        $"{Label(c.Setting)} {Value(c.Setting, c.Before)} → {Value(c.Setting, c.After)}" + (c.LastAppliedAt is { } at ? $" ({WarpTomoText.Clock(at, zone)})" : "");
 
     public static string Count(int n, string one, string many = null) => $"{n:N0} {(n == 1 ? one : many ?? one + "s")}";
 
@@ -183,11 +177,29 @@ public static class WarpTomoSetupModel
     }
 
     /// <summary>
-    /// The confirm button of an Apply the session asks about first (<see cref="WarpTomoImpact.AsksFirst"/>), by its most
-    /// consequential outcome: the checkpoint estimated anew, the defocus handedness alone, the denoiser dropped, the
-    /// series or tilts whose results are replaced; null when Apply applies at once.
+    /// What applying does: <see cref="ImpactLines"/>, and the details, the steps redone and the tasks discarded with their
+    /// queues, and the series exported anew besides those redone.
     /// </summary>
-    public static string ConfirmLabel(WarpTomoImpact impact) => !impact.AsksFirst ? null : impact.Checkpoint switch
+    public static SetupImpactView ImpactView(WarpTomoImpact impact)
+    {
+        var tables = new List<SetupImpactTable>();
+        if (impact.Redo.Count > 0)
+            tables.Add(new(["Redoes", "Queue", "Results"], impact.Redo.GroupBy(StepOf).OrderBy(g => WarpTomoSession.Steps.ToList().FindIndex(step => step.Key == g.Key))
+                .Select(g => (IReadOnlyList<string>)[StepName(g.Key), string.Join(", ", g.Select(r => r.Lane).Where(l => l.Length > 0).Distinct()), Results(g.Max(r => r.Count), g.First().Tilts)])
+                .ToArray(), Labels: 2));
+        if (impact.Discards.Count > 0)
+            tables.Add(new(["Discards", "Queue", "Tasks"], impact.Discards.Select(d => (IReadOnlyList<string>)[d.Task, d.Lane, d.Count.ToString("N0")]).ToArray(), Labels: 2));
+        var facts = new List<KeyValuePair<string, string>>();
+        if (impact.ReplacedSeries > 0 && impact.ReexportedSeries > 0) facts.Add(new("Exports anew", Count(impact.ReexportedSeries, "series", "series")));
+        return new(ImpactLines(impact), tables, facts);
+    }
+
+    /// <summary>
+    /// The Apply button. One the session asks about first (<see cref="WarpTomoImpact.AsksFirst"/>) names its most
+    /// consequential outcome: the checkpoint estimated anew, the defocus handedness alone, the denoiser dropped, the series
+    /// or tilts whose results are replaced. "Apply" when it applies at once.
+    /// </summary>
+    public static string ApplyLabel(WarpTomoImpact impact) => !impact.AsksFirst ? "Apply" : impact.Checkpoint switch
     {
         WarpTomoCheckpointEffect.Restarts => ReestimateBoth,
         WarpTomoCheckpointEffect.StartsEstimating or WarpTomoCheckpointEffect.HandednessReestimated => ReestimateHandedness,
@@ -201,8 +213,7 @@ public static class WarpTomoSetupModel
         impact.Checkpoint == WarpTomoCheckpointEffect.HandednessReestimated ? "Re-estimate the defocus handedness" : "Re-estimate the axis & handedness";
 
     /// <summary>A setting as a message names it: "Particle export · Box size".</summary>
-    public static string SettingName(string setting) =>
-        $"{Title(WarpTomoSetupCatalog.PageOf(setting))} · {WarpTomoSetupCatalog.Field(setting)?.Label ?? setting}";
+    public static string SettingName(string setting) => $"{Title(WarpTomoSetupCatalog.PageOf(setting))} · {Label(setting)}";
     /// <summary>Why Apply was refused: the draft changed since the impact the user saw.</summary>
     public static string DraftChangedText(DraftChangedException changed)
     {
@@ -213,43 +224,48 @@ public static class WarpTomoSetupModel
     }
     /// <summary>A conflict as the bar and its field show it: the draft's value and the applied one, formatted, who applied it
     /// ("" when unnamed) and at what time.</summary>
-    public sealed record ConflictLine(string Setting, string Name, string Mine, string Applied, string By, string At);
-    public static ConflictLine Conflict(DraftConflict c)
+    public static SetupConflictLine Conflict(DraftConflict c)
     {
         var field = WarpTomoSetupCatalog.Field(c.Setting);
         return new(c.Setting, SettingName(c.Setting), WarpTomoSetupCatalog.Format(field, c.Mine), WarpTomoSetupCatalog.Format(field, c.Applied),
             c.By, $"at {WarpTomoText.Clock(c.At)}");
     }
-    public static string ConflictsText(int n) => n == 1 ? "1 conflict blocks Apply" : $"{n:N0} conflicts block Apply";
-
-    public enum ActionKind { Apply, ApplyAndStart, Start }
-    /// <summary>A bar action: what it does, its label, and why it is disabled (null when it is not).</summary>
-    public sealed record SetupAction(ActionKind Kind, string Label, string Blocked);
 
     /// <summary>
-    /// The bar's primary action. With a draft: Apply, refused while it has conflicts, is invalid or needs a stop (an Apply
-    /// the session asks about first confirms with <see cref="ConfirmLabel"/>); stopped, the start gate makes it "Apply and
-    /// start" for a session without tilts. Without one, while stopped: Start. <paramref name="startBlocked"/> is what keeps
-    /// processing from starting (the gate's reason or no queue); null while it can. Null when there is no action: no draft
-    /// while processing runs.
+    /// The changes bar. With a draft: Apply, refused while it has conflicts, is invalid or needs a stop; an Apply the session
+    /// asks about first names its outcome (<see cref="ApplyLabel"/>) and confirms. Stopped, the start gate makes it "Apply
+    /// and start" for a session without tilts. Beside it, Apply with a re-estimate where the draft's checkpoint effect
+    /// offers it. Without a draft, while stopped: Start. A start lists the settings it leaves waiting.
+    /// <paramref name="startBlocked"/> is what keeps processing from starting (the gate's reason or no queue); null while it can.
     /// </summary>
-    public static SetupAction Primary(WarpTomoSetupStatus setup, bool executionActive, string startBlocked)
+    public static SetupBarView Bar(WarpTomoSetupStatus setup, bool executionActive, string startBlocked)
     {
-        if (setup.Draft == null) return executionActive ? null : new(ActionKind.Start, setup.Start.Label, startBlocked);
+        var last = setup.History.LastOrDefault();
+        bool start = Starts(setup, executionActive);
+        IReadOnlyList<string> waits = start ? setup.Issues.Where(i => !i.Blocks && i.Kind == SettingIssueKind.NeedsInput).Select(i => i.Message).ToArray() : [];
+        if (setup.Draft == null)
+            return new(false, setup.DraftVersion, [], 0, "", [], "", "", SetupImpactView.None, waits, start ? new(setup.Start.Label, startBlocked) : null, false, null,
+                last?.At, last?.By, setup.History.Count > 0);
+        var impact = setup.Impact;
+        var (items, more) = ChangeLines(impact.Changes, setup.RefusedSettings);
         string refused = Refused(setup);
-        if (!executionActive && setup.Start.AppliesDraft) return new(ActionKind.ApplyAndStart, setup.Start.Label, refused ?? startBlocked);
-        return new(ActionKind.Apply, "Apply", refused);
+        var primary = start ? new SetupBarAction(setup.Start.Label, refused ?? startBlocked) : new SetupBarAction(ApplyLabel(impact), refused);
+        return new(true, setup.DraftVersion, items, impact.Changes.Count, more, setup.Conflicts.Select(Conflict).ToArray(), setup.DraftProblem, setup.RunningRefusal,
+            ImpactView(impact), waits, primary, impact.AsksFirst, Reestimate(setup, refused), last?.At, last?.By, setup.History.Count > 0);
     }
-    private static string Refused(WarpTomoSetupStatus setup) => setup.Conflicts.Count > 0 ? ConflictsText(setup.Conflicts.Count)
+    /// <summary>Whether the bar's primary action starts processing: while stopped, without a draft or with one the start gate applies first.</summary>
+    public static bool Starts(WarpTomoSetupStatus setup, bool executionActive) => !executionActive && (setup.Draft == null || setup.Start.AppliesDraft);
+    private static string Refused(WarpTomoSetupStatus setup) =>
+        setup.Conflicts.Count > 0 ? (setup.Conflicts.Count == 1 ? "1 conflict blocks Apply" : $"{setup.Conflicts.Count:N0} conflicts block Apply")
         : setup.DraftProblem is { Length: > 0 } problem ? problem : setup.RunningRefusal is { Length: > 0 } refusal ? refusal : null;
     private const string ReestimateBoth = "Apply and re-estimate the axis & handedness", ReestimateHandedness = "Apply and re-estimate the defocus handedness";
     /// <summary>
     /// Apply with a re-estimate, where the draft's checkpoint effect offers it; null otherwise. A restart with the tilt axis
     /// known re-estimates the defocus handedness alone.
     /// </summary>
-    public static SetupAction Reestimate(WarpTomoSetupStatus setup) =>
-        setup.Draft == null || setup.Impact.Checkpoint != WarpTomoCheckpointEffect.OffersReestimate ? null
-        : new(ActionKind.Apply, setup.Draft.Checkpoint.TiltAxis == WarpTomoAxisSource.Known ? ReestimateHandedness : ReestimateBoth, Refused(setup));
+    private static SetupBarAction Reestimate(WarpTomoSetupStatus setup, string refused) =>
+        setup.Impact.Checkpoint != WarpTomoCheckpointEffect.OffersReestimate ? null
+        : new(setup.Draft.Checkpoint.TiltAxis == WarpTomoAxisSource.Known ? ReestimateHandedness : ReestimateBoth, refused);
 
     private static string N(decimal value) => value.ToString("0.####");
     private static string Leaf(string path) => string.IsNullOrWhiteSpace(path) ? "" : Path.GetFileName(path.TrimEnd('/', '\\')) is { Length: > 0 } name ? name : path;
@@ -336,21 +352,16 @@ public static class WarpTomoSetupModel
         : picking.Kept is { } kept ? ("Kept, not applied", kept.Text, true)
         : ("None", "particle export waits until they are applied", true);
 
-    /// <summary>A redone step as the impact details list it: the step's title, how many tilts or series, and the queue.</summary>
-    public sealed record RedoRow(string Step, int Count, bool Tilts, string Lane);
-    public static IReadOnlyList<RedoRow> RedoRows(WarpTomoImpact impact) => impact.Redo.GroupBy(StepOf)
-        .OrderBy(g => WarpTomoSession.Steps.ToList().FindIndex(s => s.Key == g.Key))
-        .Select(g => new RedoRow(StepName(g.Key), g.Max(r => r.Count), g.First().Tilts, string.Join(", ", g.Select(r => r.Lane).Where(l => l.Length > 0).Distinct()))).ToArray();
 
-    /// <summary>How the rail draws the checkpoint: its phase, and whether applying the draft makes its estimates anew.</summary>
-    public static string CheckpointLook(WarpTomoCheckpointStatus c) => c.Phase switch
+    /// <summary>How the rail and the pipeline map draw the checkpoint's phase.</summary>
+    public static SetupCheckpointLook CheckpointLook(WarpTomoCheckpointStatus c) => c.Phase switch
     {
-        WarpTomoCheckpointPhase.Manual => "known",
-        WarpTomoCheckpointPhase.Settled when c.HandednessStale => "handstale",
-        WarpTomoCheckpointPhase.Settled => "settled",
-        WarpTomoCheckpointPhase.Failed => "failed",
-        WarpTomoCheckpointPhase.NeedsInput or WarpTomoCheckpointPhase.Estimating => "amberoutline",
-        _ => "collecting"
+        WarpTomoCheckpointPhase.Manual => SetupCheckpointLook.Known,
+        WarpTomoCheckpointPhase.Settled when c.HandednessStale => SetupCheckpointLook.Reestimating,
+        WarpTomoCheckpointPhase.Settled => SetupCheckpointLook.Settled,
+        WarpTomoCheckpointPhase.Failed => SetupCheckpointLook.Failed,
+        WarpTomoCheckpointPhase.NeedsInput or WarpTomoCheckpointPhase.Estimating => SetupCheckpointLook.Attention,
+        _ => SetupCheckpointLook.Collecting
     };
     /// <summary>
     /// The checkpoint's phase in words, as the header and the checkpoint page show it: while collecting, which estimate its

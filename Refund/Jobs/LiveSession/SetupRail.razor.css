@@ -1,4 +1,4 @@
-/* The rail: a 20 px gutter holds the pipeline's line at x = 9. Tokens come from the expanded view (.warp). */
+/* The rail: a 20 px gutter holds the pipeline's line at x = 9; with a branch, 28 px hold the branch's line at x = 19 too. Tokens come from the expanded view (.warp). */
 .setup-rail { --node-y: 14px; --rail-line: color-mix(in srgb, var(--colorNeutralForeground3) 45%, transparent); position: sticky; top: 0; min-width: 0; padding-block: var(--w-space-s); }
 .rail-entries { display: flex; flex-direction: column; }
 .rail-entry {
@@ -14,6 +14,7 @@
 .rail-entry.drafted.selected { background: var(--w-selected-bg); }
 .rail-entry.off .entry-label, .rail-entry.off .entry-summary { color: var(--w-muted); }
 .gutter { position: relative; flex: none; width: 20px; }
+.setup-rail.branched .gutter { width: 28px; }
 .rail-entry.track-off .gutter { width: 12px; }
 .entry-text { flex: 1; min-width: 0; display: flex; flex-direction: column; padding: 5px 0; }
 .entry-head { display: flex; align-items: center; gap: 6px; min-width: 0; min-height: 18px; }
@@ -26,17 +27,35 @@
 .rail-divider { height: 1px; margin: 4px 0 4px 12px; background: var(--w-rule); }
 
 .seg { position: absolute; left: 8px; width: 0; border-left: 2px solid var(--rail-line); }
+.seg.side { left: 18px; }
 .seg.above { top: 0; height: var(--node-y); }
 .seg.below { top: var(--node-y); bottom: 0; }
+.seg.full { top: 0; bottom: 0; }
 /* Dashed amber where applying the draft redoes the stage; dashed muted through a stage that is off. */
 .seg.redo { border-left-style: dashed; border-color: var(--w-warn); }
 .seg.off { border-left-style: dashed; border-color: var(--w-muted); opacity: .7; }
+/* Where a branch leaves the line: across from the node and down beside the line. */
+.seg.split { left: 9px; top: calc(var(--node-y) - 1px); bottom: 0; width: 11px; box-sizing: border-box; border-left: 0; border-top: 2px solid var(--rail-line); border-right: 2px solid var(--rail-line); border-top-right-radius: 8px; }
+.seg.split.redo { border-top-style: dashed; border-right-style: dashed; border-color: var(--w-warn); }
+.seg.split.off { border-top-style: dashed; border-right-style: dashed; border-color: var(--w-muted); }
 
 .node { position: absolute; left: 5px; top: calc(var(--node-y) - 4px); width: 8px; height: 8px; box-sizing: border-box; border-radius: 50%; background: var(--colorNeutralForeground3); z-index: 1; }
 .rail-entry.selected .node.plain { background: var(--colorBrandForeground1); }
 .node.needs { background: var(--w-surface); border: 2px solid var(--w-warn); }
 .node.error { left: 4px; top: calc(var(--node-y) - 5px); width: 10px; height: 10px; background: var(--w-bad); }
 .node.off { background: var(--w-surface); border: 2px solid var(--w-muted); }
+.node.side { left: 15px; }
+.node.error.side { left: 14px; }
+/* A checkpoint: a diamond, outlined while collecting, amber-outlined while estimating or needing a value, green once
+   settled, half amber while part of it is estimated again, red when it failed, grey when known; a dashed amber ring when
+   applying the draft makes its estimates anew. */
+.diamond { position: absolute; left: 4px; top: calc(var(--node-y) - 5px); width: 10px; height: 10px; box-sizing: border-box; transform: rotate(45deg); background: var(--w-surface); border: 2px solid var(--colorNeutralStroke1); z-index: 1; }
+.diamond.attention { border-color: var(--w-warn); }
+.diamond.settled { background: var(--w-ok); border-color: var(--w-ok); }
+.diamond.reestimating { background: linear-gradient(135deg, var(--w-ok) 50%, var(--w-warn) 50%); border-color: var(--w-warn); }
+.diamond.failed { background: var(--w-bad); border-color: var(--w-bad); }
+.diamond.known { background: var(--colorNeutralForeground3); border-color: var(--colorNeutralForeground3); }
+.diamond.anew { outline: 1.5px dashed var(--w-warn); outline-offset: 2px; }
 
 /* Narrow: the rail becomes a strip above the page, scrolled on its own. */
 @container (max-width: 720px) {
