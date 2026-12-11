@@ -1,4 +1,5 @@
 using Refund.Jobs.Ts.WarpTomo;
+using Refund.Services.LiveSession;
 using Refund.Services.WarpTomo;
 
 namespace Refund.Tests.WarpTomo;
@@ -157,7 +158,7 @@ public sealed class WarpTomoGalleryTests
         series[1].Excluded = true;
         series[2].TomogramPath = "c.mrc"; series[2].Rating = null;
         series[3].State = WarpTomoSeriesState.Collecting;
-        series[0].Steps = new Dictionary<string, WarpTomoStageStatus> { ["ctf"] = WarpTomoStageStatus.Failed };
+        series[0].Steps = new Dictionary<string, StageStatus> { ["ctf"] = StageStatus.Failed };
         var chips = WarpTomoText.NamedChips(series, null);
         Assert.Equal(("All", 4), (chips[0].Label, chips[0].Count));
         foreach (var filter in WarpTomoText.NamedFilters)
@@ -243,19 +244,19 @@ public sealed class WarpTomoGalleryTests
             MissAlignment = new() { Enabled = false },
         };
         var after = new WarpTomoSettings { Microscope = new() { GainPath = "/data/gain.mrc" }, Import = new() { TiltOffsetDegrees = 1.5m } };
-        var changes = WarpTomoSession.SettingChanges(before, after);
+        var changes = SettingPaths<WarpTomoSettings>.Changes(before, after);
         Assert.Equal(new[] { "Input.MovieFolder", "Microscope.GainPath", "Import.InvertTiltAngles", "Import.TiltOffsetDegrees", "Checkpoint.DefocusHandedness",
             "Checkpoint.KnownAxisDegrees", "Checkpoint.SeriesForTiltAxis", "MissAlignment.Enabled" }.Order(), changes.Select(c => c.Setting).Order());
         var byName = changes.ToDictionary(c => c.Setting);
         Assert.Equal(("null", "null"), (byName["Microscope.GainPath"].Before, byName["Import.TiltOffsetDegrees"].Before));
         foreach (var change in changes)
         {
-            Assert.Equal(WarpTomoSettingPaths.Get(before, change.Setting), WarpTomoSettingPaths.FromJson(change.Setting, change.Before));
-            Assert.Equal(WarpTomoSettingPaths.Get(after, change.Setting), WarpTomoSettingPaths.FromJson(change.Setting, change.After));
+            Assert.Equal(SettingPaths<WarpTomoSettings>.Get(before, change.Setting), SettingPaths<WarpTomoSettings>.FromJson(change.Setting, change.Before));
+            Assert.Equal(SettingPaths<WarpTomoSettings>.Get(after, change.Setting), SettingPaths<WarpTomoSettings>.FromJson(change.Setting, change.After));
         }
         // Shown as text: a string as it is, null as nothing.
-        Assert.Equal(("", "/data/gain.mrc", "-84.5"), (WarpTomoSettingPaths.Text(byName["Microscope.GainPath"].Before), WarpTomoSettingPaths.Text(byName["Microscope.GainPath"].After),
-            WarpTomoSettingPaths.Text(byName["Checkpoint.KnownAxisDegrees"].Before)));
+        Assert.Equal(("", "/data/gain.mrc", "-84.5"), (SettingJson.Text(byName["Microscope.GainPath"].Before), SettingJson.Text(byName["Microscope.GainPath"].After),
+            SettingJson.Text(byName["Checkpoint.KnownAxisDegrees"].Before)));
     }
 
     private static WarpTomoSessionSummary Summary(int held = 0, params WarpTomoSeriesFailure[] failed) =>
@@ -273,12 +274,12 @@ public sealed class WarpTomoGalleryTests
     {
         var failed = Series("TS_b", 2, 0);
         failed.StageFailure = new("ctf", 1, "System.InvalidOperationException: no minimum within ±1.5 µm.\n   at Fit(Series s) in /src/Ctf.cs:line 12");
-        failed.Steps = new Dictionary<string, WarpTomoStageStatus> { ["ctf"] = WarpTomoStageStatus.Failed };
+        failed.Steps = new Dictionary<string, StageStatus> { ["ctf"] = StageStatus.Failed };
         failed.Runs = [FailedRun("ctf"), FailedRun("ctf")];
         // A file-system error is tried again on its own: no banner lists it.
         var retrying = Series("TS_c", 3, 0);
         retrying.StageFailure = new("align", 1, "IOException: the disk is full", Start.AddMinutes(5));
-        retrying.Steps = new Dictionary<string, WarpTomoStageStatus> { ["align"] = WarpTomoStageStatus.Failed };
+        retrying.Steps = new Dictionary<string, StageStatus> { ["align"] = StageStatus.Failed };
         var banners = WarpTomoBanners.Of(true, Checkpoint(WarpTomoCheckpointPhase.Collecting), Summary(3, new(2, "TS_b", "ctf"), new(3, "TS_c", "align")), Training, 2,
             [], [failed, retrying], "The movie folder is gone.", "Two workers were lost", null, TimeZoneInfo.Utc);
         Assert.Equal(["problem", "execution", "checkpoint", "failed", "denoiser"], banners.Select(b => b.Kind));
@@ -335,8 +336,8 @@ public sealed class WarpTomoGalleryTests
     [Fact]
     public void AStaleCheckpointNamesItsCauseAndItsPreviousValuesAndRevertsOnlyWhatMadeItStale()
     {
-        var invert = new WarpTomoSettingChange("Import.InvertTiltAngles", "false", "true");
-        var timeout = new WarpTomoSettingChange("Completion.MissingMovieTimeoutMinutes", "15", "20");
+        var invert = new SettingChange("Import.InvertTiltAngles", "false", "true");
+        var timeout = new SettingChange("Completion.MissingMovieTimeoutMinutes", "15", "20");
         var at = Start.AddHours(5).AddMinutes(2);
         var applied = new WarpTomoAppliedChange(at, "user", WarpTomoImpact.None with { Changes = [invert, timeout], Checkpoint = WarpTomoCheckpointEffect.HandednessReestimated }, false)
             { CheckpointSettings = ["Import.InvertTiltAngles"] };

@@ -1,0 +1,141 @@
+/* Setup: the rail beside the page; the page ends in the changes bar. Tokens come from the expanded view (.warp). */
+.warp-setup { container-type: inline-size; display: grid; grid-template-columns: 248px minmax(0, 1fr); column-gap: var(--w-space-l); align-items: start; min-width: 0; min-height: 100%; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.spacer { flex: 1; }
+.muted { color: var(--w-muted); }
+.link, .link-plain { border: 0; background: none; padding: 0; font: inherit; cursor: pointer; white-space: nowrap; }
+.link { color: var(--colorBrandForegroundLink); }
+.link:disabled { color: var(--w-muted); cursor: default; }
+.link-plain { color: inherit; font-weight: 600; text-align: left; }
+.link:hover:not(:disabled), .link-plain:hover { text-decoration: underline; }
+.count-pill { flex: none; display: inline-block; min-width: 18px; height: 18px; padding: 0 5px; box-sizing: border-box; border-radius: 9px; background: var(--w-warn-bg); color: var(--w-warn); box-shadow: inset 0 0 0 1px var(--w-warn-line); font-size: var(--w-text-s); font-weight: 600; line-height: 18px; text-align: center; }
+
+/* The page. */
+.setup-page { display: flex; flex-direction: column; min-width: 0; min-height: 100%; }
+.setup-page-header { display: flex; align-items: center; flex-wrap: wrap; gap: var(--w-space-xs) var(--w-space-m); min-height: 40px; }
+.setup-page-header h2 { font-size: var(--w-text-l); font-weight: 600; }
+.setup-page-header ::deep .advanced-switch { margin-inline-end: 0; }
+.stage-switch { display: inline-flex; align-items: center; gap: 2px; min-height: 28px; padding: 0 6px; border-radius: var(--borderRadiusMedium); }
+.stage-switch.drafted { background: var(--w-warn-bg); box-shadow: inset 0 0 0 1px var(--w-warn-line); }
+.stage-switch ::deep fluent-switch { margin-inline-end: 0; }
+.switch-state { margin-left: 6px; color: var(--colorNeutralForeground2); }
+.switch-why { margin-left: var(--w-space-s); color: var(--w-warn); font-size: var(--w-text-s); }
+.setup-now { margin: 0 0 var(--w-space-s); font-size: var(--w-text-s); color: var(--colorNeutralForeground2); }
+.setup-now b { color: var(--colorNeutralForeground1); margin-right: 4px; }
+.setup-page-body { flex: 1; min-width: 0; padding-bottom: var(--w-space-l); }
+.tag { flex: none; padding: 0 6px; border-radius: 9px; font-size: 11px; line-height: 16px; white-space: nowrap; }
+.tag.neutral { background: var(--w-surface); color: var(--colorNeutralForeground2); box-shadow: inset 0 0 0 1px var(--w-rule); }
+.issue-error { color: var(--w-bad); }
+.issue-needs { color: var(--w-warn); }
+.issue-note { color: var(--colorNeutralForeground2); }
+.attention { color: var(--w-warn); }
+
+/* Groups fill columns of at least 340 px in reading order; wide ones span. */
+.setup-groups { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: var(--w-space-l) 32px; align-items: start; }
+.settings-group { min-width: 0; }
+.settings-group.wide { grid-column: 1 / -1; }
+.settings-group > header { display: flex; align-items: center; gap: var(--w-space-s); min-height: 28px; padding-bottom: var(--w-space-xs); margin-bottom: var(--w-space-s); border-bottom: 1px solid var(--w-rule); }
+.settings-group h3 { font-size: var(--w-text); font-weight: 600; }
+.settings-group p { margin: 0 0 var(--w-space-xs); }
+
+/* Label | control | revert; rows share the group's columns. */
+.field-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(112px, 168px) 22px; column-gap: var(--w-space-s); row-gap: var(--w-space-s); align-items: center; }
+.setting-row { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; row-gap: var(--w-space-s); align-items: center; }
+.setting-row > label { grid-column: 1; min-width: 0; color: var(--colorNeutralForeground2); overflow-wrap: anywhere; }
+.setting-control { grid-column: 2; min-width: 0; min-height: 32px; display: flex; align-items: center; }
+.setting-control.wide { grid-column: 1 / 3; }
+.setting-revert { grid-column: 3; display: flex; align-items: center; justify-content: center; }
+.setting-note { grid-column: 1 / 3; margin-top: calc(-1 * var(--w-space-xs)); font-size: var(--w-text-s); color: var(--w-muted); overflow-wrap: anywhere; }
+.setting-note.issue-error { color: var(--w-bad); }
+.setting-note.issue-needs { color: var(--w-warn); }
+.boolean-setting > .setting-control { justify-content: flex-end; }
+.boolean-setting ::deep fluent-switch { margin-inline-end: 0; }
+/* Paths and choices with long options: the label above a full-width control. */
+.path-row > label, .wide-row > label { grid-column: 1 / -1; margin-bottom: calc(-1 * var(--w-space-xs)); }
+.path-row > .setting-control, .wide-row > .setting-control { grid-column: 1 / 3; }
+/* UiPathView tops its browse button against a taller field and lifts it 4 px; here it is centred on the bordered field. */
+.path-row > .setting-control ::deep fluent-button { align-self: center; margin-bottom: 0 !important; margin-inline-start: var(--w-space-xs); }
+.setting-control ::deep > * { width: 100%; min-width: 0; }
+.boolean-setting > .setting-control ::deep > * { width: auto; }
+.setting-control ::deep fluent-text-input, .setting-control ::deep fluent-number-field, .setting-control ::deep fluent-select { width: 100%; min-width: 0; }
+.setting-control ::deep fluent-text-input::part(root) { border: 1px solid var(--colorNeutralStroke1) !important; border-bottom-color: var(--colorNeutralStrokeAccessible) !important; padding-inline: 8px 2px; }
+.setting-control ::deep fluent-text-input::part(control) { font-variant-numeric: tabular-nums; }
+/* Changed but not applied: the control takes the amber tint until Apply. */
+.setting-row.changed > .setting-control ::deep fluent-text-input::part(root), .setting-row.changed > .setting-control ::deep fluent-select::part(control) { background-color: var(--w-warn-bg); border-color: var(--w-warn-line) !important; }
+.setting-row.changed.boolean-setting > .setting-control { border-radius: var(--borderRadiusMedium); background: var(--w-warn-bg); padding-inline: 6px; }
+.setting-row.issue-error > .setting-control ::deep fluent-text-input::part(root) { border-color: var(--w-bad-line) !important; }
+
+/* Summary, history, queues. */
+.summary-table { width: 100%; border-collapse: collapse; }
+.summary-table tr { cursor: pointer; }
+.summary-table tr:hover { background: var(--colorSubtleBackgroundHover); }
+.summary-table tr.drafted { background: color-mix(in srgb, var(--w-warn) 9%, transparent); }
+.summary-table th, .summary-table td { padding: 6px 8px; border-bottom: 1px solid var(--w-rule); text-align: left; vertical-align: top; }
+.summary-table th { width: 220px; }
+.summary-table td.marks { text-align: right; font-size: var(--w-text-s); }
+.summary-table td.marks > * + * { margin-left: var(--w-space-s); }
+.history { list-style: none; margin: 0; padding: 0; }
+.history > li { padding: var(--w-space-s) 0; border-bottom: 1px solid var(--w-rule); display: flex; flex-direction: column; gap: 2px; }
+.history-head { display: flex; align-items: center; flex-wrap: wrap; gap: var(--w-space-s); }
+.history-changes, .history-impact { margin: 0; padding-left: 16px; }
+.history-impact { list-style: none; }
+.item-path { color: var(--colorNeutralForeground2); }
+.old { color: var(--w-muted); }
+.new { font-weight: 600; }
+
+/* The folders: a row of inputs each, its paths sharing the width, and under it what the folder holds and its actions; a
+   removed folder stays greyed while its movies keep their results. */
+.folders { margin-bottom: var(--w-space-l); }
+.folder-table { width: 100%; table-layout: fixed; border-collapse: collapse; }
+.folder-table th, .folder-table td { padding: 4px 6px; text-align: left; vertical-align: middle; }
+.folder-table th { font-weight: 400; color: var(--colorNeutralForeground2); white-space: nowrap; border-bottom: 1px solid var(--w-rule); }
+.folder-table .num { width: 24px; text-align: right; font-variant-numeric: tabular-nums; color: var(--colorNeutralForeground2); }
+.folder-table .pattern-cell { width: 96px; }
+.folder-table .switch-cell { width: 84px; }
+.folder-table td ::deep fluent-text-input { width: 100%; min-width: 0; }
+.folder-table td ::deep fluent-switch { margin-inline-end: 0; }
+.folder-table .path-cell ::deep fluent-button { margin-bottom: 0 !important; }
+.folder-row > td { padding-bottom: 0; }
+.folder-row.changed > td:first-child { box-shadow: inset 3px 0 0 var(--w-warn); }
+.folder-row.changed ::deep fluent-text-input::part(root) { background-color: var(--w-warn-bg); }
+.folder-row.removed { color: var(--w-muted); }
+.folder-row.removed ::deep fluent-text-input { opacity: .6; }
+.folder-meta > td { border-bottom: 1px solid var(--w-rule); padding-top: 2px; }
+.folder-meta-line { display: flex; align-items: baseline; gap: var(--w-space-m); font-size: var(--w-text-s); }
+.folder-status { flex: 1; min-width: 0; }
+.folder-status > span { display: block; overflow-wrap: anywhere; }
+.folder-meta.removed .folder-status { color: var(--w-muted); }
+.folder-actions { white-space: nowrap; }
+.folder-actions > * + * { margin-left: var(--w-space-m); }
+.folder-checks > td { border-bottom: 1px solid var(--w-rule); padding-top: 0; }
+.input-checks { list-style: none; margin: 0; padding: 0 0 0 30px; display: flex; flex-direction: column; gap: 2px; font-size: var(--w-text-s); }
+.input-check { display: flex; gap: var(--w-space-s); align-items: baseline; }
+.input-check i { width: 12px; font-style: normal; font-weight: 600; text-align: center; }
+.input-check.passed i { color: var(--w-ok); } .input-check.failed i, .input-check.failed span { color: var(--w-bad); } .input-check.unchecked i { color: var(--w-muted); }
+.input-check span { color: var(--colorNeutralForeground2); overflow-wrap: anywhere; }
+.folder-foot { display: flex; align-items: center; gap: var(--w-space-m); padding-top: var(--w-space-s); font-size: var(--w-text-s); }
+
+/* Presets: one line above the microscope's settings. */
+.preset-bar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--w-space-s); margin-bottom: var(--w-space-l); }
+.preset-bar > label { color: var(--colorNeutralForeground2); }
+.bar-divider { width: 1px; height: 20px; background: var(--w-rule); }
+.preset-edit, .preset-message { flex-basis: 100%; display: flex; align-items: center; flex-wrap: wrap; gap: var(--w-space-s); font-size: var(--w-text-s); }
+
+/* The queue's page and the junk masks' uses. */
+.workers-grid { max-width: 560px; grid-template-columns: minmax(0, 1fr) minmax(160px, 240px) 22px; }
+.uses { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--w-space-xs); }
+.training-state progress { width: 100%; max-width: 360px; }
+.redo-model { display: flex; align-items: center; flex-wrap: wrap; gap: var(--w-space-s); }
+
+/* A setting applied meanwhile with another value: marked like a change, with the applied value and the choice. */
+.setting-row.conflict > .setting-control { box-shadow: inset 3px 0 0 var(--w-warn-line); padding-left: 6px; }
+.conflict-note { display: flex; flex-wrap: wrap; gap: 2px var(--w-space-s); color: var(--w-warn); }
+.setup-now.locked { color: var(--colorNeutralForeground2); }
+
+/* Narrow: the rail becomes a strip above the page; the folder rows scroll on their own. */
+@container (max-width: 720px) {
+    .warp-setup { grid-template-columns: minmax(0, 1fr); row-gap: var(--w-space-s); }
+    .setup-groups { grid-template-columns: minmax(0, 1fr); }
+    .summary-table th { width: auto; }
+    .folders { overflow-x: auto; }
+}

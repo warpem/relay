@@ -87,7 +87,7 @@ public sealed class WarpLifecycleTests
     public async Task SchedulerQueueingIsRefusedAndKeepsTheSession(bool managed)
     {
         await using var f = await Fixture.Create();
-        await f.Manager.ApplyWarpSettings(f.User, f.Job, new() { InputPath = f.Root });
+        await f.Manager.ApplyWarpSettings(f.User, f.Job, new WarpSettings().In(path: f.Root));
         await f.Manager.ConfigureLiveSessionWorkers(f.User, f.Job, f.Queue.Id, 1, 1, 8);
         var queue = managed ? await f.Manager.CreateClusterQueue(new ClusterQueue { Alias = "Test host", SchedulerType = ClusterScheduler.Managed, SubmissionScriptTemplate = "{{ command }}" }) : f.Queue;
         string marker = Path.Combine(f.Job.DirectoryPath, "marker.txt");
@@ -109,7 +109,7 @@ public sealed class WarpLifecycleTests
     {
         // MCP's queue_job without a queue id. The generic path skipped the session's checks and could not resume a pause.
         await using var f = await Fixture.Create();
-        await f.Manager.ApplyWarpSettings(f.User, f.Job, new() { InputPath = f.Root });
+        await f.Manager.ApplyWarpSettings(f.User, f.Job, new WarpSettings().In(path: f.Root));
         var cpu = await f.Manager.CreateClusterQueue(SchedulerQueue("Test CPU", JobQueueType.CPU));
         await f.Manager.UpdateJobParameters(f.User, f.Job, job => ((WarpJob)job).PoolQueueId = cpu.Id); // configure_job can name any queue
         await Assert.ThrowsAsync<InvalidOperationException>(() => f.Manager.QueueLocalJob(f.User, f.Job));
@@ -128,7 +128,7 @@ public sealed class WarpLifecycleTests
     {
         // configure_job ignores field minimums, so queue_job is where a bad worker setup is found.
         await using var f = await Fixture.Create();
-        await f.Manager.ApplyWarpSettings(f.User, f.Job, new() { InputPath = f.Root });
+        await f.Manager.ApplyWarpSettings(f.User, f.Job, new WarpSettings().In(path: f.Root));
         await f.Manager.ConfigureLiveSessionWorkers(f.User, f.Job, f.Queue.Id, 1, 1, 8);
         await f.Manager.UpdateJob(f.User, f.Job, job => job.Status = JobStatus.Aborted); // Paused
         await f.Manager.UpdateJobParameters(f.User, f.Job, job => ((WarpJob)job).PerDevice = 0);
@@ -146,7 +146,7 @@ public sealed class WarpLifecycleTests
     {
         // A worker change committed while queue_job waits for the lock is used, not overwritten with what it read before.
         await using var f = await Fixture.Create();
-        await f.Manager.ApplyWarpSettings(f.User, f.Job, new() { InputPath = f.Root });
+        await f.Manager.ApplyWarpSettings(f.User, f.Job, new WarpSettings().In(path: f.Root));
         await f.Manager.ConfigureLiveSessionWorkers(f.User, f.Job, f.Queue.Id, 3, 1, 8);
         var commands = Field<SemaphoreSlim>(f.Manager, "_globalLock");
         await commands.WaitAsync();
@@ -206,7 +206,7 @@ public sealed class WarpLifecycleTests
         await f.Manager.UpdateFactoryDefinition(f.User, f.Job.Space, definition, d => { d.SubJobs.Add(new WarpJob { Id = 1 }); if (note) d.SubJobs.Add(new Note { Id = 2 }); });
         var instance = await f.Manager.CreateFactoryInstance(f.User, f.View, definition.Id);
         var session = Assert.Single(instance.SubJobs.OfType<ReadOnlyWarpJob>());
-        await f.Manager.ApplyWarpSettings(f.User, session, new() { InputPath = f.Root });
+        await f.Manager.ApplyWarpSettings(f.User, session, new WarpSettings().In(path: f.Root));
         return (instance, session, note ? Assert.Single(instance.SubJobs.OfType<ReadOnlyNote>()) : null);
     }
 
@@ -250,21 +250,20 @@ public sealed class WarpLifecycleTests
     }
 
     [Fact]
-    public async Task OwnedSessionRejectsSetupAndDuplicateStartWithoutDiscardingState()
+    public async Task OwnedSessionAppliesSettingsAndRejectsDuplicateStartWithoutDiscardingState()
     {
         await using var f = await Fixture.Create();
-        await f.Manager.ApplyWarpSettings(f.User, f.Job, new() { InputPath = f.Root });
+        await f.Manager.ApplyWarpSettings(f.User, f.Job, new WarpSettings().In(path: f.Root));
         var checkpoint = Path.Combine(f.Job.DirectoryPath, "warp-mini.json");
-        string saved = File.ReadAllText(checkpoint);
         await f.Manager.StartLiveSession(f.User, f.Job, f.Queue.Id, 2);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => f.Manager.ApplyWarpSettings(f.User, f.Job, new() { InputPath = f.Root, Pixel = 2, TargetPixelSize = 2 }));
+        await f.Manager.ApplyWarpSettings(f.User, f.Job, new WarpSettings { Pixel = 2, TargetPixelSize = 2 }.In(path: f.Root));
         await Assert.ThrowsAsync<InvalidOperationException>(() => f.Manager.StartLiveSession(f.User, f.Job, f.Queue.Id, 2));
         await Assert.ThrowsAsync<InvalidOperationException>(() => f.Manager.ConfigureLiveSessionWorkers(f.User, f.Job, f.Queue.Id, 2, 1, 8));
         var activeSession = f.Manager.WarpSessions.GetOrCreate(f.Job.Identity, f.Job.Settings);
         await Assert.ThrowsAsync<InvalidOperationException>(() => f.Manager.ClearJob(f.User, f.Job));
         await Assert.ThrowsAsync<InvalidOperationException>(() => f.Manager.DeleteJob(f.User, f.Job));
         Assert.Same(activeSession, f.Manager.WarpSessions.GetOrCreate(f.Job.Identity, f.Job.Settings));
-        Assert.Equal(1m, f.Job.Settings.Pixel);
+        Assert.Equal(2m, f.Job.Settings.Pixel);Assert.Equal(2m, activeSession.Settings.Pixel);
         Assert.True(File.Exists(checkpoint));
         await f.Manager.StopLiveSession(f.User, f.Job);
         Assert.True(File.Exists(checkpoint));
@@ -284,7 +283,7 @@ public sealed class WarpLifecycleTests
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => f.Manager.UpdateLiveSession(other, f.Job, (WarpSession session) => session.Train()));
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => f.Manager.ExportWarpJob(other, f.Job, false));
         // Nor through the generic job commands (the card menu, MCP's abort_job, clear_job, delete_job, resize_job_pool).
-        await f.Manager.ApplyWarpSettings(f.User, f.Job, new() { InputPath = f.Root });
+        await f.Manager.ApplyWarpSettings(f.User, f.Job, new WarpSettings().In(path: f.Root));
         string checkpoint = Path.Combine(f.Job.DirectoryPath, "warp-mini.json");
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => f.Manager.ClearJob(other, f.Job));
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => f.Manager.DeleteJob(other, f.Job));
@@ -306,7 +305,7 @@ public sealed class WarpLifecycleTests
         // Clear took the session out before the job read as Clearing, and saving it takes a while: a view that opened
         // meanwhile loaded the old checkpoint again, and kept it as the cleared job's session.
         await using var f = await Fixture.Create();
-        await f.Manager.ApplyWarpSettings(f.User, f.Job, new() { InputPath = f.Root });
+        await f.Manager.ApplyWarpSettings(f.User, f.Job, new WarpSettings().In(path: f.Root));
         var session = f.Manager.WarpSessions.GetOrCreate(f.Job.Identity, f.Job.Settings);
         AddExportableMovie(f, session, 0);
         session.Apply(session.Settings);
@@ -335,7 +334,7 @@ public sealed class WarpLifecycleTests
     public async Task RemovingASessionShowsSavingCountingThenDeleting(bool delete)
     {
         await using var f = await Fixture.Create();
-        await f.Manager.ApplyWarpSettings(f.User, f.Job, new() { InputPath = f.Root });
+        await f.Manager.ApplyWarpSettings(f.User, f.Job, new WarpSettings().In(path: f.Root));
         var session = f.Manager.WarpSessions.GetOrCreate(f.Job.Identity, f.Job.Settings);
         AddExportableMovie(f, session, 0);
         string results = Path.Combine(f.Job.DirectoryPath, "results");
@@ -389,7 +388,7 @@ public sealed class WarpLifecycleTests
     public async Task ADeletedSessionIsGoneBeforeItsDeletionIsPublished()
     {
         await using var f = await Fixture.Create();
-        await f.Manager.ApplyWarpSettings(f.User, f.Job, new() { InputPath = f.Root });
+        await f.Manager.ApplyWarpSettings(f.User, f.Job, new WarpSettings().In(path: f.Root));
         AddExportableMovie(f, f.Manager.WarpSessions.GetOrCreate(f.Job.Identity, f.Job.Settings), 0);
         var published = new TaskCompletionSource<JobStatus>(TaskCreationOptions.RunContinuationsAsynchronously);
         var subscription = f.Manager.JobDeleted.Add(GroupName.SpecificJob(f.Job), args =>
@@ -413,7 +412,7 @@ public sealed class WarpLifecycleTests
     public async Task ANewJobNeverAdoptsADeletedSessionsFolder()
     {
         await using var f = await Fixture.Create();
-        await f.Manager.ApplyWarpSettings(f.User, f.Job, new() { InputPath = f.Root });
+        await f.Manager.ApplyWarpSettings(f.User, f.Job, new WarpSettings().In(path: f.Root));
         AddExportableMovie(f, f.Manager.WarpSessions.GetOrCreate(f.Job.Identity), 0);
         f.Manager.WarpSessions.Remove(f.Job.Identity); // saves the checkpoint and its summary
         string folder = f.Job.DirectoryPath;
@@ -428,7 +427,7 @@ public sealed class WarpLifecycleTests
         Assert.Null(f.Manager.WarpSessions.GetSummary(next.Identity));
         using var lease = f.Manager.WarpSessions.Acquire(next.Identity, next.Settings);
         Assert.Empty(lease.Session.Movies);
-        Assert.Equal("", lease.Session.Settings.InputPath);
+        Assert.Equal("", lease.Session.Settings.Folders[0].Path);
     }
 
     [Fact]
@@ -476,7 +475,7 @@ public sealed class WarpLifecycleTests
     public async Task ClearingKeepsSettingsAndFilterThresholdsButNotResults()
     {
         await using var f = await Fixture.Create();
-        await f.Manager.ApplyWarpSettings(f.User, f.Job, new() { InputPath = f.Root, Pixel = 2, TargetPixelSize = 2, ParticleBounds = new(.3, .9, 0, null) });
+        await f.Manager.ApplyWarpSettings(f.User, f.Job, new WarpSettings { Pixel = 2, TargetPixelSize = 2, ParticleBounds = new(.3, .9, 0, null) }.In(path: f.Root));
         await f.Manager.UpdateLiveSession(f.User, f.Job, (WarpSession s) => { s.FilterMetric("ctf-max", 3.5); s.FilterMetric("ctf-signal-min", 7); s.FilterMetric("astigmatism", 2); });
         var session = f.Manager.WarpSessions.GetOrCreate(f.Job.Identity, f.Job.Settings);
         Field<List<WarpMovie>>(session, "_movies").Add(new WarpMovie { Index = 0, Id = "movie", Name = "movie.mrc", InputPath = Path.Combine(f.Root, "movie.mrc") });
@@ -486,7 +485,7 @@ public sealed class WarpLifecycleTests
         Assert.NotSame(session, cleared);
         Assert.Empty(cleared.Movies);
         Assert.Equal((3.5, 7.0, 2.0), (cleared.MaxCtf, cleared.MinCtfSignal, cleared.MaxAstigmatismSigma));
-        Assert.Equal((2m, f.Root), (cleared.Settings.Pixel, cleared.Settings.InputPath));
+        Assert.Equal((2m, f.Root), (cleared.Settings.Pixel, cleared.Settings.Folders[0].Path));
         Assert.Equal(new WarpParticleBounds(.3, .9, 0, null), cleared.Settings.ParticleBounds);
         // A second clear keeps them too, now from the checkpoint the cleared session saved.
         await f.Manager.ClearJob(f.User, f.Job);
@@ -509,7 +508,7 @@ public sealed class WarpLifecycleTests
     public async Task ExportWithNothingToExportCreatesNoJob()
     {
         await using var f = await Fixture.Create();
-        await f.Manager.ApplyWarpSettings(f.User, f.Job, new() { InputPath = f.Root });
+        await f.Manager.ApplyWarpSettings(f.User, f.Job, new WarpSettings().In(path: f.Root));
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() => f.Manager.ExportWarpJob(f.User, f.Job, true));
         Assert.Equal(WarpSession.NothingToExport(true), error.Message);
         Assert.DoesNotContain(f.Job.Space.Jobs, j => j is ReadOnlyWarpExportJob);
@@ -523,7 +522,7 @@ public sealed class WarpLifecycleTests
     public async Task ASessionUpdateRunsOutsideTheCommandLock()
     {
         await using var f = await Fixture.Create();
-        await f.Manager.ApplyWarpSettings(f.User, f.Job, new() { InputPath = f.Root });
+        await f.Manager.ApplyWarpSettings(f.User, f.Job, new WarpSettings().In(path: f.Root));
         bool otherFinished = await f.Manager.UpdateLiveSession(f.User, f.Job, (WarpSession _) => f.Manager.CreateView(f.User, f.Job.Space).Wait(TimeSpan.FromSeconds(5)));
         Assert.True(otherFinished, "A command waited for a session update to finish.");
     }
@@ -532,7 +531,7 @@ public sealed class WarpLifecycleTests
     public async Task AnExportCountsWhatItWouldTakeOutsideTheCommandLock()
     {
         await using var f = await Fixture.Create();
-        await f.Manager.ApplyWarpSettings(f.User, f.Job, new() { InputPath = f.Root });
+        await f.Manager.ApplyWarpSettings(f.User, f.Job, new WarpSettings().In(path: f.Root));
         var session = f.Manager.WarpSessions.GetOrCreate(f.Job.Identity, f.Job.Settings);
         Task export;
         using (HoldSessionLock(session, out var release))
@@ -552,14 +551,14 @@ public sealed class WarpLifecycleTests
     public async Task ApplyingSettingsSavesTheSessionAfterTheCommandLock()
     {
         await using var f = await Fixture.Create();
-        await f.Manager.ApplyWarpSettings(f.User, f.Job, new() { InputPath = f.Root });
+        await f.Manager.ApplyWarpSettings(f.User, f.Job, new WarpSettings().In(path: f.Root));
         var session = f.Manager.WarpSessions.GetOrCreate(f.Job.Identity, f.Job.Settings);
         var saving = Field<SemaphoreSlim>(Field<SessionStateFile>(session, "_stateFile"), "_gate");
         await saving.WaitAsync();
         Task applying;
         try
         {
-            applying = f.Manager.ApplyWarpSettings(f.User, f.Job, new() { InputPath = f.Root, Pixel = 2, TargetPixelSize = 2 });
+            applying = f.Manager.ApplyWarpSettings(f.User, f.Job, new WarpSettings { Pixel = 2, TargetPixelSize = 2 }.In(path: f.Root));
             WaitUntil(() => session.Settings.Pixel == 2, "the settings were applied");
             Assert.True(f.Manager.CreateView(f.User, f.Job.Space).Wait(TimeSpan.FromSeconds(5)), "A command waited for a checkpoint to be written.");
             Assert.False(applying.IsCompleted, "The checkpoint was not written before the command returned.");
@@ -576,7 +575,7 @@ public sealed class WarpLifecycleTests
     public async Task AStartWhoseSaveFailsAfterTheLockStillReportsTheQueuedJob()
     {
         await using var f = await Fixture.Create();
-        await f.Manager.ApplyWarpSettings(f.User, f.Job, new() { InputPath = f.Root });
+        await f.Manager.ApplyWarpSettings(f.User, f.Job, new WarpSettings().In(path: f.Root));
         var session = f.Manager.WarpSessions.GetOrCreate(f.Job.Identity, f.Job.Settings);
         // A save failing in a way the checkpoint does not catch itself: the job is queued by then, so the start succeeded.
         var stateFile = Field<SessionStateFile>(session, "_stateFile");
@@ -598,7 +597,7 @@ public sealed class WarpLifecycleTests
     public async Task TheTaskWindowFollowsThePoolsLiveSize()
     {
         await using var f = await Fixture.Create(execute: true);
-        await f.Manager.ApplyWarpSettings(f.User, f.Job, new() { InputPath = f.Root });
+        await f.Manager.ApplyWarpSettings(f.User, f.Job, new WarpSettings().In(path: f.Root));
         await f.Manager.ConfigureLiveSessionWorkers(f.User, f.Job, f.Queue.Id, 3, 2, 8);
         await f.Manager.StartLiveSession(f.User, f.Job, f.Queue.Id, 3);
         var session = f.Manager.WarpSessions.GetOrCreate(f.Job.Identity, f.Job.Settings);
@@ -631,7 +630,7 @@ public sealed class WarpLifecycleTests
     public async Task ExportJobWritesTheSessionAsItIsWhenItRuns()
     {
         await using var f = await Fixture.Create(execute: true);
-        await f.Manager.ApplyWarpSettings(f.User, f.Job, new() { InputPath = f.Root });
+        await f.Manager.ApplyWarpSettings(f.User, f.Job, new WarpSettings().In(path: f.Root));
         var session = f.Manager.WarpSessions.GetOrCreate(f.Job.Identity);
         var first = AddExportableMovie(f, session, 0);
         var exported = await f.Manager.ExportWarpJob(f.User, f.Job, false);
@@ -673,7 +672,7 @@ public sealed class WarpLifecycleTests
     public async Task DestructiveActionsWaitForPendingExports(string operation)
     {
         await using var f = await Fixture.Create(execute: true);
-        await f.Manager.ApplyWarpSettings(f.User, f.Job, new() { InputPath = f.Root });
+        await f.Manager.ApplyWarpSettings(f.User, f.Job, new WarpSettings().In(path: f.Root));
         AddExportableMovie(f, f.Manager.WarpSessions.GetOrCreate(f.Job.Identity), 0);
         var job = await UntilSettled(f, await f.Manager.ExportWarpJob(f.User, f.Job, false));
         Assert.True(job.Status == JobStatus.Finished, Log(job));
@@ -704,7 +703,7 @@ public sealed class WarpLifecycleTests
         var metadata = new Movie(processing, f.Root, []) { OptionsMovement = new(), OptionsCTF = new() { Dimensions = new float3(128, 128, 4) }, CTFResolutionEstimate = 3, GridCTFDefocus = new(new int3(1), [1.5f]) };
         metadata.SaveMeta(); Directory.CreateDirectory(metadata.AverageDir); File.WriteAllText(metadata.AveragePath, "average");
         var row = new WarpMovie { Index = index, Id = $"source{index}", Name = name, InputPath = input, ProcessingPath = processing, MetadataPath = metadata.XMLPath, AveragePath = metadata.AveragePath,
-            Ctf = 3, Motion = 1, Done = WarpStage.Motion | WarpStage.Ctf, Completed = new(Field<Dictionary<string, ulong>>(session, "_stageKeys")) };
+            Ctf = 3, Motion = 1, Done = WarpStage.Motion | WarpStage.Ctf, Completed = new(WarpTestSettings.StageKeysOf(session)) };
         Field<List<WarpMovie>>(session, "_movies").Add(row); session.SetDisposition([index], WarpDisposition.Auto);
         return row;
     }
@@ -729,7 +728,7 @@ public sealed class WarpLifecycleTests
     public async Task DeletingContainersEvictsTheirStoppedSession(string scope)
     {
         await using var f = await Fixture.Create();
-        await f.Manager.ApplyWarpSettings(f.User, f.Job, new() { InputPath = f.Root });
+        await f.Manager.ApplyWarpSettings(f.User, f.Job, new WarpSettings().In(path: f.Root));
         var sessions = (System.Collections.ICollection)Field<object>(f.Manager.WarpSessions, "_sessions");
         Assert.Equal(1, sessions.Count);
         switch (scope)
@@ -758,7 +757,7 @@ public sealed class WarpLifecycleTests
             File.WriteAllText(job.ProcessedItemsJson, "[{\"Path\":\"movie.eer\",\"Resolution\":3.1}]");
             string list = Path.Combine(root, "movies.txt");
             var manifest = new WarpExportManifest(job.StarPath, true, 1, 1, new(), root, DateTime.UtcNow, job.ProcessedItemsJson, true, root, Path.Combine(root, "input"),
-                new(), list, new(false, 1, 0));
+                new(), list, new(false, 1, 0), "*.eer", "", false);
             job.Summarize(manifest);
             job.Manifest = manifest.RelativeTo(root);
             Assert.Equal(Path.GetRelativePath(root, job.ProcessedItemsJson), job.Manifest.ProcessedItemsJson);

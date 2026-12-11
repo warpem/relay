@@ -68,10 +68,10 @@ var pickingGate = PickingGate(Session, picking);
                 <FluentSelect TOption="SelectOption<string>" TValue="string" Items="QueueOptions" OptionText="@(q => q.Text)" OptionValue="@(q => q.Value)" Value="@Job.PoolQueueId.ToString()" ValueChanged="SetQueue" Disabled="@(!HasWorkerQueues || _busy)" Width="180px" aria-label="Worker queue" title="Worker queue" />
             }
             <div class="lanes" role="group" aria-label="Workers per lane">
-                @foreach (var lane in Lanes(Session.LaneTasks)) { <WarpTomoLaneControl Lane="lane" Busy="_busy" OnResize="@(size => Resize(lane.Name, size))" /> }
+                @foreach (var lane in Lanes(Session.LaneTasks)) { <LaneControl Lane="lane" Busy="_busy" OnResize="@(size => Resize(lane.Name, size))" /> }
             </div>
         </div>
-        <SessionRunToggle Active="ExecutionActive" Stopping="Stopping" Busy="_busy" BlockedReason="@StartBlockedReason" OnToggle="ToggleProcessing" />
+        <SessionRunToggle Active="ExecutionActive" Stopping="Stopping" Busy="_busy" StartLabel="@Session.Setup.Start.Label" BlockedReason="@StartBlockedReason" OnToggle="ToggleProcessing" />
     </header>
     <nav class="workspace-nav" aria-label="Warp Tomo workspace">
         @foreach (var view in Views)

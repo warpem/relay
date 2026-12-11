@@ -1,5 +1,6 @@
 using System.Globalization;
 using Refund.Services.WarpTomo;
+using Refund.Services.LiveSession;
 
 namespace Refund.Jobs.Ts.WarpTomo;
 
@@ -104,12 +105,12 @@ public static class WarpTomoGalleryModel
     public static (string Text, bool Stale)? SlabBadge(WarpTomoSeries s, WarpTomoDenoiserStatus denoiser)
     {
         var reconstruct = WarpTomoText.Status(s, "reconstruct");
-        if (reconstruct == WarpTomoStageStatus.Held) return ("kept · held", true);
-        if (reconstruct == WarpTomoStageStatus.Outdated) return ("outdated", true);
+        if (reconstruct == StageStatus.Held) return ("kept · held", true);
+        if (reconstruct == StageStatus.Outdated) return ("outdated", true);
         var denoise = WarpTomoText.Status(s, "denoise");
-        if (denoise == WarpTomoStageStatus.Off) return null;
+        if (denoise == StageStatus.Off) return null;
         if (s.DenoisedThumbnailPath.Length == 0)
-            return ("raw · " + (denoise == WarpTomoStageStatus.Running ? "denoising" : !denoiser.HasModel ? "waiting for the first model" : $"denoising {WarpTomoText.Word(s, "denoise")}"), false);
+            return ("raw · " + (denoise == StageStatus.Running ? "denoising" : !denoiser.HasModel ? "waiting for the first model" : $"denoising {WarpTomoText.Word(s, "denoise")}"), false);
         if (s.DenoiseModel < denoiser.Version) return ($"v{s.DenoiseModel} · v{denoiser.Version} {WarpTomoText.Word(s, "denoise")}", false);
         return null;
     }
@@ -123,7 +124,7 @@ public static class WarpTomoGalleryModel
         if (s.FailedStep is not { } step) return null;
         int attempts = WarpTomoText.Attempts(s, step);
         string placard = $"{WarpTomoText.Name(step)} failed" + (attempts > 0 ? $" · {WarpTomoSetupModel.Count(attempts, "attempt")}" : "");
-        bool later = WarpTomoSession.Steps.SkipWhile(x => x.Key != step).Skip(1).Any(x => WarpTomoText.Status(s, x.Key) != WarpTomoStageStatus.Off);
+        bool later = WarpTomoSession.Steps.SkipWhile(x => x.Key != step).Skip(1).Any(x => WarpTomoText.Status(s, x.Key) != StageStatus.Off);
         string waits = !later ? "" : WarpTomoText.RetriesItself(s, step) ? "later stages wait for the next attempt" : "later stages wait";
         return (placard, s.Excluded && waits.Length > 0 ? $"excluded · {waits}" : waits);
     }

@@ -6,12 +6,6 @@ using Refund.Services.Warp;
 namespace Refund.Services.WarpTomo;
 
 /// <summary>
-/// One setting a change sets: its path in the settings, e.g. <c>SeriesCtf.HighResolutionAngstrom</c>, and its value
-/// before and after as JSON (<see cref="WarpTomoSettingPaths.FromJson"/> reads it, <see cref="WarpTomoSettingPaths.Text(string)"/> shows it).
-/// </summary>
-public sealed record WarpTomoSettingChange(string Setting, string Before, string After);
-
-/// <summary>
 /// A stage a change makes anew: of the tilts or of the series, the worker lane it runs on ("" for the import, which Relay
 /// makes), and how many of its current results it redoes.
 /// </summary>
@@ -56,7 +50,7 @@ public enum WarpTomoCheckpointEffect
 /// trains anew; and whether it asks before it is applied, which it does when it replaces results other than particle
 /// exports, leaves series waiting or held, estimates the checkpoint anew, or drops the denoiser.
 /// </summary>
-public sealed record WarpTomoImpact(IReadOnlyList<WarpTomoSettingChange> Changes, IReadOnlyList<WarpTomoStageImpact> Redo, IReadOnlyList<WarpTomoDiscard> Discards,
+public sealed record WarpTomoImpact(IReadOnlyList<SettingChange> Changes, IReadOnlyList<WarpTomoStageImpact> Redo, IReadOnlyList<WarpTomoDiscard> Discards,
     int ReplacedSeries, int ReexportedSeries, int RedoneTilts, int HeldSeries, int WaitingSeries, WarpTomoCheckpointEffect Checkpoint, bool KeepsScoreBounds,
     bool RetrainsDenoiser, bool AsksFirst)
 {
@@ -78,57 +72,6 @@ public sealed record WarpTomoAppliedChange(DateTime At, string By, WarpTomoImpac
     public IReadOnlyList<string> CheckpointSettings { get; init; } = [];
 }
 
-/// <summary>Whether processing can start, the start button's label, and what keeps it from starting ("" when nothing does).</summary>
-public sealed record WarpTomoStartGate(bool Enabled, string Label, string Reason)
-{
-    public const string ApplyAndStart = "Apply and start";
-    /// <summary>Starting applies the draft first: the session has no tilts yet.</summary>
-    public bool AppliesDraft => Label == ApplyAndStart;
-}
-
-[JsonConverter(typeof(JsonStringEnumConverter<WarpTomoIssueKind>))]
-public enum WarpTomoIssueKind
-{
-    /// <summary>A required value is not set.</summary>
-    NeedsInput,
-    /// <summary>The value is invalid.</summary>
-    Error,
-    /// <summary>The value works, but likely not as meant.</summary>
-    Note
-}
-
-/// <summary>
-/// What a setting, by its path in the settings (as <see cref="WarpTomoSettingChange.Setting"/>), lacks or gets wrong;
-/// <see cref="Blocks"/> when it keeps processing from starting.
-/// </summary>
-public sealed record WarpTomoSettingIssue(string Setting, WarpTomoIssueKind Kind, string Message, bool Blocks = true);
-
-/// <summary>
-/// One setting of the draft: by its path, as <see cref="WarpTomoDraftEdit.Setting"/>, set to <see cref="Value"/>, or
-/// reverted to the applied value with <see cref="Reverts"/>.
-/// </summary>
-public sealed record WarpTomoDraftPatch(string Setting, object Value, bool Reverts = false)
-{
-    public static WarpTomoDraftPatch Revert(string setting) => new(setting, null, true);
-}
-
-/// <summary>
-/// A draft setting that settings applied meanwhile set otherwise: the draft's value and the applied one (as
-/// <see cref="WarpTomoSettingChange"/> gives values), and who applied it when. Apply waits until it is kept or reverted.
-/// </summary>
-public sealed record WarpTomoDraftConflict(string Setting, string Mine, string Applied, string By, DateTime At);
-
-/// <summary>
-/// Apply was refused: the draft is no longer the one whose impact was shown. The settings whose draft value changed
-/// since, and who last applied settings meanwhile (null when nobody did; "" when it is not known who).
-/// </summary>
-public sealed class WarpTomoDraftChangedException(IReadOnlyList<string> settings, string appliedBy)
-    : InvalidOperationException("The changes were edited or settings applied meanwhile; review them and apply again.")
-{
-    public IReadOnlyList<string> Settings { get; } = settings;
-    public string AppliedBy { get; } = appliedBy;
-}
-
 /// <summary>
 /// Setup as published: the settings being edited (null while they are the applied ones) and the version of the draft,
 /// which Apply names; the draft settings applied otherwise meanwhile; what keeps the draft from being applied (invalid,
@@ -136,29 +79,18 @@ public sealed class WarpTomoDraftChangedException(IReadOnlyList<string> settings
 /// the settings being edited, or of the applied ones without a draft; the applied changes, oldest first; and the start
 /// gate.
 /// </summary>
-public sealed record WarpTomoSetupStatus(WarpTomoSettings Draft, int DraftVersion, IReadOnlyList<WarpTomoDraftConflict> Conflicts, string DraftProblem,
-    string RunningRefusal, IReadOnlyList<string> RefusedSettings, WarpTomoImpact Impact, IReadOnlyList<WarpTomoSettingIssue> Issues,
-    IReadOnlyList<WarpTomoAppliedChange> History, WarpTomoStartGate Start)
+public sealed record WarpTomoSetupStatus(WarpTomoSettings Draft, int DraftVersion, IReadOnlyList<DraftConflict> Conflicts, string DraftProblem,
+    string RunningRefusal, IReadOnlyList<string> RefusedSettings, WarpTomoImpact Impact, IReadOnlyList<SettingIssue> Issues,
+    IReadOnlyList<WarpTomoAppliedChange> History, StartGate Start)
 {
-    public static readonly WarpTomoSetupStatus Empty = new(null, 0, [], "", "", [], WarpTomoImpact.None, [], [], new(false, "Start", ""));
+    public static readonly WarpTomoSetupStatus Empty = new(null, 0, [], "", "", [], WarpTomoImpact.None, [], [], new(false, StartGate.StartProcessing, ""));
 }
-
-/// <summary>
-/// A draft setting as kept: its value and the applied value it was edited from, both JSON; and, once settings applied
-/// meanwhile set it otherwise, who applied them when.
-/// </summary>
-internal sealed record WarpTomoDraftEdit(string Setting, string Value, string Was, string ConflictBy = null, DateTime? ConflictAt = null);
 
 public sealed partial class WarpTomoSession
 {
     // Under the lock; the history and draft are saved with the state.
     private readonly List<WarpTomoAppliedChange> _history = [];
-    /// <summary>The draft as edits of the applied settings, by setting, in the order they were made.</summary>
-    private readonly List<WarpTomoDraftEdit> _edits = [];
-    /// <summary>Counts the draft's versions: every edit and every apply makes one.</summary>
-    private int _draftVersion;
-    /// <summary>The recent versions' edits and the apply that made a version, if any: what a refused Apply reports.</summary>
-    private readonly LinkedList<(int Version, WarpTomoDraftEdit[] Edits, string AppliedBy)> _draftVersions = new();
+    private readonly SettingsDraft<WarpTomoSettings> _draft = new();
     /// <summary>
     /// The worker targets, by lane, of the job's execution attempt and whether it runs; null while it has none. The job
     /// sets it; it is read under the lock and reads only the attempts' snapshot.
@@ -172,26 +104,6 @@ public sealed partial class WarpTomoSession
     private DateTime _setupAt;
     private static readonly TimeSpan SetupRefreshInterval = TimeSpan.FromSeconds(2);
     public WarpTomoSetupStatus Setup => _setup;
-
-    /// <summary>The settings <paramref name="after"/> sets otherwise than <paramref name="before"/>, in their order; a list is one setting.</summary>
-    internal static IReadOnlyList<WarpTomoSettingChange> SettingChanges(WarpTomoSettings before, WarpTomoSettings after)
-    {
-        var changes = new List<WarpTomoSettingChange>();
-        static string Json(JsonElement e) => e.ValueKind == JsonValueKind.Undefined ? "null" : e.GetRawText();
-        void Diff(string path, JsonElement a, JsonElement b)
-        {
-            if (a.ValueKind == JsonValueKind.Object && b.ValueKind == JsonValueKind.Object)
-            {
-                foreach (var property in a.EnumerateObject())
-                    Diff(path.Length == 0 ? property.Name : path + "." + property.Name, property.Value, b.TryGetProperty(property.Name, out var other) ? other : default);
-                return;
-            }
-            if (a.ValueKind == b.ValueKind && (a.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null || a.GetRawText() == b.GetRawText())) return;
-            changes.Add(new(path, Json(a), Json(b)));
-        }
-        Diff("", JsonSerializer.SerializeToElement(before, WarpTomoSettingPaths.JsonOptions), JsonSerializer.SerializeToElement(after, WarpTomoSettingPaths.JsonOptions));
-        return changes;
-    }
 
     /// <summary>
     /// Under the lock: why these settings cannot be applied now, with the settings that concern it; null when they can.
@@ -343,7 +255,7 @@ public sealed partial class WarpTomoSession
             .Select(stage => new WarpTomoStageImpact(stage, false, RunsOn(stage, false),
                 stage == "export" ? appliedDraft == null ? 0 : import.Keys.Count(s => !s.Excluded) : import.Count))
             .Where(x => x.Count > 0).ToArray();
-        return new(SettingChanges(settings, draft), redo, left, replaced, reexported, redoneTilts.Count, held, waiting, effect, keepsBounds, dropsDenoiser,
+        return new(SettingPaths<WarpTomoSettings>.Changes(settings, draft), redo, left, replaced, reexported, redoneTilts.Count, held, waiting, effect, keepsBounds, dropsDenoiser,
             redo.Any(r => r.Tilts || r.Stage != "export") || waiting > 0 || dropsDenoiser
             || effect is WarpTomoCheckpointEffect.Restarts or WarpTomoCheckpointEffect.StartsEstimating or WarpTomoCheckpointEffect.HandednessReestimated)
         {
@@ -429,12 +341,12 @@ public sealed partial class WarpTomoSession
     /// </summary>
     private IReadOnlyList<WarpTomoNetChange> NetChanges(WarpTomoSettings then, WarpTomoSettings now, Func<WarpTomoSettings, bool> alters)
     {
-        var differ = SettingChanges(then, now);
+        var differ = SettingPaths<WarpTomoSettings>.Changes(then, now);
         if (differ.Count == 0) return [];
         // A setting is a section's property; a change inside a list or nested value is set back with the whole property.
         static string Property(string path) => string.Join('.', path.Split('.').Take(2));
         var altering = differ.Select(d => Property(d.Setting)).Distinct()
-            .Where(p => alters(WarpTomoSettingPaths.Set(now, p, WarpTomoSettingPaths.Get(then, p)))).ToHashSet(StringComparer.Ordinal);
+            .Where(p => alters(SettingPaths<WarpTomoSettings>.Set(now, p, SettingPaths<WarpTomoSettings>.Get(then, p)))).ToHashSet(StringComparer.Ordinal);
         DateTime? LastApplied(string setting) => _history.LastOrDefault(h => h.SeriesAction.Length == 0 && h.Impact.Changes.Any(x => x.Setting == setting))?.At;
         return differ.Where(d => altering.Contains(Property(d.Setting))).Select(d => new WarpTomoNetChange(d.Setting, d.Before, d.After, LastApplied(d.Setting))).ToArray();
     }
@@ -473,7 +385,7 @@ public sealed partial class WarpTomoSession
     {
         if (!StaleEffect(impact.Checkpoint)) return [];
         var alone = impact.Changes.Select(c => c.Setting)
-            .Where(setting => StaleEffect(Project(WarpTomoSettingPaths.Set(Settings, setting, WarpTomoSettingPaths.Get(settings, setting))).Checkpoint)).ToArray();
+            .Where(setting => StaleEffect(Project(SettingPaths<WarpTomoSettings>.Set(Settings, setting, SettingPaths<WarpTomoSettings>.Get(settings, setting))).Checkpoint)).ToArray();
         return alone.Length > 0 ? alone : [.. impact.Changes.Select(c => c.Setting)];
     }
 
@@ -483,25 +395,13 @@ public sealed partial class WarpTomoSession
     /// settings keep theirs, and setting one that settings applied meanwhile set otherwise keeps the draft's value. The
     /// draft's gain and defect references are measured first, outside the lock. Returns the draft's new version.
     /// </summary>
-    public int EditDraft(IReadOnlyList<WarpTomoDraftPatch> patches)
+    public int EditDraft(IReadOnlyList<DraftPatch> patches)
     {
-        var values = patches.Select(p => (p.Setting, Json: p.Reverts ? null : WarpTomoSettingPaths.Json(p.Setting, p.Value))).ToArray();
         WarpTomoSettings candidate;
-        lock (_sync) candidate = WithEdits(Settings, _edits.Where(e => values.All(v => v.Setting != e.Setting)).Select(e => (e.Setting, e.Value)).Concat(values.Where(v => v.Json != null)));
+        lock (_sync) candidate = _draft.WithPatches(Settings, patches);
         ReviseReferences(candidate);
         int version;
-        lock (_sync)
-        {
-            foreach (var (setting, json) in values)
-            {
-                int at = _edits.FindIndex(e => e.Setting == setting);
-                string applied = WarpTomoSettingPaths.Json(Settings, setting);
-                if (json == null || json == applied) { if (at >= 0) _edits.RemoveAt(at); }
-                else if (at >= 0) _edits[at] = new(setting, json, applied);
-                else _edits.Add(new(setting, json, applied));
-            }
-            version = NewDraftVersion(null); PublishSetup(); Save();
-        }
+        lock (_sync) { version = _draft.Edit(Settings, patches); PublishSetup(); Save(); }
         Publish();
         return version;
     }
@@ -509,7 +409,7 @@ public sealed partial class WarpTomoSession
     public int RevertDraft()
     {
         int version;
-        lock (_sync) { _edits.Clear(); version = NewDraftVersion(null); PublishSetup(); Save(); }
+        lock (_sync) { version = _draft.Revert(); PublishSetup(); Save(); }
         Publish();
         return version;
     }
@@ -519,85 +419,36 @@ public sealed partial class WarpTomoSession
     /// </summary>
     public WarpTomoImpact ApplyDraft(int version, bool save = true, string appliedBy = "", bool reestimate = false) => Applied(() =>
     {
-        if (version != _draftVersion) throw DraftChanged(version);
-        if (_edits.Count(e => e.ConflictAt != null) is > 0 and var conflicts)
-            throw new InvalidOperationException(conflicts == 1 ? "Keep or revert the conflicting setting first." : $"Keep or revert the {conflicts} conflicting settings first.");
-        return ApplyLocked(Draft() ?? Settings, appliedBy, reestimate);
+        _draft.CheckApplicable(version);
+        return ApplyLocked(_draft.Settings(Settings) ?? Settings, appliedBy, reestimate);
     }, save);
-    /// <summary>Under the lock: what changed since version <paramref name="version"/>, as a refused Apply reports it.</summary>
-    private WarpTomoDraftChangedException DraftChanged(int version)
-    {
-        // A version too old to be kept counts every setting of the draft as changed.
-        var then = _draftVersions.FirstOrDefault(v => v.Version == version);
-        var before = (then.Edits ?? []).ToDictionary(e => e.Setting, e => e.Value, StringComparer.Ordinal);
-        var now = _edits.ToDictionary(e => e.Setting, e => e.Value, StringComparer.Ordinal);
-        var settings = before.Keys.Union(now.Keys).Where(k => before.GetValueOrDefault(k) != now.GetValueOrDefault(k)).ToArray();
-        return new(settings, _draftVersions.LastOrDefault(v => v.Version > version && v.AppliedBy != null).AppliedBy);
-    }
-    /// <summary>Under the lock: a new version of the draft, made by settings applied by <paramref name="appliedBy"/>, or by an edit (null).</summary>
-    private int NewDraftVersion(string appliedBy)
-    {
-        _draftVersion++;
-        _draftVersions.AddLast((_draftVersion, _edits.ToArray(), appliedBy));
-        while (_draftVersions.Count > 64) _draftVersions.RemoveFirst();
-        return _draftVersion;
-    }
-    /// <summary>The settings with these settings set from their JSON.</summary>
-    private static WarpTomoSettings WithEdits(WarpTomoSettings settings, IEnumerable<(string Setting, string Value)> edits) =>
-        edits.Aggregate(settings, (s, e) => WarpTomoSettingPaths.Set(s, e.Setting, WarpTomoSettingPaths.FromJson(e.Setting, e.Value)));
-    /// <summary>Under the lock: the draft's settings; null while it has no edits.</summary>
-    private WarpTomoSettings Draft() => _edits.Count == 0 ? null : WithEdits(Settings, _edits.Select(e => (e.Setting, e.Value)));
-    /// <summary>
-    /// Under the lock, as settings are applied by <paramref name="by"/>: the draft's edits are taken onto them. An edit
-    /// whose setting they leave as it was stays; one they set to the draft's value leaves the draft; one they set to
-    /// another value becomes a conflict, which Apply waits on.
-    /// </summary>
-    private void RebaseDraft(string by, DateTime at)
-    {
-        for (int i = _edits.Count - 1; i >= 0; i--)
-        {
-            var e = _edits[i]; string applied = WarpTomoSettingPaths.Json(Settings, e.Setting);
-            if (applied == e.Was) continue;
-            if (applied == e.Value) _edits.RemoveAt(i);
-            else _edits[i] = e with { Was = applied, ConflictBy = by, ConflictAt = at };
-        }
-        NewDraftVersion(by);
-    }
-    /// <summary>Under the lock, as a state is restored: its draft edits, of settings that still exist.</summary>
-    private void RestoreDraft(IReadOnlyList<WarpTomoDraftEdit> edits)
-    {
-        _edits.AddRange(edits.Where(e => WarpTomoSettingPaths.Exists(e.Setting) && e.Value != WarpTomoSettingPaths.Json(Settings, e.Setting)));
-        NewDraftVersion(null);
-    }
     /// <summary>What re-estimating the checkpoint does with the applied settings, or with the draft applied alongside (its "Apply and re-estimate").</summary>
     public WarpTomoImpact ReestimateImpact(bool withDraft)
     {
-        lock (_sync) return Project(withDraft ? Draft() ?? Settings : Settings, reestimate: HasEstimates(_checkpoint));
+        lock (_sync) return Project(withDraft ? _draft.Settings(Settings) ?? Settings : Settings, reestimate: HasEstimates(_checkpoint));
     }
     /// <summary>Under the lock: Setup as published.</summary>
     private void PublishSetup()
     {
-        var draft = Draft(); _setupAt = DateTime.UtcNow;
+        var draft = _draft.Settings(Settings); _setupAt = DateTime.UtcNow;
         var issues = SettingIssues(draft ?? Settings).ToArray();
         string problem = draft == null ? "" : issues.FirstOrDefault(i => i.Blocks)?.Message ?? "";
         var refusal = draft != null && problem.Length == 0 ? RunningRefusal(draft) : null;
-        var impact = draft == null ? WarpTomoImpact.None : problem.Length == 0 ? Project(draft) : WarpTomoImpact.None with { Changes = SettingChanges(Settings, draft) };
-        var conflicts = _edits.Where(e => e.ConflictAt != null).Select(e => new WarpTomoDraftConflict(e.Setting, WarpTomoSettingPaths.Text(e.Value),
-            WarpTomoSettingPaths.Text(e.Was), e.ConflictBy ?? "", e.ConflictAt!.Value)).ToArray();
-        _setup = new(draft, _draftVersion, conflicts, problem, refusal?.Reason ?? "", refusal?.Settings ?? [], impact, issues, _history.ToArray(),
-            StartGate(draft, draft == null ? issues.FirstOrDefault(i => i.Blocks)?.Message ?? "" : problem, impact));
+        var impact = draft == null ? WarpTomoImpact.None : problem.Length == 0 ? Project(draft) : WarpTomoImpact.None with { Changes = SettingPaths<WarpTomoSettings>.Changes(Settings, draft) };
+        _setup = new(draft, _draft.Version, _draft.Conflicts, problem, refusal?.Reason ?? "", refusal?.Settings ?? [], impact, issues, _history.ToArray(),
+            StartGateOf(draft, draft == null ? issues.FirstOrDefault(i => i.Blocks)?.Message ?? "" : problem, impact));
     }
     /// <summary>
     /// Under the lock: whether processing can start. A session that has tilts starts only with its settings applied, so
     /// that what it makes is never redone by a start; one without starts with the draft applied.
     /// </summary>
     /// <param name="problem">What keeps the draft, or the applied settings without one, from starting; "" when nothing does.</param>
-    private WarpTomoStartGate StartGate(WarpTomoSettings draft, string problem, WarpTomoImpact impact)
+    private StartGate StartGateOf(WarpTomoSettings draft, string problem, WarpTomoImpact impact)
     {
-        if (Running) return new(false, "Start", "Processing is running.");
+        if (Running) return new(false, StartGate.StartProcessing, "Processing is running.");
         if (draft != null && (_tilts.Count > 0 || _series.Count > 0))
-            return new(false, "Start", impact.Changes.Count == 1 ? "Apply or revert the change in Setup first." : $"Apply or revert the {impact.Changes.Count} changes in Setup first.");
-        return new(problem.Length == 0, draft == null ? "Start" : WarpTomoStartGate.ApplyAndStart, problem);
+            return new(false, StartGate.StartProcessing, impact.Changes.Count == 1 ? "Apply or revert the change in Setup first." : $"Apply or revert the {impact.Changes.Count} changes in Setup first.");
+        return new(problem.Length == 0, draft == null ? StartGate.StartProcessing : StartGate.ApplyAndStart, problem);
     }
 
     /// <summary>The stages making a series anew from <paramref name="stage"/> redoes with <paramref name="settings"/>: it and every stage made from it.</summary>

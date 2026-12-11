@@ -1,0 +1,61 @@
+/* The changes bar: sticky at the bottom of the page column, its own container so the items follow its width. */
+.changes-bar {
+    container-type: inline-size; position: sticky; bottom: -8px; margin-bottom: -8px; z-index: 5; margin-top: auto;
+    display: flex; flex-direction: column; gap: 2px; padding: var(--w-space-s) var(--w-space-m);
+    background: var(--w-bar); border-top: 1px solid var(--w-rule); border-radius: var(--borderRadiusMedium) var(--borderRadiusMedium) 0 0;
+    font-size: var(--w-text-s); line-height: 20px;
+}
+.changes-bar.dirty, .changes-bar.warning { background: var(--w-warn-bg); }
+.changes-bar.warning { border-top: 2px solid var(--w-warn-line); }
+.changes-bar.danger { background: var(--w-bad-bg); border-top: 2px solid var(--w-bad-line); }
+.row { display: flex; align-items: center; flex-wrap: wrap; gap: 2px var(--w-space-s); min-height: 22px; min-width: 0; }
+.row1 { min-height: 32px; }
+.muted { color: var(--w-muted); }
+.tone-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--w-warn); }
+.danger .tone-dot { background: var(--w-bad); }
+.count { flex: none; font-size: var(--w-text); font-weight: 600; color: var(--w-warn); white-space: nowrap; }
+.danger .count { color: var(--w-bad); }
+/* What applying does, a consequence per line; each wraps rather than truncates. */
+.consequences { list-style: none; margin: 0; padding: 0 0 2px 16px; color: var(--colorNeutralForeground1); line-height: 18px; }
+.consequences > li { overflow-wrap: anywhere; }
+.consequences.issue-error, .consequences > .blocked { color: var(--w-bad); }
+.actions { flex: none; display: flex; align-items: center; flex-wrap: wrap; gap: var(--w-space-xs); margin-left: auto; }
+.clean-line { flex: 1; min-width: 0; color: var(--colorNeutralForeground2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.link { flex: none; border: 0; background: none; padding: 0; font: inherit; color: var(--colorBrandForegroundLink); cursor: pointer; white-space: nowrap; }
+.link:hover { text-decoration: underline; }
+
+/* Items: "Page · Setting   old → new   revert"; the path gives way before the values. */
+.items { list-style: none; margin: 0; padding: 0 0 0 16px; display: grid; grid-template-columns: minmax(0, 1fr); column-gap: var(--w-space-l); }
+@container (min-width: 900px) { .items { grid-template-columns: repeat(2, minmax(0, 1fr)); } .items > li:only-child { grid-column: 1 / -1; } }
+.item { display: flex; align-items: center; gap: 6px; min-width: 0; min-height: 22px; }
+.item-main { flex: 0 1 auto; display: flex; align-items: baseline; gap: var(--w-space-m); min-width: 0; border: 0; background: none; padding: 0; font: inherit; color: var(--colorNeutralForeground1); cursor: pointer; text-align: left; }
+.item-main:hover .item-path { text-decoration: underline; }
+.item-path { flex: 0 4 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--colorNeutralForeground2); }
+.item-change { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.old { color: var(--w-muted); }
+.new { color: var(--colorNeutralForeground1); font-weight: 600; }
+.tag { flex: none; padding: 0 6px; border-radius: 9px; font-size: 11px; line-height: 16px; white-space: nowrap; }
+.tag.amber { background: var(--w-surface); color: var(--w-warn); box-shadow: inset 0 0 0 1px var(--w-warn-line); }
+.tail { padding-left: 16px; color: var(--colorNeutralForeground2); }
+
+/* Details: what applying does, a popover above the bar's actions. */
+.details { width: 520px; max-width: calc(100vw - 32px); max-height: 70vh; overflow-y: auto; padding: var(--w-space-m); box-sizing: border-box;
+    color: var(--colorNeutralForeground1); font-size: var(--w-text); line-height: 20px; }
+.details:focus { outline: none; }
+.details-head { display: flex; align-items: center; gap: var(--w-space-s); margin-bottom: var(--w-space-s); }
+.details-head b { flex: 1; }
+.close { border: 0; background: none; font-size: 18px; line-height: 1; color: var(--w-muted); cursor: pointer; }
+.impact-table { width: 100%; border-collapse: collapse; margin-bottom: var(--w-space-m); }
+.impact-table th, .impact-table td { padding: 4px 6px; border-bottom: 1px solid var(--w-rule); text-align: left; }
+.impact-table th { font-weight: 400; color: var(--colorNeutralForeground2); }
+.impact-table .num { text-align: right; font-variant-numeric: tabular-nums; }
+.impact-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px var(--w-space-m); margin: 0; }
+.impact-facts dt { color: var(--colorNeutralForeground2); }
+.impact-facts dd { margin: 0; }
+
+/* Conflicts: settings applied meanwhile, each kept or taken. */
+.conflicts .item { gap: var(--w-space-s); }
+.conflicts .item-path { color: var(--w-warn); font-weight: 600; }
+/* The confirm: the details opened by an Apply the session asks about first, with its decision at the end. */
+.details.confirm { box-shadow: inset 0 3px 0 var(--w-warn-line); }
+.details-actions { display: flex; justify-content: flex-end; gap: var(--w-space-s); margin-top: var(--w-space-m); }

@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using Refund.Services.LiveSession;
 
 namespace Refund.Services.WarpTomo;
 
@@ -54,7 +55,7 @@ public sealed record WarpTomoSeriesByState(int Growing, int Processing, int Held
             else if (s.FailedStep != null) failed++;
             else if (s.HeldAtCheckpoint) held++;
             else if (s.Growing) growing++;
-            else if (s.State != WarpTomoSeriesState.Imported || s.Steps.Values.Any(v => v is WarpTomoStageStatus.Queued or WarpTomoStageStatus.Running or WarpTomoStageStatus.Outdated)) processing++;
+            else if (s.State != WarpTomoSeriesState.Imported || s.Steps.Values.Any(v => v is StageStatus.Queued or StageStatus.Running or StageStatus.Outdated)) processing++;
             else done++;
         }
         return new(growing, processing, held, done, excluded, failed);
@@ -62,7 +63,7 @@ public sealed record WarpTomoSeriesByState(int Growing, int Processing, int Held
 }
 
 /// <summary>A step's series with one status, and the Series tab filter that lists them.</summary>
-public sealed record WarpTomoStatusCount(WarpTomoStageStatus Status, int Count, string Filter);
+public sealed record WarpTomoStatusCount(StageStatus Status, int Count, string Filter);
 
 /// <summary>
 /// A step of the pipeline map: its lane ("" for the session's import), whether the applied settings leave it out, its
@@ -93,7 +94,7 @@ public enum WarpTomoPointMark
 /// A point of a trend: what it is (a series "#12 TS_012", a tilt), its value (null for a gap or a failure), how it is
 /// drawn, and the status of the step that made it, which names why a stale point is not counted.
 /// </summary>
-public readonly record struct WarpTomoTrendPoint(string Label, double? Value, WarpTomoPointMark Mark, WarpTomoStageStatus Status, int Series = 0);
+public readonly record struct WarpTomoTrendPoint(string Label, double? Value, WarpTomoPointMark Mark, StageStatus Status, int Series = 0);
 
 /// <summary>
 /// One metric over the session in acquisition order. <see cref="Median"/> is over the current points only (null without
@@ -156,10 +157,10 @@ public sealed record WarpTomoOverview(bool EverStarted, DateTime At, IReadOnlyLi
     public bool ColumnsByDefault => Timeline.Count > TimelineRowLimit;
 
     /// <summary>The order the map lists a step's statuses in.</summary>
-    internal static readonly WarpTomoStageStatus[] CountOrder =
+    internal static readonly StageStatus[] CountOrder =
     [
-        WarpTomoStageStatus.Done, WarpTomoStageStatus.DoneWithWarning, WarpTomoStageStatus.Running, WarpTomoStageStatus.Queued, WarpTomoStageStatus.Waiting,
-        WarpTomoStageStatus.Held, WarpTomoStageStatus.Outdated, WarpTomoStageStatus.Blocked, WarpTomoStageStatus.Failed
+        StageStatus.Done, StageStatus.DoneWithWarning, StageStatus.Running, StageStatus.Queued, StageStatus.Waiting,
+        StageStatus.Held, StageStatus.Outdated, StageStatus.Blocked, StageStatus.Failed
     ];
 
     /// <summary>
@@ -172,10 +173,10 @@ public sealed record WarpTomoOverview(bool EverStarted, DateTime At, IReadOnlyLi
         string lane = step.Key == "tilts" ? WarpTomoSession.RunsOn("", tilts: true) : WarpTomoSession.RunsOn(step.Stages.Count > 0 ? step.Stages[0] : step.Key);
         bool off = step.Stages.Count > 0 && step.Stages.All(stage => WarpTomoSession.StageOff(settings, stage));
         if (off) return new WarpTomoMapNode(step.Key, lane, true, []);
-        var counts = CountOrder.Select(status => new WarpTomoStatusCount(status, series.Count(s => s.Steps.GetValueOrDefault(step.Key, WarpTomoStageStatus.Off) == status), $"stage:{step.Key}:{status}"))
+        var counts = CountOrder.Select(status => new WarpTomoStatusCount(status, series.Count(s => s.Steps.GetValueOrDefault(step.Key, StageStatus.Off) == status), $"stage:{step.Key}:{status}"))
             .Where(c => c.Count > 0).ToArray();
         return step.Key == "export"
-            ? new WarpTomoMapNode(step.Key, lane, false, counts, series.Count(s => s.Excluded), boundsApplied ? 0 : series.Count(s => s.Steps.GetValueOrDefault("export") == WarpTomoStageStatus.Waiting))
+            ? new WarpTomoMapNode(step.Key, lane, false, counts, series.Count(s => s.Excluded), boundsApplied ? 0 : series.Count(s => s.Steps.GetValueOrDefault("export") == StageStatus.Waiting))
             : new WarpTomoMapNode(step.Key, lane, false, counts);
     }).ToArray();
 
@@ -184,19 +185,19 @@ public sealed record WarpTomoOverview(bool EverStarted, DateTime At, IReadOnlyLi
     /// mark whatever value is left, and done with a warning but without a value a mark in the warning colour; a value
     /// under any other status is kept from before.
     /// </summary>
-    internal static WarpTomoPointMark Mark(WarpTomoStageStatus status, double? value) => status switch
+    internal static WarpTomoPointMark Mark(StageStatus status, double? value) => status switch
     {
-        WarpTomoStageStatus.Failed => WarpTomoPointMark.Failed,
-        WarpTomoStageStatus.Off => WarpTomoPointMark.None,
-        WarpTomoStageStatus.DoneWithWarning when value is not { } w || !double.IsFinite(w) => WarpTomoPointMark.WarnedNoValue,
+        StageStatus.Failed => WarpTomoPointMark.Failed,
+        StageStatus.Off => WarpTomoPointMark.None,
+        StageStatus.DoneWithWarning when value is not { } w || !double.IsFinite(w) => WarpTomoPointMark.WarnedNoValue,
         _ when value is not { } v || !double.IsFinite(v) => WarpTomoPointMark.None,
-        WarpTomoStageStatus.Done => WarpTomoPointMark.Current,
-        WarpTomoStageStatus.DoneWithWarning => WarpTomoPointMark.Warned,
+        StageStatus.Done => WarpTomoPointMark.Current,
+        StageStatus.DoneWithWarning => WarpTomoPointMark.Warned,
         _ => WarpTomoPointMark.Stale
     };
 
     /// <summary>A track from its points' labels, values and step statuses; with <paramref name="excludedApart"/>, excluded points are drawn apart and not counted.</summary>
-    internal static WarpTomoTrack Track(string metric, IReadOnlyList<(string Label, double? Value, WarpTomoStageStatus Status, bool Excluded, int Series)> inputs, bool excludedApart = false)
+    internal static WarpTomoTrack Track(string metric, IReadOnlyList<(string Label, double? Value, StageStatus Status, bool Excluded, int Series)> inputs, bool excludedApart = false)
     {
         var points = new WarpTomoTrendPoint[inputs.Count];
         for (int i = 0; i < inputs.Count; i++)
@@ -246,11 +247,11 @@ public sealed record WarpTomoOverview(bool EverStarted, DateTime At, IReadOnlyLi
     /// failed at the first stage of <paramref name="order"/> without a current result (the task stops there) and waiting on
     /// it after; otherwise outdated with a result kept from before, else waiting.
     /// </summary>
-    internal static WarpTomoStageStatus TiltStatus(string stage, IReadOnlyList<string> order, Func<string, bool> current, bool failed, bool recorded) =>
-        current(stage) ? WarpTomoStageStatus.Done
-        : failed ? (order.FirstOrDefault(s => !current(s)) == stage ? WarpTomoStageStatus.Failed : WarpTomoStageStatus.Blocked)
-        : recorded ? WarpTomoStageStatus.Outdated
-        : WarpTomoStageStatus.Waiting;
+    internal static StageStatus TiltStatus(string stage, IReadOnlyList<string> order, Func<string, bool> current, bool failed, bool recorded) =>
+        current(stage) ? StageStatus.Done
+        : failed ? (order.FirstOrDefault(s => !current(s)) == stage ? StageStatus.Failed : StageStatus.Blocked)
+        : recorded ? StageStatus.Outdated
+        : StageStatus.Waiting;
 
     /// <summary>
     /// The series trends, one point per series in the order given (the order acquired): tracks of stages that are off are left out; rating has
@@ -259,9 +260,9 @@ public sealed record WarpTomoOverview(bool EverStarted, DateTime At, IReadOnlyLi
     /// </summary>
     internal static IReadOnlyList<WarpTomoTrack> TracksOf(IReadOnlyList<WarpTomoSeries> series, WarpTomoSettings settings)
     {
-        WarpTomoStageStatus Step(WarpTomoSeries s, string step) => s.Steps.GetValueOrDefault(step, WarpTomoStageStatus.Off);
+        StageStatus Step(WarpTomoSeries s, string step) => s.Steps.GetValueOrDefault(step, StageStatus.Off);
         WarpTomoTrack Of(string metric, string step, Func<WarpTomoSeries, double?> value, bool excludedApart = false) => Track(metric,
-            series.Select(s => ($"#{s.Number} {s.Name}", value(s), step == null ? (s.Rating != null ? WarpTomoStageStatus.Done : WarpTomoStageStatus.Waiting) : Step(s, step), s.Excluded, s.Number)).ToArray(),
+            series.Select(s => ($"#{s.Number} {s.Name}", value(s), step == null ? (s.Rating != null ? StageStatus.Done : StageStatus.Waiting) : Step(s, step), s.Excluded, s.Number)).ToArray(),
             excludedApart);
         var tracks = new List<WarpTomoTrack> { Of("residual", "align", s => s.AlignedResidualNanometer) };
         if (!WarpTomoSession.StageOff(settings, "miss")) tracks.Add(Of("miss", "miss", s => s.Miss?.MedianCorrectionAngstrom));
@@ -295,7 +296,7 @@ public sealed record WarpTomoOverview(bool EverStarted, DateTime At, IReadOnlyLi
         {
             var r = runs[i];
             bool current = r.Outcome == WarpTomoRunOutcome.Done && r.Stages.All(stage => !claimed.Contains(stage)
-                && s.Steps.GetValueOrDefault(WarpTomoSession.StepOf(stage), WarpTomoStageStatus.Off) is WarpTomoStageStatus.Done or WarpTomoStageStatus.DoneWithWarning);
+                && s.Steps.GetValueOrDefault(WarpTomoSession.StepOf(stage), StageStatus.Off) is StageStatus.Done or StageStatus.DoneWithWarning);
             if (r.Outcome == WarpTomoRunOutcome.Done) claimed.UnionWith(r.Stages);
             segments[i] = new(r.Stages, r.Lane, r.IssuedAt, r.StartedAt, r.FinishedAt ?? now, r.Outcome, current, Band(r.Stages));
         }

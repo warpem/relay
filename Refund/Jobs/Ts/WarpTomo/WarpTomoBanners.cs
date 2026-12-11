@@ -1,4 +1,5 @@
 using Refund.Services.WarpTomo;
+using Refund.Services.LiveSession;
 
 namespace Refund.Jobs.Ts.WarpTomo;
 
@@ -16,7 +17,7 @@ public sealed record WarpTomoBanner(string Kind, WarpTomoBannerTone Tone, string
     public (int Value, int Max, string Figure)? Progress { get; init; }
     /// <summary>The values the checkpoint had before it went stale, beside the text.</summary>
     public string Extra { get; init; }
-    public IReadOnlyList<WarpTomoSettingChange> Revert { get; init; } = [];
+    public IReadOnlyList<SettingChange> Revert { get; init; } = [];
 }
 
 /// <summary>
@@ -131,10 +132,10 @@ public static class WarpTomoBanners
         (change.SeriesAction.Length > 0 ? change.SeriesAction : Changes(StaleChanges(change)) + " changed") + $" at {WarpTomoText.Clock(change.At, zone)}";
 
     /// <summary>The settings of an applied change that made the estimates stale; all of them when none did alone.</summary>
-    private static IReadOnlyList<WarpTomoSettingChange> StaleChanges(WarpTomoAppliedChange change) =>
+    private static IReadOnlyList<SettingChange> StaleChanges(WarpTomoAppliedChange change) =>
         change.Impact.Changes.Where(ch => change.CheckpointSettings.Contains(ch.Setting)).ToList() is { Count: > 0 } stale ? stale : change.Impact.Changes;
 
-    private static string Changes(IReadOnlyList<WarpTomoSettingChange> changes)
+    private static string Changes(IReadOnlyList<SettingChange> changes)
     {
         var items = changes.Select(WarpTomoSetupModel.Item).ToList();
         if (items.Count == 0) return "the settings";

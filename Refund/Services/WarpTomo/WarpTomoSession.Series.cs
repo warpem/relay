@@ -463,29 +463,29 @@ public sealed partial class WarpTomoSession
     /// movie failed or the import drops tilts whose movie did not come. A step of several stages shows the first, in
     /// pipeline order, without a result.
     /// </summary>
-    internal static Dictionary<string, WarpTomoStageStatus> StepStatuses(WarpTomoSeries s)
+    internal static Dictionary<string, StageStatus> StepStatuses(WarpTomoSeries s)
     {
-        var steps = new Dictionary<string, WarpTomoStageStatus>
+        var steps = new Dictionary<string, StageStatus>
         {
-            ["tilts"] = s.TiltMovies.Running > 0 ? WarpTomoStageStatus.Running
-                : s.TiltMovies.Issued > 0 ? WarpTomoStageStatus.Queued
-                : s.Completion.Waits.Any(w => w.Kind is WarpTomoWaitKind.Movies or WarpTomoWaitKind.MissingMovies) || s.Tilts.Count == 0 ? WarpTomoStageStatus.Waiting
-                : s.TiltMovies.Failed > 0 || s.Completion.Dropped.Count > 0 ? WarpTomoStageStatus.DoneWithWarning : WarpTomoStageStatus.Done,
+            ["tilts"] = s.TiltMovies.Running > 0 ? StageStatus.Running
+                : s.TiltMovies.Issued > 0 ? StageStatus.Queued
+                : s.Completion.Waits.Any(w => w.Kind is WarpTomoWaitKind.Movies or WarpTomoWaitKind.MissingMovies) || s.Tilts.Count == 0 ? StageStatus.Waiting
+                : s.TiltMovies.Failed > 0 || s.Completion.Dropped.Count > 0 ? StageStatus.DoneWithWarning : StageStatus.Done,
             ["import"] = s.State switch
             {
-                WarpTomoSeriesState.Imported => WarpTomoStageStatus.Done,
-                WarpTomoSeriesState.Failed => WarpTomoStageStatus.Failed,
-                WarpTomoSeriesState.Outdated or WarpTomoSeriesState.Reopened => WarpTomoStageStatus.Outdated,
-                WarpTomoSeriesState.Waiting when s.ImportKey != null => WarpTomoStageStatus.Queued,
-                _ => WarpTomoStageStatus.Waiting
+                WarpTomoSeriesState.Imported => StageStatus.Done,
+                WarpTomoSeriesState.Failed => StageStatus.Failed,
+                WarpTomoSeriesState.Outdated or WarpTomoSeriesState.Reopened => StageStatus.Outdated,
+                WarpTomoSeriesState.Waiting when s.ImportKey != null => StageStatus.Queued,
+                _ => StageStatus.Waiting
             }
         };
         foreach (var step in Steps.Where(x => x.Stages.Count > 0))
         {
-            var members = step.Stages.Select(stage => s.Stages.GetValueOrDefault(stage, WarpTomoStageStatus.Off)).ToArray();
-            steps[step.Key] = members.All(m => m == WarpTomoStageStatus.Off) ? WarpTomoStageStatus.Off
-                : members.Where(m => m is not (WarpTomoStageStatus.Done or WarpTomoStageStatus.DoneWithWarning or WarpTomoStageStatus.Off)).Cast<WarpTomoStageStatus?>().FirstOrDefault()
-                  ?? (members.Contains(WarpTomoStageStatus.DoneWithWarning) ? WarpTomoStageStatus.DoneWithWarning : WarpTomoStageStatus.Done);
+            var members = step.Stages.Select(stage => s.Stages.GetValueOrDefault(stage, StageStatus.Off)).ToArray();
+            steps[step.Key] = members.All(m => m == StageStatus.Off) ? StageStatus.Off
+                : members.Where(m => m is not (StageStatus.Done or StageStatus.DoneWithWarning or StageStatus.Off)).Cast<StageStatus?>().FirstOrDefault()
+                  ?? (members.Contains(StageStatus.DoneWithWarning) ? StageStatus.DoneWithWarning : StageStatus.Done);
         }
         return steps;
     }

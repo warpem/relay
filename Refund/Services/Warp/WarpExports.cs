@@ -51,7 +51,7 @@ public sealed partial class WarpSession
         HashSet<int> counted;
         WarpSettings settings;
         WarpFilters filters;
-        (string InputPath, WarpBeamShift BeamShift)[] all;
+        (string InputPath, int Folder, WarpBeamShift BeamShift)[] all;
         lock (_sync)
         {
             if (_disposed) throw new ObjectDisposedException(nameof(WarpSession));
@@ -61,7 +61,7 @@ public sealed partial class WarpSession
             // A micrograph export also takes movies whose picking or extraction is outdated or has not run: their counts are unknown.
             counted = selected.Where(ParticlesCurrent).Select(m => m.Index).ToHashSet();
             settings = Settings; filters = _filters;
-            all = _movies.Select(m => (m.InputPath, m.BeamShift)).ToArray();
+            all = _movies.Select(m => (m.InputPath, m.Folder, m.BeamShift)).ToArray();
         }
         // Selection, settings and filters are frozen above; worker files are read as they exist now.
         var found = new Dictionary<int, WarpBeamShift>();
@@ -79,25 +79,34 @@ public sealed partial class WarpSession
     internal const string NoEpuGroupName = "noEpuMetadata";
 
     /// <summary>
-    /// Each session movie's EPU optics group (<see cref="WarpEpu.Group"/>) by index, reading beam shifts not read before
-    /// into <paramref name="found"/>; null when EPU grouping is off. Groups are formed over every movie the session
-    /// received, so a group's number does not depend on which movies an export takes.
+    /// Each session movie's optics group by index: its folder, and its EPU beam-shift group within the folder
+    /// (<see cref="WarpEpu.Group"/>), 0 without EPU metadata or with EPU grouping off. Beam shifts not read before are read
+    /// into <paramref name="found"/>, each folder's from its own EPU metadata folder. Groups are formed over every movie the
+    /// session received, so a group's number does not depend on which movies an export takes; folders never share one,
+    /// as their sessions differ in beam tilt.
     /// </summary>
-    private static int[] EpuGroups(WarpSettings settings, (string InputPath, WarpBeamShift BeamShift)[] all, Dictionary<int, WarpBeamShift> found, CancellationToken token)
+    private static (int Folder, int Group)[] OpticsGroups(WarpSettings settings, (string InputPath, int Folder, WarpBeamShift BeamShift)[] all, Dictionary<int, WarpBeamShift> found, CancellationToken token)
     {
-        if (!settings.EpuOpticsGroups) return null;
-        var finder = new WarpEpu.Finder(settings.EpuMetadataPath);
-        var shifts = new WarpBeamShift[all.Length];
+        var groups = all.Select(m => (m.Folder, 0)).ToArray();
+        if (!settings.EpuOpticsGroups) return groups;
         // Shifts read now are grouped after all read before, so one read late (an XML missing or unreadable at earlier
         // exports) changes none of the groups those exports gave out.
         int sequence = 1 + all.Select(m => m.BeamShift?.Sequence ?? 0).DefaultIfEmpty().Max();
-        for (int i = 0; i < all.Length; i++)
+        foreach (int folder in all.Select(m => m.Folder).Distinct())
         {
-            token.ThrowIfCancellationRequested();
-            shifts[i] = all[i].BeamShift;
-            if (shifts[i] == null && finder.Find(all[i].InputPath) is { } xml && WarpEpu.Read(xml) is { } shift) found[i] = shifts[i] = shift with { Sequence = sequence };
+            var finder = new WarpEpu.Finder(settings.Folders.FirstOrDefault(f => f.Number == folder)?.EpuMetadataPath ?? "");
+            int[] members = Enumerable.Range(0, all.Length).Where(i => all[i].Folder == folder).ToArray();
+            var shifts = new WarpBeamShift[members.Length];
+            for (int k = 0; k < members.Length; k++)
+            {
+                token.ThrowIfCancellationRequested();
+                int i = members[k]; shifts[k] = all[i].BeamShift;
+                if (shifts[k] == null && finder.Find(all[i].InputPath) is { } xml && WarpEpu.Read(xml) is { } shift) found[i] = shifts[k] = shift with { Sequence = sequence };
+            }
+            int[] grouped = WarpEpu.Group(shifts, (double)settings.EpuGroupRadius);
+            for (int k = 0; k < members.Length; k++) groups[members[k]] = (folder, grouped[k]);
         }
-        return WarpEpu.Group(shifts, (double)settings.EpuGroupRadius);
+        return groups;
     }
 
     /// <summary>
@@ -108,7 +117,7 @@ public sealed partial class WarpSession
     /// Paths are relative to <paramref name="spaceRoot"/>, the directory RELION and WarpTools jobs run in.
     /// </summary>
     private WarpExportManifest CompileExport(WarpMovie[] selected, IReadOnlySet<int> counted, WarpSettings settings, WarpFilters filters, bool particles, string directory,
-        string spaceRoot, (string InputPath, WarpBeamShift BeamShift)[] all, Dictionary<int, WarpBeamShift> found, CancellationToken token)
+        string spaceRoot, (string InputPath, int Folder, WarpBeamShift BeamShift)[] all, Dictionary<int, WarpBeamShift> found, CancellationToken token)
     {
         string Relative(string path) => WarpPaths.Relative(spaceRoot, path);
         // Every movie's results are looked for before anything is written, so an export that cannot be made names all
@@ -121,15 +130,19 @@ public sealed partial class WarpSession
                 particles && row.Particles > 0 && (!File.Exists(row.ExtractedStarPath) || !File.Exists(row.ParticleStackPath))) gone.Add(row.Name);
         }
         if (gone.Count > 0) throw new WarpExportMoviesException(gone, []);
-        // RELION numbers optics groups 1..n in table order: the export's groups, in session order, then those without EPU metadata.
-        int[] epu = EpuGroups(settings, all, found, token);
-        int GroupOf(WarpMovie row) => epu != null && row.Index < epu.Length ? epu[row.Index] : 0;
-        int[] present = selected.Select(GroupOf).Distinct().OrderBy(g => g == 0 ? int.MaxValue : g).ToArray();
-        bool fromEpu = present.Any(g => g > 0);
-        var number = fromEpu ? present.Select((g, i) => (g, i)).ToDictionary(p => p.g, p => p.i + 1) : null;
-        string NumberOf(WarpMovie row) => fromEpu ? number[GroupOf(row)].ToString(CultureInfo.InvariantCulture) : "1";
-        var groups = fromEpu ? present.Select(g => g == 0 ? NoEpuGroupName : $"beamShift{g}").ToArray() : [OpticsGroupName];
-        int withoutMetadata = epu == null ? 0 : selected.Count(row => GroupOf(row) == 0);
+        // RELION numbers optics groups 1..n in table order: by folder, each folder's EPU groups in session order, then its
+        // movies without EPU metadata. Names carry the folder whenever the session has several, so a group has the same name
+        // in every export of the session, and exports combined later do not merge groups of different folders by name.
+        var opticsOf = OpticsGroups(settings, all, found, token);
+        (int Folder, int Group) GroupOf(WarpMovie row) => row.Index < opticsOf.Length ? opticsOf[row.Index] : (row.Folder, 0);
+        var present = selected.Select(GroupOf).Distinct().OrderBy(g => g.Folder).ThenBy(g => g.Group == 0 ? int.MaxValue : g.Group).ToArray();
+        bool fromEpu = present.Any(g => g.Group > 0), byFolder = settings.Folders.Count > 1;
+        var number = present.Select((g, i) => (g, i)).ToDictionary(p => p.g, p => p.i + 1);
+        string NumberOf(WarpMovie row) => number[GroupOf(row)].ToString(CultureInfo.InvariantCulture);
+        string Name((int Folder, int Group) g) => !fromEpu ? byFolder ? $"folder{g.Folder}" : OpticsGroupName
+            : (byFolder ? $"folder{g.Folder}_" : "") + (g.Group == 0 ? NoEpuGroupName : $"beamShift{g.Group}");
+        var groups = present.Select(Name).ToArray();
+        int withoutMetadata = settings.EpuOpticsGroups ? selected.Count(row => GroupOf(row).Group == 0) : 0;
         Directory.CreateDirectory(directory);
         // The session's processing folder: every movie's metadata, averages and stacks, and its links to the raw movies.
         string processing = Path.GetDirectoryName(selected[0].ProcessingPath)!, data = Path.Combine(processing, "input");
@@ -206,8 +219,11 @@ public sealed partial class WarpSession
         }
         if (gone.Count + unreadable.Count > 0) throw new WarpExportMoviesException(gone, unreadable);
         mini.WriteEndArray(); mini.Flush(); star.Flush(); list.Flush();
+        var folders = selected.Select(row => row.Folder).Distinct().Select(n => settings.Folders.FirstOrDefault(f => f.Number == n)).Where(f => f != null).ToArray();
+        string[] extensions = selected.Select(row => Path.GetExtension(row.InputPath).ToLowerInvariant()).Distinct().ToArray();
+        string[] gains = settings.CorrectGain ? folders.Select(f => f.GainPath).Distinct(StringComparer.Ordinal).ToArray() : [];
         return new(starPath, particles, selected.Length, count, settings, Identity.SessionDirectory, DateTime.UtcNow, jsonPath, particles, processing, data, filters, listPath,
-            new(fromEpu, groups.Length, withoutMetadata));
+            new(fromEpu, groups.Length, withoutMetadata), extensions.Length == 1 ? "*" + extensions[0] : "*", gains.Length == 1 ? gains[0] : "", gains.Length > 1);
     }
 
     /// <summary>rlnCtfMaxResolution of a micrograph without a resolution estimate.</summary>

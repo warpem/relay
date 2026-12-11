@@ -14,10 +14,10 @@ public sealed partial class WarpSession
 {
     /// <summary>The movie's stages, in order, each made from the results <see cref="StageInputs"/> names.</summary>
     private readonly StageChain _stages;
-    private Dictionary<string,ulong> _stageKeys=[];
+    /// <summary>The stage keys of each folder's movies of each kind under the settings, made as first asked for (see <see cref="KeysOf(int,bool)"/>).</summary>
+    private readonly Dictionary<(int Folder,bool Eer),Dictionary<string,ulong>> _keys=[];
     private readonly ModelVersions _models;
     private readonly TaskDispatcher<PendingTask> _dispatcher;
-    private readonly FileListing<WarpMovie> _listing;
     /// <summary>
     /// New movies discovery has seen but not yet added: a movie joins only once a second listing finds it unchanged, which
     /// over a large folder comes many seconds after the first, so this is shown meanwhile.
@@ -63,18 +63,21 @@ public sealed partial class WarpSession
     private static WarpStage StaleFlag(string stage)=>stage=="junk"?WarpStage.Enhance:StageFlag(stage);
     /// <summary>Whether the denoiser's inputs have their junk erased: it needs the junk found first.</summary>
     internal static bool ErasesJunk(WarpSettings s)=>s.EraseObjects&&s.DetectJunk;
-    private ReferenceRevision _gainRevision,_defectsRevision;
+    /// <summary>Each folder's gain reference, by folder number, and the defect map, as the stage keys hold them.</summary>
+    private Dictionary<int,ReferenceRevision> _gainRevisions=[];
+    private ReferenceRevision _defectsRevision;
     /// <summary>An enabled reference Relay cannot read: every worker would fail to load it, so processing does not start.</summary>
-    internal static string UnreadableReference(WarpSettings s)=>MovieCommands.UnreadableReference(s.CorrectGain,s.GainPath,s.CorrectDefects&&!IsEer(s),s.DefectsPath);
+    internal static string UnreadableReference(WarpSettings s)=>(s.Folders??[]).Select(f=>MovieCommands.UnreadableReference(s.CorrectGain,f.GainPath,false,"")).FirstOrDefault(problem=>problem!=null)
+        ??MovieCommands.UnreadableReference(false,"",s.CorrectDefects&&MayHoldNonEer(s),s.DefectsPath);
     private static readonly WarpSettings Defaults=new();
     // The denoiser model is not part of any key: a newer model applies to movies not yet denoised,
     // and RedoDenoising is the explicit way to bring older results up to date.
-    private static Dictionary<string,ulong> StageKeys(WarpSettings s,string gain,string defects)
+    /// <param name="eer">Keys of EER movies, which are rendered in frame groups and without the defect map; other movies
+    /// key the default groups, so that the group count changes nothing for them.</param>
+    private static Dictionary<string,ulong> StageKeys(WarpSettings s,bool eer,string gain,string defects)
     {
-        // EER movies are rendered without the defect map, and only EER movies have frame groups; patterns that may match
-        // either kind keep both. Other patterns take the default groups, so that with those a pattern change redoes nothing.
-        ulong raw=StageKey.Fingerprint(new{s.Pixel,s.TargetPixelSize,EerGrouping=IsNotEer(s)?Defaults.EerGrouping:s.EerGrouping,Gain=s.CorrectGain?gain??"":"",
-            Defects=s.CorrectDefects&&!IsEer(s)?defects??"":"",s.GainFlipX,s.GainFlipY,s.GainTranspose});
+        ulong raw=StageKey.Fingerprint(new{s.Pixel,s.TargetPixelSize,EerGrouping=eer?s.EerGrouping:Defaults.EerGrouping,Gain=s.CorrectGain?gain??"":"",
+            Defects=s.CorrectDefects&&!eer?defects??"":"",s.GainFlipX,s.GainFlipY,s.GainTranspose});
         ulong motion=StageKey.Fingerprint(new{raw,AutoDose=s.MotionGridAuto?s.TotalDose:0,s.MotionMin,s.MotionMax,s.MotionBfactor,s.MotionGridAuto,X=s.MotionGridAuto?0:s.MotionGrid,Y=s.MotionGridAuto?0:s.MotionGridY,Z=s.MotionGridAuto?0:s.MotionGridZ});
         ulong average=StageKey.Fingerprint(new{motion,s.TotalDose,s.SkipFirst,s.SkipLast});
         // Spectra come from aligned exposure groups, so CTF follows the motion fit and the dose that sizes the groups.
@@ -97,44 +100,36 @@ public sealed partial class WarpSession
         return new(){["motion"]=motion,["average"]=average,["junk"]=junk,["ctf"]=ctf,["denoise"]=denoise,["pick"]=pick,["extract"]=extract};
     }
     /// <summary>
-    /// The keys, with the references taken anew unless running: workers load them once a run, so a file changed during one
-    /// is taken at the next Start, which redoes what it changed.
+    /// Forgets the keys, so they are made anew from the settings; with <paramref name="revise"/>, the gain references and
+    /// the defect map are measured again first. Workers load the references as a task names them, so a reference changed
+    /// on disk is taken at the next Start or Apply, which redoes what it changed.
     /// </summary>
-    private void RecomputeStageKeys()
+    private void RecomputeStageKeys(bool revise)
     {
-        if(!Running)(_gainRevision,_defectsRevision)=RevisedReferences(Settings);
-        _stageKeys=StageKeys(Settings,_gainRevision?.Token,_defectsRevision?.Token);
+        if(revise)(_gainRevisions,_defectsRevision)=RevisedReferences(Settings);
+        _keys.Clear();
     }
     // A reference not in use keeps its revision, so that turning its correction on again keeps the results made with it.
-    private (ReferenceRevision Gain,ReferenceRevision Defects) RevisedReferences(WarpSettings s)=>
-        (s.CorrectGain?ReferenceRevision.Revise(_gainRevision,s.GainPath):_gainRevision,s.CorrectDefects?ReferenceRevision.Revise(_defectsRevision,s.DefectsPath):_defectsRevision);
-    /// <summary>The keys <paramref name="s"/> would give, with the references taken anew; changes nothing.</summary>
-    private Dictionary<string,ulong> KeysFor(WarpSettings s){var (gain,defects)=RevisedReferences(s);return StageKeys(s,gain?.Token,defects?.Token);}
-    /// <summary>
-    /// Results made under another input pattern that keys their kind of movie the same way (<see cref="KindKeys"/>) take the
-    /// current keys instead of being redone; saved, so this happens once.
-    /// </summary>
-    private void AdoptKeysOfLinkedFiles()
+    private (Dictionary<int,ReferenceRevision> Gains,ReferenceRevision Defects) RevisedReferences(WarpSettings s)=>
+        (s.CorrectGain?s.Folders.ToDictionary(f=>f.Number,f=>ReferenceRevision.Revise(_gainRevisions.GetValueOrDefault(f.Number),f.GainPath)):new(_gainRevisions),
+         s.CorrectDefects?ReferenceRevision.Revise(_defectsRevision,s.DefectsPath):_defectsRevision);
+    /// <summary>Outside the lock: measures the references of <paramref name="settings"/>, so that applying them reads no file under the lock.</summary>
+    public void ReviseReferences(WarpSettings settings)
     {
-        var byKind=KindPatterns.ToDictionary(kind=>kind,kind=>KindKeys(Settings,_gainRevision?.Token,_defectsRevision?.Token,kind));
-        bool adopted=false;
-        foreach(var m in _movies)
-            if(KindPattern(m.InputPath) is {} kind)
-                foreach(string stage in _stages.Order)
-                    if(m.Completed.TryGetValue(stage,out ulong key)&&key!=_stageKeys[stage]&&byKind[kind].Any(keys=>keys[stage]==key)){m.Completed[stage]=_stageKeys[stage];_changedRows.Add(m.Index);adopted=true;}
-        if(adopted)Save();
+        Dictionary<int,ReferenceRevision> gains;ReferenceRevision defects;
+        lock(_sync)(gains,defects)=(new(_gainRevisions),_defectsRevision);
+        if(settings.CorrectGain)foreach(var f in settings.Folders)ReferenceRevision.Revise(gains.GetValueOrDefault(f.Number),f.GainPath);
+        if(settings.CorrectDefects)ReferenceRevision.Revise(defects,settings.DefectsPath);
     }
-    /// <summary>
-    /// A pattern naming movies of one kind keys them without what does not apply to that kind (<see cref="StageKeys"/>), and
-    /// a generic one with it: the keys a movie of <paramref name="kind"/> made the same way takes under either, while the
-    /// pattern <paramref name="s"/> has finds that kind. Changing between them redoes nothing.
-    /// </summary>
-    private static Dictionary<string,ulong>[] KindKeys(WarpSettings s,string gain,string defects,string kind)=>
-        kind!=null&&(IsEer(s)?kind=="*.eer":!IsNotEer(s)||kind=="*.tif")?[StageKeys(s with{InputPattern=kind},gain,defects),StageKeys(s with{InputPattern="*"},gain,defects)]:[];
-    private static readonly string[] KindPatterns=["*.eer","*.tif"];
-    /// <summary>The pattern naming only movies of this file's kind; null for a file of neither.</summary>
-    private static string KindPattern(string file)=>Path.GetExtension(file).ToLowerInvariant() switch{".eer"=>"*.eer",".tif" or ".tiff" or ".mrc" or ".mrcs"=>"*.tif",_=>null};
-    private bool Current(WarpMovie movie,string stage)=>StageChain.Current(movie.Completed,stage,_stageKeys[stage])&&!RedoneByModel(movie,stage);
+    private Dictionary<string,ulong> KeysOf(WarpMovie m)=>KeysOf(m.Folder,IsEerFile(m.InputPath));
+    private Dictionary<string,ulong> KeysOf(int folder,bool eer)
+    {
+        if(!_keys.TryGetValue((folder,eer),out var keys))_keys[(folder,eer)]=keys=StageKeys(Settings,eer,_gainRevisions.GetValueOrDefault(folder)?.Token,_defectsRevision?.Token);
+        return keys;
+    }
+    /// <summary>The folder a movie was found in; one no longer in the settings has none of its own references.</summary>
+    private WarpInputFolder FolderOf(WarpMovie m)=>Settings.Folders.FirstOrDefault(f=>f.Number==m.Folder)??new WarpInputFolder{Number=m.Folder,GainPath=""};
+    private bool Current(WarpMovie movie,string stage)=>StageChain.Current(movie.Completed,stage,KeysOf(movie)[stage])&&!RedoneByModel(movie,stage);
     /// <summary>Denoising, and the picks and particles that follow from it, made with a model older than the redo floor.</summary>
     private bool RedoneByModel(WarpMovie movie,string stage)=>Settings.Denoise&&stage is "denoise" or "pick" or "extract"&&_models.Outdates(movie.DenoiseModel);
 
@@ -153,10 +148,10 @@ public sealed partial class WarpSession
             var next=NormalizeSettings(settings) with{OutputPath=Path.Combine(Identity.SessionDirectory,"processing")};
             // Folders first: settings taken without their stage keys would compare results against the old settings' keys.
             Directory.CreateDirectory(next.OutputPath);Directory.CreateDirectory(Path.Combine(next.OutputPath,"input"));
-            Settings=next;RecomputeStageKeys();AdoptKeysOfLinkedFiles();StartedAt=DateTime.UtcNow;_completions.Clear();Training=false;_models.ClearTrainingFailure();
+            Settings=next;RecomputeStageKeys(true);StartedAt=DateTime.UtcNow;_completions.Clear();Training=false;_models.ClearTrainingFailure();
             _runId=Guid.NewGuid().ToString("N");_dispatcher.Clear();ResumeTraining();_models.Prune();RefreshStates();_runCancellation=CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             // Running last: whatever fails after it goes through the cleanup below.
-            _listing.NextPass=DateTime.MinValue;_runProblem=_discoveryProblem=_halvesProblem="";Running=true;Save();
+            foreach(var d in _discovery.Values){d.Listing.NextPass=DateTime.MinValue;d.Problem="";}_runProblem=_halvesProblem=_discoveryProblem="";Running=true;Save();
         }
         Publish();
         var token=_runCancellation.Token;string[] unclaimed;
@@ -173,11 +168,15 @@ public sealed partial class WarpSession
                     DiscoverBatch(token);
                     CollectCompletions(token);
                     Dispatch(token);
+                    var claimed=_dispatcher.Claimed();
                     lock(_sync)
                     {
                         token.ThrowIfCancellationRequested();
                         UpdateTrainingProgress();
+                        bool claims=!claimed.SetEquals(_claimed);_claimed=claimed;
                         if(_changedRows.Count>0||_processingChanged){RefreshStates();Save();_processingChanged=false;}
+                        // A task a worker took runs now: only the movies' stages change, which are not saved.
+                        else if(claims){RefreshStates();PublishRows();}
                     }
                     queueFailures.Reached(true);
                 }
@@ -203,7 +202,7 @@ public sealed partial class WarpSession
             _dispatcher.Stop();
             lock(_sync)
             {
-                Running=false;Training=false;_listing.EndPass();_discoveryProgress=WarpDiscoveryProgress.None;
+                Running=false;Training=false;_claimed=[];foreach(var d in _discovery.Values)d.Listing.EndPass();_discoveryProgress=WarpDiscoveryProgress.None;
                 foreach(var item in _dispatcher.InFlight.Values)if(item.MovieIndex>=0){_movies[item.MovieIndex].ActiveStage="";_changedRows.Add(item.MovieIndex);}
                 unclaimed=_dispatcher.Clear();_runCancellation.Dispose();_runCancellation=null;RefreshStates();Save();
             }
@@ -212,27 +211,86 @@ public sealed partial class WarpSession
         }
     }
 
+    /// <summary>
+    /// Discovery in one folder: its listing, the problem of its last pass, and the movies it found whose names were already
+    /// in the session (each file name is in the session once, whichever folder holds it), which are not added.
+    /// </summary>
+    private sealed class FolderDiscovery(FileListing<WarpMovie> listing)
+    {
+        public FileListing<WarpMovie> Listing{get;}=listing;
+        /// <summary>What kept the last pass from reading the folder, or what it found there instead of movies; "" when nothing.</summary>
+        public string Problem="";
+        public string BatchProblem="";
+        public bool BatchPending;
+        /// <summary>Movies not added for their names, and the first few of those names.</summary>
+        public int Duplicates;
+        public readonly List<string> DuplicateNames=[];
+        public void Duplicate(string name){Duplicates++;if(DuplicateNames.Count<DuplicateNamesShown)DuplicateNames.Add(name);}
+    }
+    internal const int DuplicateNamesShown=5;
+    /// <summary>Discovery in each folder the settings look in, by folder number.</summary>
+    private readonly Dictionary<int,FolderDiscovery> _discovery=[];
+    /// <summary>The rows by file name: a file whose name is here already is not added.</summary>
+    private readonly Dictionary<string,WarpMovie> _byName=new(StringComparer.Ordinal);
+    /// <summary>
+    /// Points discovery at the folders <paramref name="s"/> looks in: a folder whose location changed is listed anew, and
+    /// a folder no longer looked in stops being listed. Its rows stay.
+    /// </summary>
+    private void ListFolders(WarpSettings s)
+    {
+        var watched=s.Folders.Where(f=>!f.Removed).ToDictionary(f=>f.Number);
+        foreach(int gone in _discovery.Keys.Where(n=>!watched.ContainsKey(n)).ToArray()){_discovery[gone].Listing.EndPass();_discovery.Remove(gone);}
+        foreach(var (number,folder) in watched)
+        {
+            if(!_discovery.TryGetValue(number,out var d))
+                _discovery[number]=d=new(new(_sync,_movies.Where(m=>m.Folder==number),_byInput,Listed,Acquired,SourceChanged,InputSettled,()=>_ids=_movies.Select(m=>m.Id).ToHashSet(StringComparer.Ordinal)));
+            var listed=new ListedFolder(folder.Path,folder.Pattern,folder.Subfolders,(long)(s.MinimumFileSizeMb*1000000),s.OutputPath);
+            if(d.Listing.Folder!=listed){d.Listing.Folder=listed;d.Problem="";d.Duplicates=0;d.DuplicateNames.Clear();if(Running)d.Listing.NextPass=DateTime.MinValue;}
+        }
+        _discoveryProblem=DiscoveryProblem();
+    }
+    /// <summary>The folders' discovery problems, one line per folder; "" when there are none.</summary>
+    private string DiscoveryProblem()
+    {
+        var lines=new List<string>();
+        foreach(var (number,d) in _discovery.OrderBy(d=>d.Key))
+        {
+            string where=_discovery.Count==1?"the movie folder":$"folder {number}";
+            if(d.Problem.Length>0)lines.Add(d.Problem.Replace("{folder}",where));
+            if(d.Duplicates>0)lines.Add($"{d.Duplicates:N0} {(d.Duplicates==1?"movie":"movies")} in {where} not added: {(d.Duplicates==1?"its name is":"their names are")} already in the session ({string.Join(", ",d.DuplicateNames)}{(d.Duplicates>d.DuplicateNames.Count?", …":"")}).");
+        }
+        return string.Join(" ",lines);
+    }
+
     private void DiscoverBatch(CancellationToken token)
     {
-        // Movies a stopped run had still to add are found again (they stay settled), in order with that pass's; other settings' go.
-        if(_foundRun!=_runId||_listing.FolderChanged){_toAdd.Clear();_foundRun=_runId;_batchPending=false;_listing.ClearRecheck();}
-        // A pass starts once the last one's movies are all added.
-        if(_toAdd.Count==0&&_listing.PassDue)ListBatch(token);
-        else if(_listing.RecheckDue)try{_listing.Recheck(token);}finally{QueueFound();}
+        // Movies a stopped run had still to add are found again (they stay settled), in order with that pass's; a folder
+        // listed anew drops what its old location found.
+        if(_foundRun!=_runId){_toAdd.Clear();_foundRun=_runId;foreach(var d in _discovery.Values){d.BatchPending=false;d.Listing.ClearRecheck();}}
+        foreach(var (number,d) in _discovery)
+            if(d.Listing.FolderChanged)
+            {
+                var kept=_toAdd.Where(f=>f.Folder!=number).ToArray();_toAdd.Clear();foreach(var f in kept)_toAdd.Enqueue(f);
+                d.BatchPending=false;d.Listing.ClearRecheck();
+            }
+        foreach(var (number,d) in _discovery)
+        {
+            // A folder's pass starts once its last pass's movies are all added.
+            if(!_toAdd.Any(f=>f.Folder==number)&&d.Listing.PassDue)ListBatch(number,d,token);
+            else if(d.Listing.RecheckDue)try{d.Listing.Recheck(token);}finally{QueueFound(number,d);}
+        }
         AddFound(token);
         PublishDiscoveryProgress();
     }
-    private void ListBatch(CancellationToken token)
+    private void ListBatch(int number,FolderDiscovery d,CancellationToken token)
     {
-        if(_listing.List(token) is not {} pass)return;
-        QueueFound();
-        if(pass.Failure is {} ex){_discoveryProblem="Can't read the movie folder: "+ex.Message;_logger.Warning(ex,"Warp input discovery failed");return;}
-        // A listing's problems are shown once its movies are added, with theirs. Every match another session's: the input
-        // folder is, or holds only, another session's processing folder.
-        _batchProblem=pass.OnlySessionFiles?"Only another Warp session's files match in the movie folder; choose the folder the movies themselves are in.":"";_batchPending=true;
+        if(d.Listing.List(token) is not {} pass)return;
+        QueueFound(number,d);
+        if(pass.Failure is {} ex){d.Problem="Can't read {folder}: "+ex.Message;_logger.Warning(ex,"Warp input discovery failed in folder {Folder}",number);return;}
+        // A listing's problems are shown once its movies are added, with theirs. Every match another session's: the folder
+        // is, or holds only, another session's processing folder.
+        d.BatchProblem=pass.OnlySessionFiles?"Only another Warp session's files match in {folder}; choose the folder the movies themselves are in.":"";d.BatchPending=true;
     }
-    /// <summary>Where discovery looks, as the settings say.</summary>
-    private static ListedFolder DiscoveryFolder(WarpSettings s)=>new(s.InputPath,s.InputPattern,s.Recursive,(long)(s.MinimumFileSizeMb*1000000),s.OutputPath);
     private static KnownFile Listed(WarpMovie m)=>new(m.InputPath,m.Name,new(m.SourceLength,m.SourceWriteTicks),m.InputReady);
     /// <summary>Under the lock: a movie found with another size or time starts over.</summary>
     private void SourceChanged(WarpMovie m,FileStats source)
@@ -242,16 +300,16 @@ public sealed partial class WarpSession
         m.Completed.Clear();m.Done=0;m.Failed=false;m.InputReady=false;_changedRows.Add(m.Index);
     }
     private void InputSettled(WarpMovie m){m.InputReady=true;_changedRows.Add(m.Index);}
-    private readonly Queue<(string Path,string Name,FileStats Source,WarpMovie Moved)> _toAdd=new();
-    private string _foundRun="",_batchProblem="";
-    private bool _batchPending;
-    /// <summary>Queues the movies discovery confirmed to be added, in the order they were recorded (see <see cref="Acquired"/>).</summary>
-    private void QueueFound(){foreach(var found in _listing.TakeFound())_toAdd.Enqueue(found);}
+    private readonly Queue<(int Folder,string Path,string Name,FileStats Source,WarpMovie Moved)> _toAdd=new();
+    private string _foundRun="";
+    /// <summary>Queues the movies a folder's discovery confirmed to be added, in the order they were recorded (see <see cref="Acquired"/>).</summary>
+    private void QueueFound(int number,FolderDiscovery d){foreach(var (path,name,source,moved) in d.Listing.TakeFound())_toAdd.Enqueue((number,path,name,source,moved));}
     /// <summary>
     /// Adds the queued movies in order, each as soon as its link and metadata are written. Writing those is a dozen round
     /// trips to a shared filesystem per movie, so a backlog is written in batches, <see cref="AddConcurrency"/> movies at a
     /// time and outside the lock, for most of each tick; its first movies are processed while the rest are still written.
-    /// Rows already in the catalog keep their place: indices key their results.
+    /// Rows already in the catalog keep their place: indices key their results. A new movie whose name is already in the
+    /// session is not added.
     /// </summary>
     private void AddFound(CancellationToken token)
     {
@@ -259,52 +317,75 @@ public sealed partial class WarpSession
         while(_toAdd.Count>0&&time.ElapsedMilliseconds<750)
         {
             token.ThrowIfCancellationRequested();
-            var batch=new List<(string Path,string Name,FileStats Source,WarpMovie Moved,string Id)>();
+            var batch=new List<(int Folder,string Path,string Name,FileStats Source,WarpMovie Moved,string Id)>();
+            var names=new HashSet<string>(StringComparer.Ordinal);
+            var later=new List<(int Folder,string Path,string Name,FileStats Source,WarpMovie Moved)>();
             while(_toAdd.Count>0&&batch.Count<4*AddConcurrency)
             {
-                var (path,name,source,moved)=_toAdd.Dequeue();
+                var found=_toAdd.Dequeue();var (folder,path,name,source,moved)=found;
+                if(!_discovery.TryGetValue(folder,out var d))continue;
+                // Only discovery adds rows, on this thread, so the names are read here without the lock.
+                if(moved==null&&_byName.ContainsKey(name))
+                {
+                    d.Listing.Ignore(path);
+                    // A link to a movie found as itself is that movie, not a second one by its name.
+                    if(d.Listing.FoundWithoutLinks(path,source))continue;
+                    d.Duplicate(name);
+                    if(d.Duplicates<=DuplicateNamesShown)_logger.Warning("Warp movie {Path} not added: a movie named {Name} is already in the session",path,name);
+                    continue;
+                }
+                // A second file by a name waits for the first to be added, or left out as a link to a movie found as itself.
+                if(moved==null&&!names.Add(name)){later.Add(found);continue;}
                 // A row moved away from a path keeps the id, and so the files, made for it there: a movie found there anew
                 // gets its own.
                 string id=null;
                 if(moved==null){id=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(path))).ToLowerInvariant();for(int n=1;_ids.Contains(id);n++)id=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{path}\n{n}"))).ToLowerInvariant();_ids.Add(id);}
-                batch.Add((path,name,source,moved,id));
+                batch.Add((folder,path,name,source,moved,id));
             }
             var written=new (Movie Metadata,Exception Error,bool Duplicate,bool Relinked)[batch.Count];
-            try{Parallel.For(0,batch.Count,new ParallelOptions{MaxDegreeOfParallelism=AddConcurrency,CancellationToken=token},i=>written[i]=WriteFound(batch[i].Path,batch[i].Name,batch[i].Source,batch[i].Moved,batch[i].Id));}
+            try{Parallel.For(0,batch.Count,new ParallelOptions{MaxDegreeOfParallelism=AddConcurrency,CancellationToken=token},i=>written[i]=WriteFound(batch[i].Folder,batch[i].Path,batch[i].Name,batch[i].Source,batch[i].Moved,batch[i].Id));}
             catch(AggregateException ex){ExceptionDispatchInfo.Throw(ex.InnerExceptions[0]);}
             for(int i=0;i<batch.Count;i++)
             {
-                var (path,name,source,moved,id)=batch[i];var (metadata,error,duplicate,relinked)=written[i];
-                if(duplicate){_ids.Remove(id??"");_listing.Ignore(path);continue;}
+                var (folder,path,name,source,moved,id)=batch[i];var (metadata,error,duplicate,relinked)=written[i];var d=_discovery[folder];
+                if(duplicate){_ids.Remove(id??"");d.Listing.Ignore(path);continue;}
                 // One movie that cannot be added (a name too long for its link, a job folder without links) is tried again
                 // next pass, rather than stopping every pass at it.
                 if(error!=null)
                 {
-                    _ids.Remove(id??"");_discoveryProblem=$"Couldn't add {name} to the session: {error.Message}";if(_batchPending)_batchProblem=_discoveryProblem;
+                    _ids.Remove(id??"");d.Problem=$"Couldn't add {name} from {{folder}}: {error.Message}";if(d.BatchPending)d.BatchProblem=d.Problem;
                     if(_unregistered.Add(path))_logger.Warning(error,"Warp could not add movie {Path}",path);
                     continue;
                 }
                 // A row found to have moved here is still where it was: while processing runs, only discovery adds or moves rows.
-                if(moved!=null){if(relinked)lock(_sync){_byInput.Remove(moved.InputPath);moved.InputPath=path;moved.SourceWriteTicks=source.WriteTicks;_byInput[path]=moved;_listing.Forget(path);_changedRows.Add(moved.Index);}continue;}
+                if(moved!=null){if(relinked)lock(_sync){_byInput.Remove(moved.InputPath);moved.InputPath=path;moved.SourceWriteTicks=source.WriteTicks;_byInput[path]=moved;d.Listing.Forget(path);_changedRows.Add(moved.Index);}continue;}
                 // A backlog takes a while to add: a movie that changed since it settled, or while its batch was written, waits
                 // to settle again.
                 if(metadata==null||FileStats.Of(new FileInfo(path))!=source){_ids.Remove(id);continue;}
-                var m=new WarpMovie{Id=id,Name=name,InputPath=path,ProcessingPath=metadata.Path,MetadataPath=metadata.XMLPath,
+                var m=new WarpMovie{Id=id,Name=name,Folder=folder,InputPath=path,ProcessingPath=metadata.Path,MetadataPath=metadata.XMLPath,
                     AveragePath=metadata.AveragePath,EnhancedPath=EnhancedPath(metadata),ThumbnailPath=metadata.ThumbnailsPath,
                     ParticleStarPath=PicksPath(metadata),
                     ParticleStackPath=Path.Combine(metadata.ParticlesDir,metadata.RootName+"_warp.mrcs"),PixelSize=(double)Settings.TargetPixelSize,EnhancedPixelSize=EnhancedPixelSize,EnhancedPixelSizeY=EnhancedPixelSize,
                     SourceLength=source.Length,SourceWriteTicks=source.WriteTicks,DiscoveredAt=DateTime.UtcNow};
-                lock(_sync)if(_byInput.TryAdd(path,m)){m.Index=_movies.Count;_movies.Add(m);_changedRows.Add(m.Index);_listing.Forget(path);LastInputAt=DateTime.UtcNow;CatalogVersion++;}
+                lock(_sync)if(_byInput.TryAdd(path,m)){m.Index=_movies.Count;_movies.Add(m);_byName.TryAdd(name,m);_changedRows.Add(m.Index);d.Listing.Forget(path);LastInputAt=DateTime.UtcNow;CatalogVersion++;}
             }
+            if(later.Count>0){var rest=_toAdd.ToArray();_toAdd.Clear();foreach(var f in later.Concat(rest))_toAdd.Enqueue(f);}
         }
-        if(_batchPending&&_toAdd.Count==0){_discoveryProblem=_batchProblem;_batchPending=false;}
+        foreach(var d in _discovery.Values)
+            if(d.BatchPending&&!_toAdd.Any(f=>_discovery.GetValueOrDefault(f.Folder)==d)){d.Problem=d.BatchProblem;d.BatchPending=false;}
+        _discoveryProblem=DiscoveryProblem();
     }
     /// <summary>When a movie was recorded: by the time in EPU's names, else by its write time.</summary>
     private static long Acquired(string name,FileStats source)=>WarpEpu.Acquired(name)?.Ticks??source.WriteTicks;
     private void PublishDiscoveryProgress()
     {
-        var (waiting,listing,checking,next)=_listing.Progress;
-        Volatile.Write(ref _discoveryProgress,waiting+_toAdd.Count==0&&!listing?WarpDiscoveryProgress.None:new(waiting,_toAdd.Count,checking,next));
+        int waiting=0;bool listing=false,checking=false;DateTime? next=null;
+        foreach(var d in _discovery.Values)
+        {
+            var p=d.Listing.Progress;waiting+=p.Waiting;listing|=p.Listing;checking|=p.Checking;
+            if(p.NextCheck is {} at&&(next==null||at<next))next=at;
+        }
+        Volatile.Write(ref _discoveryProgress,waiting+_toAdd.Count==0&&!listing?WarpDiscoveryProgress.None:new(waiting,_toAdd.Count,checking,checking?null:next));
     }
     /// <summary>Movies whose link and metadata <see cref="AddFound"/> writes at once: the filesystem's latency, not its bandwidth, limits it.</summary>
     internal const int AddConcurrency=16;
@@ -312,12 +393,12 @@ public sealed partial class WarpSession
     /// Writes a found movie's link and metadata, or a moved row's link anew; touches no session state. A moved row whose movie
     /// changed since it settled is not relinked; a new movie is checked for that when it joins.
     /// </summary>
-    private (Movie Metadata,Exception Error,bool Duplicate,bool Relinked) WriteFound(string path,string name,FileStats source,WarpMovie moved,string id)
+    private (Movie Metadata,Exception Error,bool Duplicate,bool Relinked) WriteFound(int folder,string path,string name,FileStats source,WarpMovie moved,string id)
     {
         try
         {
             // The same file found twice would be processed and exported twice.
-            if(_listing.FoundWithoutLinks(path,source))return (null,null,true,false);
+            if(_discovery.TryGetValue(folder,out var d)&&d.Listing.FoundWithoutLinks(path,source))return (null,null,true,false);
             if(moved!=null)
             {
                 if(FileStats.Of(new FileInfo(path))!=source)return (null,null,false,false);
@@ -355,7 +436,7 @@ public sealed partial class WarpSession
                 var sample=_movies.Where(TrainingReady).TakeLast(Settings.TrainCount).Select(m=>m.ProcessingPath).ToArray();
                 string previous=HasModel?_models.CurrentFile:StartingModel(Settings);
                 _trainingOutput=Path.Combine(_models.Folder,$"model-{Guid.NewGuid():N}.pt");Directory.CreateDirectory(Path.GetDirectoryName(_trainingOutput));
-                var task=MakeTask("train",-1,[WorkerCommands.TrainMovieDenoiser(sample,_trainingOutput,previous,Settings.TrainingEpochs,Noise2MicTorch.DeconvolutionStrength,Noise2MicTorch.DeconvolutionFalloff,(float)Settings.TargetPixelSize,ErasesJunk(Settings))]);
+                var task=MakeTrainingTask([WorkerCommands.TrainMovieDenoiser(sample,_trainingOutput,previous,Settings.TrainingEpochs,Noise2MicTorch.DeconvolutionStrength,Noise2MicTorch.DeconvolutionFalloff,(float)Settings.TargetPixelSize,ErasesJunk(Settings))]);
                 // Training shares a GPU badly (about 3x slower beside three processing workers), so it takes its GPU alone.
                 task.Priority=true;task.Exclusive=true;task.MaxRuntimeSeconds=TrainingTaskSeconds(sample.Length,Settings.TrainingEpochs);
                 _dispatcher.Enqueue(task,new(-1,"train",ModelKey,_trainingOutput));
@@ -382,14 +463,14 @@ public sealed partial class WarpSession
             if(m.Failed||!m.InputReady||m.ActiveStage.Length>0)continue;
             string[] stages=PendingStages(m);if(stages.Length==0)continue;
             // With no picks within the bounds there is nothing to extract, and no reason to read the raw movie again.
-            if(stages is ["extract"]&&!HasPicksWithinBounds(m)){ClearExtraction(m);m.Completed["extract"]=_stageKeys["extract"];m.Done|=WarpStage.Extract;m.ExtractionRevision++;_changedRows.Add(m.Index);inline++;continue;}
+            if(stages is ["extract"]&&!HasPicksWithinBounds(m)){ClearExtraction(m);m.Completed["extract"]=KeysOf(m)["extract"];m.Done|=WarpStage.Extract;m.ExtractionRevision++;_changedRows.Add(m.Index);inline++;continue;}
             // Everything the movie still needs runs in one task, so the raw movie is decoded once.
             bool averaging=stages.Contains("average");
             bool pair=averaging&&Settings.Denoise&&(plannedPairs<Settings.TrainCount||m.Index%TrainingPairInterval==0);
             if(averaging&&!pair){DeleteTrainingHalves(m);m.TrainingPairReady=false;_halvesTried.Remove(m.Index);}
             if(Issue(m,stages,pair))submitted++;
         }
-        bool Tried(WarpMovie m)=>_halvesTried.TryGetValue(m.Index,out var asked)&&asked.Key==_stageKeys["average"]&&m.ResultRevision>asked.Revision;
+        bool Tried(WarpMovie m)=>_halvesTried.TryGetValue(m.Index,out var asked)&&asked.Key==KeysOf(m)["average"]&&m.ResultRevision>asked.Revision;
         // Halves come only with an average. Before the first model, once no movie still to be averaged can add them, movies
         // whose average is current but has none (denoising turned on later, or a sample cut short) export it again with
         // them, latest first as the sample takes them. A movie that gave none for its average is not asked again.
@@ -423,14 +504,14 @@ public sealed partial class WarpSession
                 commands=[..commands[..end],WorkerCommands.MicrographCreatePreview(m.AveragePath,PreviewPath(m.AveragePath),PreviewSize,new Movie(m.ProcessingPath).MaskPath),WorkerCommands.WaitAsyncTasks(),..commands[end..]];
                 for(int i=average;i<ends.Length;i++)ends[i]+=2;
             }
-            var task=MakeTask(stages[0],m.Index,commands);
+            var task=MakeTask(stages[0],m,commands);var keys=KeysOf(m);
             // Workers take tasks in random order; the first model waits on every movie in its sample, so those go first:
             // movies exporting half-averages now, and those that have them and need their CTF (or average) again.
             task.Priority=Settings.Denoise&&!HasModel&&(pair||m.TrainingPairReady&&(stages.Contains("ctf")||stages.Contains("average")));
             task.MaxRuntimeSeconds=MovieTaskSeconds(stages.Length);
-            _dispatcher.Enqueue(task,new(m.Index,stages[0],_stageKeys[stages[0]],SourceLength:m.SourceLength,SourceWriteTicks:m.SourceWriteTicks,
-                Completions:stages.Select((value,i)=>new StageCompletion(value,_stageKeys[value],ends[i])).ToArray(),Model:Model,TrainingPair:pair));
-            if(pair){plannedPairs++;_halvesTried[m.Index]=(_stageKeys["average"],m.ResultRevision);}
+            _dispatcher.Enqueue(task,new(m.Index,stages[0],keys[stages[0]],SourceLength:m.SourceLength,SourceWriteTicks:m.SourceWriteTicks,
+                Completions:stages.Select((value,i)=>new StageCompletion(value,keys[value],ends[i])).ToArray(),Model:Model,TrainingPair:pair));
+            if(pair){plannedPairs++;_halvesTried[m.Index]=(keys["average"],m.ResultRevision);}
             // A movie asked for halves whose task recorded nothing (cut short by a stop, taken back, failed first) was not asked.
             else if(_halvesTried.TryGetValue(m.Index,out var asked)&&asked.Revision==m.ResultRevision)_halvesTried.Remove(m.Index);
             // The task makes anew the micrograph picking reads, or the picks extraction reads: what came from the old ones is
@@ -484,13 +565,16 @@ public sealed partial class WarpSession
     }
     /// <summary>An extraction that keeps nothing: no particles, and no stack or list left from an earlier extraction.</summary>
     private static void ClearExtraction(WarpMovie m){m.Particles=0;DeleteQuietly(m.ParticleStackPath,m.ExtractedStarPath);}
-    private TaskItem MakeTask(string stage,int index,NamedSerializableObject[] commands)=>
-        MovieCommands.Task($"{_runId}-{index:D8}-{stage}-{Guid.NewGuid():N}",stage,Processing(Settings),_gainRevision?.Token,_defectsRevision?.Token,commands);
+    /// <summary>A training reads no raw movie, so its workers load no reference for it.</summary>
+    private TaskItem MakeTrainingTask(NamedSerializableObject[] commands)=>
+        MovieCommands.Task($"{_runId}-{-1:D8}-train-{Guid.NewGuid():N}","train",Processing(Settings with{CorrectGain=false,CorrectDefects=false},new WarpInputFolder{Number=0},true),null,null,commands);
+    private TaskItem MakeTask(string stage,WarpMovie m,NamedSerializableObject[] commands)=>
+        MovieCommands.Task($"{_runId}-{m.Index:D8}-{stage}-{Guid.NewGuid():N}",stage,Processing(Settings,m),_gainRevisions.GetValueOrDefault(m.Folder)?.Token,_defectsRevision?.Token,commands);
     private (NamedSerializableObject[] Commands,int[] Ends) BuildCommandBatch(WarpMovie movie,string[] stages,bool trainingPair)=>
         MovieCommands.Batch(stages.Select(stage=>BuildCommands(movie,stage,trainingPair)).ToArray());
     private NamedSerializableObject[] BuildCommands(WarpMovie m,string stage,bool trainingPair)
     {
-        var processing=Processing(Settings);var options=WorkerOptions(processing);
+        var processing=Processing(Settings,m);var options=WorkerOptions(processing);
         switch(stage)
         {
             case "motion":return MovieCommands.Motion(m.InputPath,m.ProcessingPath,processing,options);
@@ -531,19 +615,20 @@ public sealed partial class WarpSession
         }
         commands.Add(WorkerCommands.WaitAsyncTasks());return commands.ToArray();
     }
+    private MovieProcessing Processing(WarpSettings s,WarpMovie m)=>Processing(s,FolderOf(m),IsEerFile(m.InputPath));
     /// <summary>
-    /// What the movie commands take of <paramref name="s"/>; a grid Warp sizes itself is 0. EER movies are rendered without
-    /// the defect map, so workers need not load it.
+    /// What the movie commands take of <paramref name="s"/> for a movie of <paramref name="folder"/>; a grid Warp sizes
+    /// itself is 0. EER movies are rendered without the defect map, so workers need not load it.
     /// </summary>
-    private static MovieProcessing Processing(WarpSettings s)=>new()
+    private static MovieProcessing Processing(WarpSettings s,WarpInputFolder folder,bool eer)=>new()
     {
         PixelSizeAngstrom=s.Pixel,TargetPixelSizeAngstrom=s.TargetPixelSize,BinTimes=s.BinTimes,EerGroups=s.EerGrouping,DosePerMovie=s.TotalDose,
-        CorrectGain=s.CorrectGain,GainPath=s.GainPath,CorrectDefects=s.CorrectDefects&&!IsEer(s),DefectsPath=s.DefectsPath,GainFlipX=s.GainFlipX,GainFlipY=s.GainFlipY,GainTranspose=s.GainTranspose,
+        CorrectGain=s.CorrectGain,GainPath=folder.GainPath,CorrectDefects=s.CorrectDefects&&!eer,DefectsPath=s.DefectsPath,GainFlipX=s.GainFlipX,GainFlipY=s.GainFlipY,GainTranspose=s.GainTranspose,
         MotionMinAngstrom=s.MotionMin,MotionMaxAngstrom=s.MotionMax,MotionBfactor=s.MotionBfactor,
         MotionGridX=s.MotionGridAuto?0:s.MotionGrid,MotionGridY=s.MotionGridAuto?0:s.MotionGridY,MotionGridZ=s.MotionGridAuto?0:s.MotionGridZ,
         SkipFirst=s.SkipFirst,SkipLast=s.SkipLast,
         CtfWindowPx=s.CtfWindow,CtfMinAngstrom=s.CtfMin,CtfMaxAngstrom=s.CtfMax,DefocusMinMicrometer=s.DefocusMin,DefocusMaxMicrometer=s.DefocusMax,
-        VoltageKv=s.Voltage,CsMillimeter=s.Cs,CcMillimeter=s.Cc,Amplitude=s.Amplitude,FitPhase=s.FitPhase,FitThickness=s.FitThickness,
+        VoltageKv=s.Voltage,CsMillimeter=s.Cs,Amplitude=s.Amplitude,FitPhase=s.FitPhase,FitThickness=s.FitThickness,
         CtfGridX=s.CtfGridAuto?0:s.CtfGridX,CtfGridY=s.CtfGridAuto?0:s.CtfGridY,
     };
     private OptionsWarp WorkerOptions(MovieProcessing processing)
@@ -578,7 +663,9 @@ public sealed partial class WarpSession
                         if(modelLength is not {} length)throw new IOException("Training finished without its model file.");
                         // A model whose write failed late (a full or failing share) can be left empty; workers could not load it.
                         if(length==0)throw new IOException("Training finished with an empty model file.");
-                        AdoptModel(task.OutputModel,task.Fingerprint);adopted=true;
+                        // Settings applied while it trained may have dropped what it fine-tuned or the inputs it learned from.
+                        if(_models.Pending?.OutputModel!=task.OutputModel){Training=false;TrainingProgress=null;_logger.Information("Warp session {Session}: a training of earlier settings finished and is left out",Identity.Key);}
+                        else{AdoptModel(task.OutputModel,task.Fingerprint);adopted=true;}
                     }
                     else
                     {
@@ -588,7 +675,7 @@ public sealed partial class WarpSession
                         if(found is {} source&&(source.Length!=task.SourceLength||source.WriteTicks!=task.SourceWriteTicks)||m.SourceLength!=task.SourceLength||m.SourceWriteTicks!=task.SourceWriteTicks)
                         {
                             RemoveHistogramMovie(m);m.Completed.Clear();m.Done=0;m.InputReady=false;m.ActiveStage="";
-                            if(found is {} now){m.SourceLength=now.Length;m.SourceWriteTicks=now.WriteTicks;_listing.Unsettled(m.InputPath,now);}
+                            if(found is {} now){m.SourceLength=now.Length;m.SourceWriteTicks=now.WriteTicks;_discovery.GetValueOrDefault(m.Folder)?.Listing.Unsettled(m.InputPath,now);}
                             _changedRows.Add(m.Index);continue;
                         }
                         if(unreadable!=null)ExceptionDispatchInfo.Throw(unreadable);
@@ -652,7 +739,6 @@ public sealed partial class WarpSession
     {
         _models.Adopt(path,key);
         Training=false;TrainingPercent=100;TrainingProgress=null;
-        RecomputeStageKeys();
     }
     /// <summary>
     /// A training still running when the last run ended is taken if its worker finished it and it is what the session

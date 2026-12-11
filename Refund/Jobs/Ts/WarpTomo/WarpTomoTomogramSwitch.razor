@@ -1,7 +1,8 @@
 @using Refund.Services.WarpTomo
+@using Refund.Services.LiveSession
 @* Raw or denoised: which of the series' tomograms the viewer shows. *@
 
-@if (Series.DenoisedTomogramPath.Length > 0 || WarpTomoText.Status(Series, "denoise") != WarpTomoStageStatus.Off)
+@if (Series.DenoisedTomogramPath.Length > 0 || WarpTomoText.Status(Series, "denoise") != StageStatus.Off)
 {
     bool has = Series.DenoisedTomogramPath.Length > 0, shown = Denoised && has;
     <div class="segmented" role="group" aria-label="Tomogram">

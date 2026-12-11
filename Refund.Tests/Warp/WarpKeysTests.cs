@@ -32,7 +32,7 @@ public sealed partial class SessionServiceTests
         try
         {
             using var manager=new LiveSessionManager<WarpSession, WarpSettings, WarpSessionSummary>(new Serilog.LoggerConfiguration().MinimumLevel.Debug().WriteTo.Sink(levels).CreateLogger(),TimeSpan.FromMinutes(10));
-            var identity=new LiveSessionIdentity(1,2,3,root,Path.Combine(root,"tasks"));var session=manager.GetOrCreate(identity);session.Apply(new(){InputPath=root});
+            var identity=new LiveSessionIdentity(1,2,3,root,Path.Combine(root,"tasks"));var session=manager.GetOrCreate(identity);session.Apply(new WarpSettings().In(path: root));
             // The checkpoint's temporary file is a folder: every save fails, as on a read-only remount.
             string blocker=Path.Combine(root,"warp-mini.json.writing");Directory.CreateDirectory(blocker);
             for(int i=0;i<3;i++)session.Apply(session.Settings with{CtfMax=session.Settings.CtfMax+1});
@@ -77,7 +77,7 @@ public sealed partial class SessionServiceTests
         var identity=new LiveSessionIdentity(1,2,3,root,Path.Combine(root,"tasks"));
         try
         {
-            using(var earlier=new LiveSessionManager<WarpSession, WarpSettings, WarpSessionSummary>())earlier.GetOrCreate(identity).Apply(new(){InputPath=root});
+            using(var earlier=new LiveSessionManager<WarpSession, WarpSettings, WarpSessionSummary>())earlier.GetOrCreate(identity).Apply(new WarpSettings().In(path: root));
             string checkpoint=Path.Combine(root,"warp-mini.json");Assert.True(File.Exists(checkpoint));
             var mode=File.GetUnixFileMode(root);File.SetUnixFileMode(root,UnixFileMode.UserRead|UnixFileMode.UserWrite);
             try
@@ -89,7 +89,7 @@ public sealed partial class SessionServiceTests
             }
             finally{File.SetUnixFileMode(root,mode);}
             // Readable again, it restores; and a folder without a checkpoint still starts a new session.
-            using(var restored=new WarpSession(identity,Serilog.Log.Logger))Assert.Equal(root,restored.Settings.InputPath);
+            using(var restored=new WarpSession(identity,Serilog.Log.Logger))Assert.Equal(root,restored.Settings.Folders[0].Path);
             string fresh=Path.Combine(root,"fresh");
             using(var created=new WarpSession(new(1,2,4,fresh,Path.Combine(fresh,"tasks")),Serilog.Log.Logger))Assert.Empty(created.Movies);
         }
@@ -162,7 +162,7 @@ public sealed partial class SessionServiceTests
         try
         {
             using var manager=new LiveSessionManager<WarpSession, WarpSettings, WarpSessionSummary>();var session=manager.GetOrCreate(new LiveSessionIdentity(1,1,1,root,Path.Combine(root,"tasks")));
-            session.Apply(new(){InputPath=root,OutputPath=root,Pixel=1,TargetPixelSize=2});
+            session.Apply(new WarpSettings { OutputPath=root, Pixel=1, TargetPixelSize=2 }.In(path: root));
             string processing=Path.Combine(root,"movie.eer");
             var metadata=new Movie(processing,root,[]){CTF=new CTF{Defocus=1.5m},CTFResolutionEstimate=3,OptionsMovement=new ProcessingOptionsMovieMovement(),OptionsCTF=new ProcessingOptionsMovieCTF{Dimensions=new float3(1000,1000,1)}};
             metadata.SaveMeta();Directory.CreateDirectory(metadata.AverageDir);
@@ -174,7 +174,7 @@ public sealed partial class SessionServiceTests
             {
                 Id="m",Name="movie.eer",InputPath=processing,ProcessingPath=processing,MetadataPath=metadata.XMLPath,AveragePath=metadata.AveragePath,
                 ParticleStarPath=picked,ParticleStackPath=stack,EnhancedPixelSize=5,EnhancedPixelSizeY=4,PixelSize=2,Ctf=3,Motion=1,Picks=1,Particles=1,
-                Done=WarpStage.All,Completed=new(Field<Dictionary<string,ulong>>(session,"_stageKeys"))
+                Done=WarpStage.All,Completed=new(WarpTestSettings.StageKeysOf(session))
             });
             session.SetDisposition([0],WarpDisposition.Auto);
             var table=new Star((await session.ExportAsync(true,Path.Combine(root,"export"),root)).StarPath,"particles");

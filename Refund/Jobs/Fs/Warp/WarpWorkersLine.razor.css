@@ -1,0 +1,6 @@
+.workers-line { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--w-space-xs) var(--w-space-l); font-size: var(--w-text-s); color: var(--colorNeutralForeground2); }
+.workers-line b { font-weight: 600; color: var(--colorNeutralForeground1); margin-right: 4px; }
+.attention { color: var(--w-warn); }
+.spacer { flex: 1; }
+.link { border: 0; background: none; padding: 0; font: inherit; color: var(--colorBrandForegroundLink); cursor: pointer; white-space: nowrap; }
+.link:hover { text-decoration: underline; }

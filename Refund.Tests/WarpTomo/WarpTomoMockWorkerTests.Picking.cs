@@ -84,7 +84,7 @@ public sealed partial class WarpTomoMockWorkerTests
         Assert.Equal(Within(p.Applied!, Named(f, "A")) + Within(p.Applied!, Named(f, "B")), p.PicksWithinBounds);
         Assert.Equal(p.PicksWithinBounds, p.PicksWithinReference);
         Assert.Equal(p.PicksWithinBounds, f.Session.Summary.Particles);
-        Assert.Equal(WarpTomoStageStatus.Off, Named(f, "C").Stages["export"]);
+        Assert.Equal(StageStatus.Off, Named(f, "C").Stages["export"]);
         Assert.Equal(WarpTomoPickingModel.BarState.Applied, WarpTomoPickingModel.Bar(p));
 
         // A draft that keeps the same picks redoes no export; applied, none is made again.

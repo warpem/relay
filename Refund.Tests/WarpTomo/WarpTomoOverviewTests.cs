@@ -1,5 +1,6 @@
 using Refund.Jobs.Ts.WarpTomo;
 using Refund.Services.WarpTomo;
+using Refund.Services.LiveSession;
 
 namespace Refund.Tests.WarpTomo;
 
@@ -8,15 +9,15 @@ public sealed class WarpTomoOverviewTests
 {
     private static readonly DateTime T0 = new(2026, 3, 2, 9, 0, 0, DateTimeKind.Utc);
 
-    private static WarpTomoSeries Series(int number, Dictionary<string, WarpTomoStageStatus> steps, bool excluded = false) => new()
+    private static WarpTomoSeries Series(int number, Dictionary<string, StageStatus> steps, bool excluded = false) => new()
     {
         Name = $"TS_{number:000}", Number = number, Steps = steps, Excluded = excluded
     };
 
-    private static Dictionary<string, WarpTomoStageStatus> Steps(WarpTomoStageStatus align, WarpTomoStageStatus match = WarpTomoStageStatus.Done) => new()
+    private static Dictionary<string, StageStatus> Steps(StageStatus align, StageStatus match = StageStatus.Done) => new()
     {
-        ["tilts"] = WarpTomoStageStatus.Done, ["import"] = WarpTomoStageStatus.Done, ["align"] = align, ["ctf"] = WarpTomoStageStatus.Done,
-        ["reconstruct"] = WarpTomoStageStatus.Done, ["match"] = match, ["export"] = WarpTomoStageStatus.Done
+        ["tilts"] = StageStatus.Done, ["import"] = StageStatus.Done, ["align"] = align, ["ctf"] = StageStatus.Done,
+        ["reconstruct"] = StageStatus.Done, ["match"] = match, ["export"] = StageStatus.Done
     };
 
     [Fact]
@@ -24,8 +25,8 @@ public sealed class WarpTomoOverviewTests
     {
         var series = new[]
         {
-            Series(1, Steps(WarpTomoStageStatus.Done)), Series(2, Steps(WarpTomoStageStatus.Failed)), Series(3, Steps(WarpTomoStageStatus.Held)),
-            Series(4, Steps(WarpTomoStageStatus.Done), excluded: true), Series(5, Steps(WarpTomoStageStatus.Outdated))
+            Series(1, Steps(StageStatus.Done)), Series(2, Steps(StageStatus.Failed)), Series(3, Steps(StageStatus.Held)),
+            Series(4, Steps(StageStatus.Done), excluded: true), Series(5, Steps(StageStatus.Outdated))
         };
         var settings = new WarpTomoSettings();
         settings = settings with { TemplateMatching = settings.TemplateMatching with { Enabled = true }, ParticleExport = settings.ParticleExport with { Enabled = true } };
@@ -35,7 +36,7 @@ public sealed class WarpTomoOverviewTests
                 Assert.Equal(count.Count, series.Count(s => WarpTomoText.Matches(s, count.Filter)));
 
         var align = nodes.Single(n => n.Step == "align");
-        Assert.Equal([(WarpTomoStageStatus.Done, 2), (WarpTomoStageStatus.Held, 1), (WarpTomoStageStatus.Outdated, 1), (WarpTomoStageStatus.Failed, 1)],
+        Assert.Equal([(StageStatus.Done, 2), (StageStatus.Held, 1), (StageStatus.Outdated, 1), (StageStatus.Failed, 1)],
             align.Counts.Select(c => (c.Status, c.Count)));
         Assert.Equal(1, nodes.Single(n => n.Step == "export").Excluded);
         Assert.Equal(series.Count(s => WarpTomoText.Matches(s, "excluded")), nodes.Single(n => n.Step == "export").Excluded);
@@ -44,12 +45,12 @@ public sealed class WarpTomoOverviewTests
     [Fact]
     public void OnlyCurrentResultsMoveAMedian()
     {
-        (string, double?, WarpTomoStageStatus, bool, int) P(double? v, WarpTomoStageStatus status, int n, bool excluded = false) => ($"#{n}", v, status, excluded, n);
-        var current = WarpTomoOverview.Track("residual", [P(1.0, WarpTomoStageStatus.Done, 1), P(2.0, WarpTomoStageStatus.DoneWithWarning, 2), P(3.0, WarpTomoStageStatus.Done, 3)]);
+        (string, double?, StageStatus, bool, int) P(double? v, StageStatus status, int n, bool excluded = false) => ($"#{n}", v, status, excluded, n);
+        var current = WarpTomoOverview.Track("residual", [P(1.0, StageStatus.Done, 1), P(2.0, StageStatus.DoneWithWarning, 2), P(3.0, StageStatus.Done, 3)]);
         var mixed = WarpTomoOverview.Track("residual",
         [
-            P(1.0, WarpTomoStageStatus.Done, 1), P(2.0, WarpTomoStageStatus.DoneWithWarning, 2), P(3.0, WarpTomoStageStatus.Done, 3),
-            P(50, WarpTomoStageStatus.Outdated, 4), P(60, WarpTomoStageStatus.Held, 5), P(70, WarpTomoStageStatus.Running, 6), P(80, WarpTomoStageStatus.Failed, 7)
+            P(1.0, StageStatus.Done, 1), P(2.0, StageStatus.DoneWithWarning, 2), P(3.0, StageStatus.Done, 3),
+            P(50, StageStatus.Outdated, 4), P(60, StageStatus.Held, 5), P(70, StageStatus.Running, 6), P(80, StageStatus.Failed, 7)
         ]);
         Assert.Equal(2.0, current.Median);
         Assert.Equal(current.Median, mixed.Median);
@@ -62,7 +63,7 @@ public sealed class WarpTomoOverviewTests
         Assert.Equal("60.0 nm (held at the checkpoint, not counted)", WarpTomoOverviewText.Point(mixed.Points[4], WarpTomoOverviewText.SeriesMetrics[0]));
 
         // Only outdated results: no median, and the reading says so.
-        var stale = WarpTomoOverview.Track("residual", [P(50, WarpTomoStageStatus.Outdated, 1)]);
+        var stale = WarpTomoOverview.Track("residual", [P(50, StageStatus.Outdated, 1)]);
         Assert.Null(stale.Median);
         Assert.Equal("no current results", WarpTomoOverviewText.Reading(stale, WarpTomoOverviewText.SeriesMetrics[0], series: true));
     }
@@ -72,7 +73,7 @@ public sealed class WarpTomoOverviewTests
     [Fact]
     public void ADoneWithWarningResultWithoutAValueIsAMark()
     {
-        var track = WarpTomoOverview.Track("miss", [("#1", 40.0, WarpTomoStageStatus.Done, false, 1), ("#2", null, WarpTomoStageStatus.DoneWithWarning, false, 2)]);
+        var track = WarpTomoOverview.Track("miss", [("#1", 40.0, StageStatus.Done, false, 1), ("#2", null, StageStatus.DoneWithWarning, false, 2)]);
         Assert.Equal([WarpTomoPointMark.Current, WarpTomoPointMark.WarnedNoValue], track.Points.Select(p => p.Mark));
         Assert.Equal((1, 1), (track.Counted, track.WarnedNoValue));
         Assert.Equal("Median of 1 current result; not counted: 1 done with warning, no value", WarpTomoOverviewText.ReadingTitle(track));
@@ -86,8 +87,8 @@ public sealed class WarpTomoOverviewTests
         // A failed fit can leave 0 (or a stale value) behind; neither is drawn or counted.
         var track = WarpTomoOverview.Track("ctf",
         [
-            ("#1", 6.0, WarpTomoStageStatus.Done, false, 1), ("#2", 0.0, WarpTomoStageStatus.Failed, false, 2), ("#3", null, WarpTomoStageStatus.Failed, false, 3),
-            ("#4", 8.0, WarpTomoStageStatus.Done, false, 4), ("#5", null, WarpTomoStageStatus.Waiting, false, 5)
+            ("#1", 6.0, StageStatus.Done, false, 1), ("#2", 0.0, StageStatus.Failed, false, 2), ("#3", null, StageStatus.Failed, false, 3),
+            ("#4", 8.0, StageStatus.Done, false, 4), ("#5", null, StageStatus.Waiting, false, 5)
         ]);
         Assert.Equal([WarpTomoPointMark.Failed, WarpTomoPointMark.Failed], track.Points.Skip(1).Take(2).Select(p => p.Mark));
         Assert.All(track.Points.Where(p => p.Mark == WarpTomoPointMark.Failed), p => Assert.Null(p.Value));
@@ -108,7 +109,7 @@ public sealed class WarpTomoOverviewTests
     {
         var series = new[]
         {
-            Series(1, Steps(WarpTomoStageStatus.Done)), Series(2, Steps(WarpTomoStageStatus.Done), excluded: true), Series(3, Steps(WarpTomoStageStatus.Done))
+            Series(1, Steps(StageStatus.Done)), Series(2, Steps(StageStatus.Done), excluded: true), Series(3, Steps(StageStatus.Done))
         };
         series[0].PicksWithinBounds = 100; series[1].PicksWithinBounds = 5000; series[2].PicksWithinBounds = 300;
         var settings = new WarpTomoSettings();
@@ -128,7 +129,7 @@ public sealed class WarpTomoOverviewTests
     {
         var settings = new WarpTomoSettings();
         settings = settings with { MissAlignment = settings.MissAlignment with { Enabled = false } };
-        var metrics = WarpTomoOverview.TracksOf([Series(1, Steps(WarpTomoStageStatus.Done))], settings).Select(t => t.Metric).ToArray();
+        var metrics = WarpTomoOverview.TracksOf([Series(1, Steps(StageStatus.Done))], settings).Select(t => t.Metric).ToArray();
         Assert.DoesNotContain("miss", metrics);
         Assert.Equal(!settings.TemplateMatching.Enabled, !metrics.Contains("particles"));
         Assert.Contains("residual", metrics);
@@ -160,18 +161,18 @@ public sealed class WarpTomoOverviewTests
     [Fact]
     public void EachSeriesIsCountedOnceByWhereItIs()
     {
-        WarpTomoSeries Imported(int n, Dictionary<string, WarpTomoStageStatus> steps, bool excluded = false)
+        WarpTomoSeries Imported(int n, Dictionary<string, StageStatus> steps, bool excluded = false)
         { var s = Series(n, steps, excluded); s.State = WarpTomoSeriesState.Imported; return s; }
-        var waiting = Steps(WarpTomoStageStatus.Done, match: WarpTomoStageStatus.Done);
-        waiting["export"] = WarpTomoStageStatus.Waiting;
-        var growing = Series(9, Steps(WarpTomoStageStatus.Waiting));
+        var waiting = Steps(StageStatus.Done, match: StageStatus.Done);
+        waiting["export"] = StageStatus.Waiting;
+        var growing = Series(9, Steps(StageStatus.Waiting));
         growing.State = WarpTomoSeriesState.Collecting;
         var series = new[]
         {
-            Imported(1, Steps(WarpTomoStageStatus.Done)), Imported(2, waiting), Imported(3, Steps(WarpTomoStageStatus.Running)), Imported(4, Steps(WarpTomoStageStatus.Outdated)),
-            Imported(5, Steps(WarpTomoStageStatus.Queued)), Imported(6, Steps(WarpTomoStageStatus.Held)), Imported(7, Steps(WarpTomoStageStatus.Failed)),
+            Imported(1, Steps(StageStatus.Done)), Imported(2, waiting), Imported(3, Steps(StageStatus.Running)), Imported(4, Steps(StageStatus.Outdated)),
+            Imported(5, Steps(StageStatus.Queued)), Imported(6, Steps(StageStatus.Held)), Imported(7, Steps(StageStatus.Failed)),
             // Excluded first: a failed step of an excluded series is not counted as failed.
-            Imported(8, Steps(WarpTomoStageStatus.Failed), excluded: true), growing
+            Imported(8, Steps(StageStatus.Failed), excluded: true), growing
         };
         Assert.Equal(new WarpTomoSeriesByState(Growing: 1, Processing: 3, Held: 1, Done: 2, Excluded: 1, Failed: 1), WarpTomoSeriesByState.Of(series));
     }
@@ -179,7 +180,7 @@ public sealed class WarpTomoOverviewTests
     [Fact]
     public void ATimelineRowHoldsItsTiltsRunsAndWhichRunIsCurrent()
     {
-        var s = Series(7, Steps(WarpTomoStageStatus.Done));
+        var s = Series(7, Steps(StageStatus.Done));
         s.Tilts = [new() { FirstSeenAt = T0.AddMinutes(2) }, new() { FirstSeenAt = T0 }, new() { FirstSeenAt = T0.AddMinutes(9) }];
         s.CompletedAt = T0.AddMinutes(12);
         s.Runs =
@@ -209,11 +210,11 @@ public sealed class WarpTomoOverviewTests
 
         // A series held at the checkpoint is held since it became held, before it aligned or after.
         s.HeldSince = T0.AddMinutes(25);
-        s.Steps = new Dictionary<string, WarpTomoStageStatus>(s.Steps) { ["ctf"] = WarpTomoStageStatus.Held };
+        s.Steps = new Dictionary<string, StageStatus>(s.Steps) { ["ctf"] = StageStatus.Held };
         var held = WarpTomoOverview.TimelineRow(s, now, t => t.FirstSeenAt);
         Assert.Equal(T0.AddMinutes(25), held.HeldSince);
         Assert.Contains(WarpTomoTimeline.BuildRow(held, now).Bars, b => b.Cls == "held" && b.From == T0.AddMinutes(25) && b.To == now);
-        s.Steps = new Dictionary<string, WarpTomoStageStatus>(s.Steps) { ["ctf"] = WarpTomoStageStatus.Failed };
+        s.Steps = new Dictionary<string, StageStatus>(s.Steps) { ["ctf"] = StageStatus.Failed };
         Assert.Null(WarpTomoOverview.TimelineRow(s, now, t => t.FirstSeenAt).HeldSince);
         Assert.Equal("ctf", WarpTomoOverview.TimelineRow(s, now, t => t.FirstSeenAt).FailedStep);
         // The tilts' span is when their movies were found, given per tilt.
@@ -324,15 +325,15 @@ public sealed class WarpTomoOverviewTests
     public void EachTiltTrackReadsItsOwnStage()
     {
         string[] order = ["motion", "average", "halves", "ctf"];
-        WarpTomoStageStatus Status(string stage, string[] current, bool failed, bool recorded = false) =>
+        StageStatus Status(string stage, string[] current, bool failed, bool recorded = false) =>
             WarpTomoOverview.TiltStatus(stage, order, current.Contains, failed, recorded);
-        Assert.Equal(WarpTomoStageStatus.Done, Status("motion", ["motion"], failed: true));
-        Assert.Equal(WarpTomoStageStatus.Failed, Status("average", ["motion"], failed: true));
-        Assert.Equal(WarpTomoStageStatus.Blocked, Status("ctf", ["motion"], failed: true, recorded: true));
-        Assert.Equal(WarpTomoStageStatus.Failed, Status("ctf", ["motion", "average", "halves"], failed: true));
-        Assert.Equal(WarpTomoStageStatus.Failed, Status("motion", [], failed: true));
-        Assert.Equal(WarpTomoStageStatus.Outdated, Status("ctf", ["motion"], failed: false, recorded: true));
-        Assert.Equal(WarpTomoStageStatus.Waiting, Status("ctf", ["motion"], failed: false));
+        Assert.Equal(StageStatus.Done, Status("motion", ["motion"], failed: true));
+        Assert.Equal(StageStatus.Failed, Status("average", ["motion"], failed: true));
+        Assert.Equal(StageStatus.Blocked, Status("ctf", ["motion"], failed: true, recorded: true));
+        Assert.Equal(StageStatus.Failed, Status("ctf", ["motion", "average", "halves"], failed: true));
+        Assert.Equal(StageStatus.Failed, Status("motion", [], failed: true));
+        Assert.Equal(StageStatus.Outdated, Status("ctf", ["motion"], failed: false, recorded: true));
+        Assert.Equal(StageStatus.Waiting, Status("ctf", ["motion"], failed: false));
         var mark = WarpTomoOverview.Track("motion", [("t", 4.0, Status("motion", ["motion"], failed: true), false, 1)]);
         Assert.Equal(1, mark.Counted);
     }

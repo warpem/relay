@@ -177,7 +177,7 @@ public sealed partial class SessionServiceTests
     }
     private static void Discoverable(Fixture f)
     {
-        f.Session.Apply(f.Session.Settings with{InputPattern="*.tiff",MinimumFileSizeMb=0});
+        f.Session.Apply(f.Session.Settings.In(pattern: "*.tiff") with { MinimumFileSizeMb=0 });
         f.OutputFolders();
     }
     private static void Write(Fixture f,string name,DateTime written)

@@ -256,12 +256,12 @@ public static class WarpTomoSeriesDetailModel
         new(value is { } v && double.IsFinite(v) ? $"{v.ToString(format, CultureInfo.CurrentCulture)}<span>{System.Net.WebUtility.HtmlEncode(unit)}</span>" : "—");
 
     /// <summary>What an empty view of a stage's result says while the stage has none.</summary>
-    public static string Waiting(WarpTomoStageStatus status, string what) => status switch
+    public static string Waiting(StageStatus status, string what) => status switch
     {
-        WarpTomoStageStatus.Failed => $"The {what} failed",
-        WarpTomoStageStatus.Blocked => "An earlier stage failed",
-        WarpTomoStageStatus.Held => "Held at the checkpoint",
-        WarpTomoStageStatus.Off => "Off for this session",
+        StageStatus.Failed => $"The {what} failed",
+        StageStatus.Blocked => "An earlier stage failed",
+        StageStatus.Held => "Held at the checkpoint",
+        StageStatus.Off => "Off for this session",
         _ => $"Waiting for the {what}"
     };
 
@@ -353,7 +353,7 @@ public static class WarpTomoSeriesDetailModel
         };
         foreach (var (stage, error) in failures)
         {
-            if (stage == null || string.IsNullOrEmpty(error) || WarpTomoText.Status(s, WarpTomoSession.StepOf(stage)) != WarpTomoStageStatus.Failed) continue;
+            if (stage == null || string.IsNullOrEmpty(error) || WarpTomoText.Status(s, WarpTomoSession.StepOf(stage)) != StageStatus.Failed) continue;
             int at = rows.FindLastIndex(r => r.Run.Stages.Contains(stage));
             if (at >= 0 && rows[at].Run.Outcome == WarpTomoRunOutcome.Failed) rows[at] = rows[at] with { Error = error };
         }

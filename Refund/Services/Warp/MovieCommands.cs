@@ -44,7 +44,6 @@ internal sealed record MovieProcessing
     public decimal DefocusMaxMicrometer { get; init; }
     public int VoltageKv { get; init; }
     public decimal CsMillimeter { get; init; }
-    public decimal CcMillimeter { get; init; }
     public decimal Amplitude { get; init; }
     public bool FitPhase { get; init; }
     public bool FitThickness { get; init; }
@@ -65,7 +64,7 @@ internal sealed record MovieProcessing
         o.Grids.MovementX = MotionGridX; o.Grids.MovementY = MotionGridY; o.Grids.MovementZ = MotionGridZ;
         o.CTF.Window = CtfWindowPx; o.CTF.RangeMin = CtfMinAngstrom; o.CTF.RangeMax = CtfMaxAngstrom;
         o.CTF.ZMin = DefocusMinMicrometer; o.CTF.ZMax = DefocusMaxMicrometer;
-        o.CTF.Voltage = VoltageKv; o.CTF.Cs = CsMillimeter; o.CTF.Cc = CcMillimeter; o.CTF.Amplitude = Amplitude;
+        o.CTF.Voltage = VoltageKv; o.CTF.Cs = CsMillimeter; o.CTF.Amplitude = Amplitude;
         o.CTF.DoPhase = FitPhase; o.CTF.FitThickness = FitThickness;
         o.Grids.CTFX = CtfGridX; o.Grids.CTFY = CtfGridY;
         o.Export.DoAverage = true; o.Export.DoStack = false; o.Export.SkipFirstN = SkipFirst; o.Export.SkipLastN = SkipLast;

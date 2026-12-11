@@ -18,7 +18,7 @@ public sealed partial class SessionServiceTests
     /// <summary>What CollectCompletions records for a task that finished these stages.</summary>
     private static void Finish(WarpSession session,WarpMovie movie,params string[] stages)
     {
-        var keys=Field<Dictionary<string,ulong>>(session,"_stageKeys");var inflight=InFlight(session);
+        var keys=WarpTestSettings.StageKeysOf(session);var inflight=InFlight(session);
         foreach(string stage in stages)movie.Completed[stage]=keys[stage];
         foreach(object id in inflight.Keys.Cast<object>().ToArray())
             if(Equals(inflight[id]!.GetType().GetProperty("MovieIndex")!.GetValue(inflight[id]),movie.Index))inflight.Remove(id);
@@ -108,7 +108,7 @@ public sealed partial class SessionServiceTests
         for(int i=0;i<300;i++){var m=f.AddMovie();m.Picks=2;m.Particles=2;}
         f.Session.Apply(f.Session.Settings with{ParticleBounds=new(.95,1,0,null)});
         var movies=Field<List<WarpMovie>>(f.Session,"_movies");
-        int Extracted()=>movies.Count(m=>m.Completed["extract"]==Field<Dictionary<string,ulong>>(f.Session,"_stageKeys")["extract"]);
+        int Extracted()=>movies.Count(m=>m.Completed["extract"]==WarpTestSettings.StageKeysOf(f.Session)["extract"]);
         f.Dispatch();
         Assert.InRange(Extracted(),1,64);
         for(int i=0;i<5&&Extracted()<300;i++)f.Dispatch();
@@ -245,8 +245,7 @@ public sealed partial class SessionServiceTests
         var waiting=Assert.Single(f.PendingTasks());
         string model=Path.Combine(f.Root,"trained.pt");File.WriteAllText(model,"model");
         var inflight=InFlight(f.Session);
-        inflight["train-task"]=Activator.CreateInstance(inflight.GetType().GetGenericArguments()[1],-1,"train",ModelKeyOf(f.Session),model,0L,0L,null,0,false)!;
-        f.Finished("train-task");
+        TrainingInFlight(f.Session,model);f.Finished("train-task");
         // Taking the task back fails on the shared filesystem: here pending/ cannot be changed.
         if(OperatingSystem.IsWindows())return;
         File.SetUnixFileMode(layout.Pending,UnixFileMode.UserRead|UnixFileMode.UserExecute);
@@ -411,9 +410,9 @@ public sealed partial class SessionServiceTests
         using var f=new Fixture();f.Session.Apply(f.Session.Settings with{PickingEnabled=false});
         var picked=f.AddMovie();var unpicked=f.AddMovie();unpicked.Completed.Remove("pick");unpicked.Completed.Remove("extract");
         f.Session.SetDisposition([0,1],WarpDisposition.Auto);
-        Assert.Equal("Pick and extract 1 micrograph.",f.Session.GetSettingsImpact(f.Session.Settings with{PickingEnabled=true}));
+        var on=WarpTestSettings.ImpactOf(f.Session,f.Session.Settings with{PickingEnabled=true});Assert.Empty(on.Redo);Assert.Equal([new WarpStageImpact("pick",1),new WarpStageImpact("extract",1)],on.Starts);
         // Settings picking alone uses redo nothing while picking is off.
-        Assert.DoesNotContain("picking",f.Session.GetSettingsImpact(f.Session.Settings with{Diameter=f.Session.Settings.Diameter+10}));
+        Assert.Empty(WarpTestSettings.ImpactOf(f.Session,f.Session.Settings with{Diameter=f.Session.Settings.Diameter+10}).Starts);
         f.Session.Apply(f.Session.Settings with{PickingEnabled=true});
         unpicked.Failed=true;unpicked.Error="picking failed";f.Session.SetDisposition([1],WarpDisposition.Auto);
         f.Session.Apply(f.Session.Settings with{PickingEnabled=false});
@@ -426,7 +425,7 @@ public sealed partial class SessionServiceTests
         var movie=f.AddMovie();movie.DenoiseModel=1;
         Models(f.Session).CurrentFile="";Assert.False(f.Session.HasModel); // As a checkpoint loads when the model file is gone.
         var next=f.Session.Settings with{PretrainedDenoiser=true};
-        Assert.Contains("denoiser",f.Session.GetSettingsImpact(next));
+        Assert.True(WarpTestSettings.ImpactOf(f.Session,next).RetrainsDenoiser);
         f.Session.Apply(next);
         Assert.Equal(WarpStage.Enhance|WarpStage.Pick|WarpStage.Extract,movie.Stale);
     }

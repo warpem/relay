@@ -1,0 +1,179 @@
+@using Microsoft.JSInterop
+@* Setup's changes bar, at the bottom of every page: the draft's changes and what applying them does, one consequence per
+   line, with Revert and Apply; an Apply that redoes results or drops a model shows what it does and asks first. Without a
+   draft: when settings were last applied and, while stopped, Start. *@
+@if (View.Drafted)
+{
+    bool problem = View.Problem.Length > 0, refused = !problem && View.Refusal.Length > 0, conflicted = View.Conflicts.Count > 0;
+    var primary = View.Primary;
+    <div class="changes-bar @(problem ? "danger" : refused || conflicted ? "warning" : "dirty")" role="region" aria-label="Unapplied changes">
+        <div class="row row1">
+            <i class="tone-dot" aria-hidden="true"></i>
+            <span class="count" id="changes-count">@(View.ChangeCount == 1 ? "1 unapplied change" : $"{View.ChangeCount:N0} unapplied changes")</span>
+            <span class="actions" id="@_actionsId">
+                @if (!problem && !_confirm && View.HasDetails)
+                {
+                    <FluentButton Appearance="ButtonAppearance.Outline" OnClick="@(() => _details = !_details)" aria-expanded="@(_details ? "true" : "false")">Details</FluentButton>
+                }
+                <FluentButton Appearance="ButtonAppearance.Outline" Disabled="Busy" OnClick="@(() => OnRevertAll.InvokeAsync())">Revert</FluentButton>
+                @if (primary != null)
+                {
+                    <FluentButton Id="setup-apply" Appearance="ButtonAppearance.Primary" Disabled="@(Busy || primary.Blocked != null || _confirm)" Title="@primary.Blocked" OnClick="Act">@primary.Label</FluentButton>
+                }
+            </span>
+        </div>
+        <ul class="consequences @(problem ? "issue-error" : null)" id="changes-impact" aria-label="What applying does">
+            @if (problem) { <li>@View.Problem</li> }
+            else if (conflicted) { <li>@(View.Conflicts.Count == 1 ? "1 conflict blocks Apply" : $"{View.Conflicts.Count:N0} conflicts block Apply")</li> }
+            else if (refused) { <li>@View.Refusal</li> }
+            else
+            {
+                @if (primary?.Blocked is { Length: > 0 } blocked) { <li class="blocked">@blocked</li> }
+                @foreach (var line in View.Consequences) { <li>@line</li> }
+                @foreach (var wait in View.Waits) { <li>@wait</li> }
+            }
+        </ul>
+        @if (conflicted)
+        {
+            <ul class="items conflicts" aria-label="Conflicts">
+                @foreach (var c in View.Conflicts)
+                {
+                    <li class="item conflict" data-setting="@c.Setting">
+                        <button class="item-main" @onclick="@(() => OnOpen.InvokeAsync(c.Setting))">
+                            <span class="item-path">@c.Name</span>
+                            <span class="item-change">yours <span class="new">@c.Mine</span> · applied <span class="old">@c.Applied</span> <AppliedBy Name="@c.By" /> @c.At</span>
+                        </button>
+                        <button class="link" @onclick="@(() => OnKeepMine.InvokeAsync(c.Setting))">Keep mine</button>
+                        <button class="link" @onclick="@(() => OnRevert.InvokeAsync(c.Setting))">Take theirs</button>
+                    </li>
+                }
+            </ul>
+        }
+        <ul class="items" aria-label="Changed settings">
+            @foreach (var item in View.Items)
+            {
+                <li class="item" data-setting="@item.Setting">
+                    <button class="item-main" title="@item.ToString()" @onclick="@(() => OnOpen.InvokeAsync(item.Setting))">
+                        <span class="item-path">@item.Path</span>
+                        @if (item.Before == null) { <span class="item-change"><span class="new">@item.After</span></span> }
+                        else { <span class="item-change"><span class="old">@item.Before</span> → <span class="new">@item.After</span></span> }
+                    </button>
+                    @if (item.Tag != null) { <span class="tag amber">@item.Tag</span> }
+                    <Refund.Components.ResetButton Class="revert" Title="@(item.Before == null ? "Revert" : $"Revert to {item.Before}")" Label="@($"Revert {item.Path}")" OnClick="@(() => OnRevert.InvokeAsync(item.Setting))" />
+                </li>
+            }
+        </ul>
+        @if (View.More.Length > 0) { <div class="tail" id="changes-more">@View.More</div> }
+        <RelayPopover AnchorId="@_actionsId" Position="Positioning.AboveEnd" Gap="6" Opened="@(Shown != null && !_reopen)" OpenedChanged="DetailsOpened" Class="details-popover">
+            @if (Shown != null)
+            {
+                <div class="details @(_confirm ? "confirm" : null)" role="@(_confirm ? "alertdialog" : "dialog")" aria-label="What applying does" tabindex="-1" @ref="_detailsRef" @onkeydown="DetailsKey">
+                    <div class="details-head"><b>@primary?.Label</b><button class="close" aria-label="Close" @onclick="Close">×</button></div>
+                    @foreach (var table in View.Tables)
+                    {
+                        <table class="impact-table">
+                            <thead><tr>@for (int i = 0; i < table.Heads.Count; i++) { <th scope="col" class="@(i > 0 ? "num" : null)">@table.Heads[i]</th> }</tr></thead>
+                            <tbody>
+                                @foreach (var row in table.Rows) { <tr>@for (int i = 0; i < row.Count; i++) { <td class="@(i > 0 ? "num" : null)">@row[i]</td> }</tr> }
+                            </tbody>
+                        </table>
+                    }
+                    @if (View.Facts.Count > 0)
+                    {
+                        <dl class="impact-facts">@foreach (var (term, detail) in View.Facts) { <dt>@term</dt><dd>@detail</dd> }</dl>
+                    }
+                    @if (_confirm)
+                    {
+                        <div class="details-actions">
+                            <FluentButton Appearance="ButtonAppearance.Subtle" OnClick="Close">Cancel</FluentButton>
+                            <FluentButton Id="setup-confirm" Appearance="ButtonAppearance.Primary" Disabled="Busy" OnClick="Confirm">@primary?.Label</FluentButton>
+                        </div>
+                    }
+                </div>
+            }
+        </RelayPopover>
+    </div>
+}
+else
+{
+    var primary = View.Primary;
+    <div class="changes-bar" role="region" aria-label="Settings">
+        <div class="row row1">
+            <span class="clean-line" id="changes-clean">All settings applied
+                @if (View.LastAppliedAt != null) { @($"· last change {SessionText.Age(View.LastAppliedAt)} ")<AppliedBy Name="@View.LastAppliedBy" /> }</span>
+            @if (View.HasHistory) { <button class="link" @onclick="@(() => OnHistory.InvokeAsync())">Applied changes ›</button> }
+            @if (primary != null)
+            {
+                <span class="actions"><FluentButton Appearance="ButtonAppearance.Primary" Disabled="@(Busy || primary.Blocked != null)" Title="@primary.Blocked" OnClick="@(() => OnAct.InvokeAsync(View.Version))">@primary.Label</FluentButton></span>
+            }
+        </div>
+        @if (primary?.Blocked is { Length: > 0 } blocked) { <div class="row muted">@blocked</div> }
+        else { @foreach (var wait in View.Waits) { <div class="row muted">@wait</div> } }
+    </div>
+}
+
+@code {
+    [Parameter, EditorRequired] public SetupBarView View { get; set; }
+    [Parameter] public bool Busy { get; set; }
+    /// <summary>The primary action, with the draft version whose impact the user was shown.</summary>
+    [Parameter] public EventCallback<int> OnAct { get; set; }
+    [Parameter] public EventCallback OnRevertAll { get; set; }
+    [Parameter] public EventCallback<string> OnRevert { get; set; }
+    [Parameter] public EventCallback<string> OnKeepMine { get; set; }
+    /// <summary>Opens the page of a setting.</summary>
+    [Parameter] public EventCallback<string> OnOpen { get; set; }
+    [Parameter] public EventCallback OnHistory { get; set; }
+
+    private bool _details, _confirm;
+    /// <summary>The draft version the confirm was opened for: an edit since closes it.</summary>
+    private int _confirmVersion;
+    // What the popover shows (the details or a confirm), what it showed when it last opened, and a close-and-open pending.
+    private static readonly object DetailsShown = new(), ConfirmShown = new();
+    private object Shown => !View.Drafted || View.Problem.Length > 0 ? null : _confirm ? ConfirmShown : _details ? DetailsShown : null;
+    private object _rendered, _openedFor;
+    private bool _reopen;
+    private ElementReference _detailsRef;
+    private bool _focus;
+    private readonly string _actionsId = $"changes-actions-{Guid.NewGuid():N}";
+
+    protected override void OnParametersSet()
+    {
+        if (!View.Drafted) _details = false;
+        if (_confirm && (!View.Drafted || View.Version != _confirmVersion || !View.Confirm)) _confirm = false;
+    }
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        var rendered = _reopen ? null : Shown;
+        if (rendered != null && _rendered == null) _openedFor = rendered;
+        _rendered = rendered;
+        if (_reopen) { _reopen = false; StateHasChanged(); return; }
+        if (!_focus) return;
+        _focus = false;
+        try { await _detailsRef.FocusAsync(); } catch (JSException) { }
+    }
+
+    private Task Act()
+    {
+        if (!View.Confirm) return OnAct.InvokeAsync(View.Version);
+        _confirm = true; _confirmVersion = View.Version; _details = false; _focus = true;
+        return Task.CompletedTask;
+    }
+    private Task Confirm() { _confirm = false; return OnAct.InvokeAsync(_confirmVersion); }
+    private void Close() { _confirm = false; _details = false; }
+    /// <summary>
+    /// A click outside the popover, or Escape, closes it. A click on the bar's actions closes it too, but reaches the bar
+    /// first: when that click put a confirm in its place, the popover opens again with it.
+    /// </summary>
+    private void DetailsOpened(bool opened)
+    {
+        if (opened || Shown is not { } shown) return;
+        if (ReferenceEquals(shown, _openedFor)) Close();
+        else _reopen = _focus = true;
+    }
+    private Task DetailsKey(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape") Close();
+        else if (e.Key == "Enter" && _confirm && !Busy) return Confirm();
+        return Task.CompletedTask;
+    }
+}

@@ -9,6 +9,7 @@ using Refund.Jobs.Ts.WarpTomo;
 using Refund.Services.WarpTomo;
 using Warp;
 using Warp.Tools;
+using Refund.Services.LiveSession;
 
 namespace Refund.Tests.WarpTomo;
 
@@ -286,7 +287,7 @@ public sealed class WarpTomoSeriesDetailTests
                 Run(5, WarpTomoRunOutcome.Failed, "ctf", "reconstruct"),
             ],
             StageFailure = new("ctf", 1, "No CTF fit"),
-            Steps = new Dictionary<string, WarpTomoStageStatus> { ["align"] = WarpTomoStageStatus.Done, ["ctf"] = WarpTomoStageStatus.Failed }
+            Steps = new Dictionary<string, StageStatus> { ["align"] = StageStatus.Done, ["ctf"] = StageStatus.Failed }
         };
         var history = WarpTomoSeriesDetailModel.History(s);
         Assert.Equal([5, 4, 3, 2, 1, 0], history.Select(r => (int)(r.Run.IssuedAt - at).TotalMinutes));
@@ -295,7 +296,7 @@ public sealed class WarpTomoSeriesDetailTests
         Assert.Equal(["failed", "failed", "done", "interrupted", "failed", "done"], history.Select(r => WarpTomoSeriesDetailModel.Outcome(r.Run)));
 
         // Retried and done since: the failure is history and its run carries no error.
-        s.Steps = new Dictionary<string, WarpTomoStageStatus> { ["ctf"] = WarpTomoStageStatus.Done };
+        s.Steps = new Dictionary<string, StageStatus> { ["ctf"] = StageStatus.Done };
         Assert.All(WarpTomoSeriesDetailModel.History(s), r => Assert.Null(r.Error));
         Assert.Equal("queued", WarpTomoSeriesDetailModel.Outcome(new(["ctf"], WarpTomoSession.Live, at, null, null, WarpTomoRunOutcome.Open)));
     }
@@ -334,7 +335,7 @@ public sealed class WarpTomoSeriesDetailTests
         var s = new WarpTomoSeries
         {
             Runs = [Run(0, 5, 60, WarpTomoRunOutcome.Done, "import"), Run(1, 20, 300, WarpTomoRunOutcome.Done, "align"), Run(2, 50, 30, WarpTomoRunOutcome.Failed, "ctf")],
-            Steps = new Dictionary<string, WarpTomoStageStatus> { ["ctf"] = WarpTomoStageStatus.Done }
+            Steps = new Dictionary<string, StageStatus> { ["ctf"] = StageStatus.Done }
         };
         string Render()
         {
@@ -352,7 +353,7 @@ public sealed class WarpTomoSeriesDetailTests
         Assert.Equal(["#f8696b", "#63be7b", "#ffeb84", "#f8696b", "#63be7b", "#ffeb84"], Regex.Matches(html, "--heat:(#[0-9a-f]{6})").Select(m => m.Groups[1].Value));
 
         s.StageFailure = new("ctf", 1, "No CTF fit");
-        s.Steps = new Dictionary<string, WarpTomoStageStatus> { ["ctf"] = WarpTomoStageStatus.Failed };
+        s.Steps = new Dictionary<string, StageStatus> { ["ctf"] = StageStatus.Failed };
         html = Render();
         Assert.Contains(">Detail<", html);
         Assert.Contains("No CTF fit", html);

@@ -1,3 +1,5 @@
+using Refund.Services.LiveSession;
+
 namespace Refund.Services.WarpTomo;
 
 /// <summary>
@@ -56,7 +58,7 @@ public sealed partial class WarpTomoSession
     }
 
     /// <summary>Under the lock: a tilt's stage as the trends read it.</summary>
-    private WarpTomoStageStatus TiltStatus(WarpTomoTilt t, string stage) =>
+    private StageStatus TiltStatus(WarpTomoTilt t, string stage) =>
         WarpTomoOverview.TiltStatus(stage, _stages.Order, s => Current(t, s), t.Failed, t.Completed.ContainsKey(stage));
 
     /// <summary>

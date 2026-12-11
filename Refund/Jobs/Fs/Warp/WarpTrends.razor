@@ -66,6 +66,18 @@
             </div>
         }
     </div>
+    @if (_folderRuns.Length > 0)
+    {
+        <div class="folder-band">
+            <span class="folder-label">Folder</span>
+            <div class="folder-runs" role="img" aria-label="@($"Folders in this window: {string.Join(", ", _folderRuns.Select(r => r.Folder).Distinct().Order())}")">
+                @foreach (var run in _folderRuns)
+                {
+                    <span class="folder-run" style="flex-grow:@run.Movies;--folder-hue:@FolderHue(run.Folder)" title="@($"Folder {run.Folder}")">@run.Folder</span>
+                }
+            </div>
+        </div>
+    }
     <div class="shared-axis" style="--half-step: calc(100% / @(Math.Max(1, 2 * _count)))"><span>@((_start + 1).ToString("N0"))</span><span>@(_count == Session.Movies.Count ? $"All {_count:N0} movies" : $"{_count:N0} of {Session.Movies.Count:N0} movies") in acquisition order<span class="axis-hint">@(View.RangeStart.HasValue ? "" : "; drag across a plot to select a range")</span></span><span>@_end.ToString("N0")</span></div>
     @if (!SelectedInWindow || View.CenterIndex.HasValue)
     {
@@ -135,6 +147,11 @@
     private int[] Shown => Enumerable.Range(0, Labels.Length)
         .Where(m => m switch { Ice => Session.Settings.FitThickness, Particles => Session.Settings.PickingEnabled, _ => true }).ToArray();
     private int _start, _end, _count, _projectionVersion;
+    /// <summary>A stretch of the window's movies from one folder, in acquisition order.</summary>
+    private readonly record struct FolderRun(int Folder, int Movies);
+    private FolderRun[] _folderRuns = [];
+    private static readonly string[] FolderHues = ["#5b7db1", "#9b6fb0", "#4f9a94", "#b5835a", "#b0607e", "#7f8c8d"];
+    private static string FolderHue(int folder) => FolderHues[(folder - 1 + FolderHues.Length) % FolderHues.Length];
     private int _latestCtfIndex = -1;
     private bool _hasWindowCtfResults, _hasWindowCtfEstimates;
     private int _catalogVersion = -1, _plotVersion = -1, _previousWindow = -1, _previousCenter = -1;
@@ -234,6 +251,7 @@
         _start = View.CenterIndex.HasValue ? Math.Clamp(View.CenterIndex.Value - _count / 2, 0, Math.Max(0, total - _count)) : latest - _count;
         _end = _start + _count;
         _windowNotificationPending = _reportedWindow != Window;
+        _folderRuns = FolderRuns(movies, _start, _end);
         _latestCtfIndex = -1;
         _hasWindowCtfResults = _hasWindowCtfEstimates = false;
         while (_indices.Count < _end) _indices.Add(_indices.Count);
@@ -264,6 +282,28 @@
             }
         }
         _projectionVersion++;
+    }
+
+    /// <summary>
+    /// Which folder each stretch of the window came from, once the session has movies from more than one. Folders acquired
+    /// at the same time interleave, so the window is cut into at most 400 equal parts, each drawn as its most common folder.
+    /// </summary>
+    private static FolderRun[] FolderRuns(IReadOnlyList<WarpMovie> movies, int start, int end)
+    {
+        if (end <= start || movies.All(m => m.Folder == movies[0].Folder)) return [];
+        int count = end - start, parts = Math.Min(count, 400);
+        var runs = new List<FolderRun>();
+        var tally = new Dictionary<int, int>();
+        for (int p = 0; p < parts; p++)
+        {
+            int from = start + (int)((long)count * p / parts), to = start + (int)((long)count * (p + 1) / parts);
+            tally.Clear();
+            for (int i = from; i < to; i++) tally[movies[i].Folder] = tally.GetValueOrDefault(movies[i].Folder) + 1;
+            int folder = tally.MaxBy(t => t.Value).Key;
+            if (runs.Count > 0 && runs[^1].Folder == folder) runs[^1] = runs[^1] with { Movies = runs[^1].Movies + to - from };
+            else runs.Add(new(folder, to - from));
+        }
+        return [.. runs];
     }
 
     private double FilterMinimum(int metric) => metric switch { Ctf => Session.MinCtf, Signal => Session.MinCtfSignal, Motion => Session.MinMotion, Ice => Session.MinIce, _ => Session.MinParticles };

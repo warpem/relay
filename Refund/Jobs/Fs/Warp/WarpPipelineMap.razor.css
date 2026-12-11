@@ -1,0 +1,33 @@
+/* The pipeline: stage cards in a row joined by the line, wrapping on narrow screens. Tokens come from the expanded view (.warp). */
+.pipeline-map { min-width: 0; }
+.section-intro { display: flex; align-items: center; flex-wrap: wrap; gap: var(--w-space-s); margin-bottom: var(--w-space-s); }
+.section-intro h2 { font-size: var(--w-text-l); font-weight: 600; }
+.spacer { flex: 1; }
+.muted { color: var(--w-muted); }
+.status-key { display: flex; flex-wrap: wrap; gap: var(--w-space-m); font-size: var(--w-text-s); color: var(--colorNeutralForeground2); }
+.status-key i { display: inline-block; width: 8px; height: 8px; margin-right: 4px; border-radius: 50%; vertical-align: middle; }
+.stages { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: var(--w-space-s); }
+.stage { position: relative; min-width: 0; }
+/* The line from one stage to the next. */
+.stage + .stage::before { content: ""; position: absolute; left: calc(-1 * var(--w-space-s)); top: 22px; width: var(--w-space-s); border-top: 2px solid var(--colorNeutralStroke2); }
+.stage-card {
+    display: flex; flex-direction: column; gap: 2px; width: 100%; height: 100%; min-width: 0; padding: var(--w-space-s); box-sizing: border-box;
+    border: 1px solid var(--w-rule); border-radius: var(--borderRadiusMedium); background: var(--w-surface); color: inherit; font: inherit; text-align: left; cursor: pointer;
+}
+.stage-card:hover:not(:disabled) { background: var(--colorSubtleBackgroundHover); }
+.stage-card:focus-visible { outline: 2px solid var(--colorStrokeFocus2); outline-offset: 1px; }
+.stage-card:disabled { cursor: default; }
+.stage.off .stage-card { border-style: dashed; }
+.stage.off .stage-name { color: var(--w-muted); }
+.stage-name { font-weight: 600; }
+.stage-figure { font-size: var(--w-text-s); color: var(--colorNeutralForeground2); }
+.stage-figure b { font-size: var(--w-text); color: var(--colorNeutralForeground1); }
+.stage-bar { display: flex; height: 6px; margin: 2px 0; overflow: hidden; border-radius: 3px; background: var(--colorNeutralBackground3); }
+.stage-bar i { min-width: 2px; }
+.stage-line { font-size: var(--w-text-s); line-height: 16px; color: var(--colorNeutralForeground2); overflow-wrap: anywhere; }
+.stage-line.issue { color: var(--w-bad); }
+
+@container (max-width: 900px) {
+    .stages { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); }
+    .stage + .stage::before { display: none; }
+}

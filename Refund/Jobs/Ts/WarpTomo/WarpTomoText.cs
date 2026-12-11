@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.RegularExpressions;
 using Refund.Jobs.LiveSession;
 using Refund.Services.WarpTomo;
+using Refund.Services.LiveSession;
 
 namespace Refund.Jobs.Ts.WarpTomo;
 
@@ -26,50 +27,31 @@ public static class WarpTomoText
     ];
 
     /// <summary>Lower-case wording for chips and tooltips: "held at the checkpoint", "done with warning".</summary>
-    public static string Label(WarpTomoStageStatus status) => status switch
+    public static string Label(StageStatus status) => status switch
     {
-        WarpTomoStageStatus.Off => "off",
-        WarpTomoStageStatus.Waiting => "waiting",
-        WarpTomoStageStatus.Held => "held at the checkpoint",
-        WarpTomoStageStatus.Queued => "queued",
-        WarpTomoStageStatus.Running => "running",
-        WarpTomoStageStatus.Done => "done",
-        WarpTomoStageStatus.DoneWithWarning => "done with warning",
-        WarpTomoStageStatus.Outdated => "outdated",
-        WarpTomoStageStatus.Failed => "failed",
-        WarpTomoStageStatus.Blocked => "waiting · upstream failed",
+        StageStatus.Off => "off",
+        StageStatus.Waiting => "waiting",
+        StageStatus.Held => "held at the checkpoint",
+        StageStatus.Queued => "queued",
+        StageStatus.Running => "running",
+        StageStatus.Done => "done",
+        StageStatus.DoneWithWarning => "done with warning",
+        StageStatus.Outdated => "outdated",
+        StageStatus.Failed => "failed",
+        StageStatus.Blocked => "waiting · upstream failed",
         _ => status.ToString()
     };
 
-    /// <summary>The status's colour; waiting, queued and running use Relay's tokens so they follow the theme. Waiting on a failed stage is a ring in the failed colour.</summary>
-    public static string Color(WarpTomoStageStatus status) => status switch
-    {
-        WarpTomoStageStatus.Waiting => "var(--colorNeutralStroke1)",
-        WarpTomoStageStatus.Blocked => "#d94a4a",
-        WarpTomoStageStatus.Held => "#9aa0a6",
-        WarpTomoStageStatus.Queued or WarpTomoStageStatus.Running => "var(--colorBrandBackground)",
-        WarpTomoStageStatus.Done => "#a0d598",
-        WarpTomoStageStatus.DoneWithWarning => "#dca477",
-        WarpTomoStageStatus.Outdated => "#f6d282",
-        WarpTomoStageStatus.Failed => "#d94a4a",
-        _ => "transparent"
-    };
-
-    /// <summary>Drawn as a hollow ring rather than a filled dot: not started yet.</summary>
-    public static bool IsRing(WarpTomoStageStatus status) => status is WarpTomoStageStatus.Waiting or WarpTomoStageStatus.Queued or WarpTomoStageStatus.Blocked;
-
-    public static bool IsDone(WarpTomoStageStatus status) => status is WarpTomoStageStatus.Done or WarpTomoStageStatus.DoneWithWarning;
-
     public static string Name(string step) => WarpTomoSession.Steps.FirstOrDefault(s => s.Key == step)?.Name ?? step;
 
-    public static WarpTomoStageStatus Status(WarpTomoSeries series, string step) => series.Steps.GetValueOrDefault(step, WarpTomoStageStatus.Off);
+    public static StageStatus Status(WarpTomoSeries series, string step) => series.Steps.GetValueOrDefault(step, StageStatus.Off);
 
     /// <summary>One series' step in its own words: an excluded series' export is "excluded".</summary>
     public static string Word(WarpTomoSeries series, string step)
     {
         var status = Status(series, step);
-        if (step == "export" && status == WarpTomoStageStatus.Off && series.Excluded) return "excluded";
-        if (step == "export" && status == WarpTomoStageStatus.Waiting && series.ExportReason.Length > 0) return series.ExportReason;
+        if (step == "export" && status == StageStatus.Off && series.Excluded) return "excluded";
+        if (step == "export" && status == StageStatus.Waiting && series.ExportReason.Length > 0) return series.ExportReason;
         return Label(status);
     }
 
@@ -84,13 +66,13 @@ public static class WarpTomoText
         s.ImportedFingerprint != null && !s.Acquiring ? (s.UsedTilts, s.Tilts.Count) : (s.Tilts.Count, null);
 
     /// <summary>Why a reading is not current, or null when it is: its step is outdated, held with the old result kept, or made anew.</summary>
-    public static string StaleNote(WarpTomoStageStatus status) => status switch
+    public static string StaleNote(StageStatus status) => status switch
     {
-        WarpTomoStageStatus.Held => "kept from before; replaced once the checkpoint settles",
-        WarpTomoStageStatus.Outdated => "outdated · replaced once made anew",
-        WarpTomoStageStatus.Queued or WarpTomoStageStatus.Running => "from before · replaced once made anew",
-        WarpTomoStageStatus.Failed => "from before · the stage failed since",
-        WarpTomoStageStatus.Blocked => "from before · an upstream stage failed",
+        StageStatus.Held => "kept from before; replaced once the checkpoint settles",
+        StageStatus.Outdated => "outdated · replaced once made anew",
+        StageStatus.Queued or StageStatus.Running => "from before · replaced once made anew",
+        StageStatus.Failed => "from before · the stage failed since",
+        StageStatus.Blocked => "from before · an upstream stage failed",
         _ => null
     };
 
@@ -130,21 +112,21 @@ public static class WarpTomoText
         .FirstOrDefault(r => r.Run.Outcome == WarpTomoRunOutcome.Failed && r.Run.Stages.Any(x => WarpTomoSession.StepOf(x) == step))?.Attempt ?? 0;
 
     /// <summary>Where a series is: its first step without a current result in pipeline order, or processed; an excluded series says so first.</summary>
-    public static (WarpTomoStageStatus Status, string Text) Where(WarpTomoSeries s)
+    public static (StageStatus Status, string Text) Where(WarpTomoSeries s)
     {
         var (status, text) = Progress(s);
         return (status, s.Excluded ? $"excluded · {text}" : text);
     }
-    private static (WarpTomoStageStatus Status, string Text) Progress(WarpTomoSeries s)
+    private static (StageStatus Status, string Text) Progress(WarpTomoSeries s)
     {
         foreach (var step in WarpTomoSession.Steps)
         {
             var status = Status(s, step.Key);
-            if (status == WarpTomoStageStatus.Off || IsDone(status)) continue;
+            if (status == StageStatus.Off || StageStatusLook.IsDone(status)) continue;
             if (step.Key == "tilts" && s.Acquiring) return (status, "acquiring");
             return (status, $"{step.Name} {Word(s, step.Key)}");
         }
-        return (WarpTomoStageStatus.Done, "processed");
+        return (StageStatus.Done, "processed");
     }
 
     public sealed record NamedFilter(string Id, string Label, string Title, string Color = null);
@@ -199,11 +181,11 @@ public static class WarpTomoText
         if (filter.StartsWith("stage:", StringComparison.Ordinal))
         {
             var parts = filter.Split(':');
-            return parts.Length < 3 || Enum.TryParse<WarpTomoStageStatus>(parts[2], out var status) && Status(s, parts[1]) == status;
+            return parts.Length < 3 || Enum.TryParse<StageStatus>(parts[2], out var status) && Status(s, parts[1]) == status;
         }
         return filter switch
         {
-            "attention" => !s.Excluded && (s.Steps.Values.Any(v => v is WarpTomoStageStatus.Failed or WarpTomoStageStatus.DoneWithWarning) || s.AwaitsMovies),
+            "attention" => !s.Excluded && (s.Steps.Values.Any(v => v is StageStatus.Failed or StageStatus.DoneWithWarning) || s.AwaitsMovies),
             "growing" => s.Growing,
             "held" => s.HeldAtCheckpoint,
             "failed" => s.FailedStep != null,
@@ -222,7 +204,7 @@ public static class WarpTomoText
         if (filter.StartsWith("stage:", StringComparison.Ordinal))
         {
             var parts = filter.Split(':');
-            return parts.Length >= 3 && Enum.TryParse<WarpTomoStageStatus>(parts[2], out var status) ? $"{Name(parts[1])} {Label(status)}" : Name(parts[1]);
+            return parts.Length >= 3 && Enum.TryParse<StageStatus>(parts[2], out var status) ? $"{Name(parts[1])} {Label(status)}" : Name(parts[1]);
         }
         return NamedFilters.FirstOrDefault(f => f.Id == filter)?.Label ?? filter;
     }

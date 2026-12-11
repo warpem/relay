@@ -44,9 +44,9 @@ public sealed partial class WarpTomoMockWorkerTests
         using var image = new Image(slices, new int3(n, n, depth)); image.WriteMRC(path, pixelAngstrom, true);
     }
 
-    static WarpTomoStageStatus? StageOf(Fixture f, string series, string stage) =>
+    static StageStatus? StageOf(Fixture f, string series, string stage) =>
         f.Session.Series.FirstOrDefault(s => s.Name == series)?.Stages.GetValueOrDefault(stage);
-    static bool Matched(WarpTomoSeries s) => s.State == WarpTomoSeriesState.Imported && s.Stages.GetValueOrDefault("match") == WarpTomoStageStatus.Done;
+    static bool Matched(WarpTomoSeries s) => s.State == WarpTomoSeriesState.Imported && s.Stages.GetValueOrDefault("match") == StageStatus.Done;
     /// <summary>Every series is matched and counted in the histograms.</summary>
     static bool AllMatched(Fixture f, int count) => f.Session.Series.Count(Matched) == count && f.Session.Picking.Tomograms == count;
     static WarpTomoSession.PickValues Picks(WarpTomoSeries s) => WarpTomoSession.ReadPicks(s.MatchTablePath, MatchDepthAngstrom);
@@ -247,7 +247,7 @@ public sealed partial class WarpTomoMockWorkerTests
         foreach (string name in first) f.WriteSeries(name);
         await f.StartAsync(heavy: true);
         await f.UntilAsync(() => f.Session.Series.Count == 4 && f.Session.Series.All(Finished), 180);
-        Assert.All(f.Session.Series, s => Assert.Equal(WarpTomoStageStatus.Off, s.Stages["match"]));
+        Assert.All(f.Session.Series, s => Assert.Equal(StageStatus.Off, s.Stages["match"]));
         await f.StopAsync();
 
         // Turned on, matching runs for the four series and redoes nothing. Without a Heavy worker, the four matchings fill
@@ -258,9 +258,9 @@ public sealed partial class WarpTomoMockWorkerTests
         f.WriteSeries("E");
         await f.StartAsync();
         var queue = new TaskQueue(new QueueLayout(f.Identity.LaneQueue("heavy")));
-        await f.UntilAsync(() => StageOf(f, "E", "miss") is WarpTomoStageStatus.Queued or WarpTomoStageStatus.Running && first.All(name => StageOf(f, name, "match") is WarpTomoStageStatus.Queued or WarpTomoStageStatus.Running), 120);
+        await f.UntilAsync(() => StageOf(f, "E", "miss") is StageStatus.Queued or StageStatus.Running && first.All(name => StageOf(f, name, "match") is StageStatus.Queued or StageStatus.Running), 120);
         Assert.Equal(5, queue.Summary().Pending);
-        Assert.Equal(WarpTomoStageStatus.Waiting, Named(f, "E").Stages["match"]);
+        Assert.Equal(StageStatus.Waiting, Named(f, "E").Stages["match"]);
         var next = queue.PeekOne()!;
         Assert.Equal("miss", next.Stage);
         Assert.Contains("-E-miss-", next.TaskId);
@@ -293,9 +293,9 @@ public sealed partial class WarpTomoMockWorkerTests
 
         f.WriteSeries("A");
         await f.StartAsync(heavy: true);
-        await f.UntilAsync(() => f.Session.Template.Problem.Length > 0 && StageOf(f, "A", "ctf") == WarpTomoStageStatus.Done, 120);
+        await f.UntilAsync(() => f.Session.Template.Problem.Length > 0 && StageOf(f, "A", "ctf") == StageStatus.Done, 120);
         Assert.Equal("The template EMD-0077 cannot be prepared: EMDB is not reachable.", f.Session.Template.Problem);
-        Assert.Equal(WarpTomoStageStatus.Held, Named(f, "A").Stages["match"]);
+        Assert.Equal(StageStatus.Held, Named(f, "A").Stages["match"]);
         await f.PassesAsync();
         Assert.Equal(1, emdb.Downloads);
         Later();
@@ -359,7 +359,7 @@ public sealed partial class WarpTomoMockWorkerTests
         await ProblemAsync("The template J5 · Maps 2 could not be looked up: The model is busy.");
         busy = false;
         await ProblemAsync("J5 has not finished.");
-        Assert.Equal(WarpTomoStageStatus.Held, Named(f, "A").Stages["match"]);
+        Assert.Equal(StageStatus.Held, Named(f, "A").Stages["match"]);
         output = Path.Combine("J5", "class2.mrc");
         await f.UntilAsync(() => AllMatched(f, 1), 60);
         template = f.Session.Template.Template!;
@@ -373,7 +373,7 @@ public sealed partial class WarpTomoMockWorkerTests
         f.Session.Apply(f.Session.Settings with { TemplateMatching = FileTemplate() });
         await f.StartAsync(heavy: true);
         await ProblemAsync($"The template {path} cannot be read.");
-        Assert.Equal(WarpTomoStageStatus.Held, Named(f, "A").Stages["match"]);
+        Assert.Equal(StageStatus.Held, Named(f, "A").Stages["match"]);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!); File.WriteAllText(path, "not a map");
         await f.UntilAsync(() => f.Session.Template.Problem.StartsWith($"The template {path} cannot be prepared", StringComparison.Ordinal));
         WriteTemplate(path, 5, depth: 8);
@@ -386,7 +386,7 @@ public sealed partial class WarpTomoMockWorkerTests
         // Before a Heavy worker takes it, the matching asks for the template at the pixel size set.
         await f.StartAsync();
         var queue = new TaskQueue(new QueueLayout(f.Identity.LaneQueue("heavy")));
-        await f.UntilAsync(() => StageOf(f, "A", "match") is WarpTomoStageStatus.Queued or WarpTomoStageStatus.Running, 60);
+        await f.UntilAsync(() => StageOf(f, "A", "match") is StageStatus.Queued or StageStatus.Running, 60);
         var command = queue.PeekOne()!.Main.Single(c => c.Name == WorkerCommandNames.TomoMatch);
         Assert.Equal((6m, path), (((ProcessingOptionsTomoFullMatch)command.Content[1]).TemplatePixel, (string)command.Content[2]));
         f.StartHeavyWorker();
@@ -469,12 +469,12 @@ public sealed partial class WarpTomoMockWorkerTests
         WriteTemplate(Path.Combine(f.Root, TemplateFile), 5);
         f.WriteSeries("good"); f.WriteSeries("broken");
         await f.StartAsync(failCommand: WorkerCommandNames.TomoMatch, failPath: "broken", heavy: true);
-        await f.UntilAsync(() => f.Session.Series.Count == 2 && Matched(Named(f, "good")) && Named(f, "broken").Stages.GetValueOrDefault("match") == WarpTomoStageStatus.Failed, 120);
+        await f.UntilAsync(() => f.Session.Series.Count == 2 && Matched(Named(f, "good")) && Named(f, "broken").Stages.GetValueOrDefault("match") == StageStatus.Failed, 120);
         var broken = Named(f, "broken");
         Assert.Equal("match", broken.MatchFailure!.Stage);
         Assert.Contains("mock", broken.MatchFailure.Error, StringComparison.OrdinalIgnoreCase);
         Assert.Null(broken.StageFailure);
-        Assert.All(["stack", "align", "ctf", "reconstruct", "thumbnail"], stage => Assert.Equal(WarpTomoStageStatus.Done, broken.Stages[stage]));
+        Assert.All(["stack", "align", "ctf", "reconstruct", "thumbnail"], stage => Assert.Equal(StageStatus.Done, broken.Stages[stage]));
         Assert.Equal(("", null), (broken.MatchTablePath, broken.Picks));
         Assert.Equal(1, f.Session.Picking.Tomograms);
         AssertHistogramsAreARecount(f);

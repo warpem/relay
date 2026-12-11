@@ -39,32 +39,38 @@ public sealed class WarpExpandedViewTests
         var type = typeof(WarpSettings).GetProperty(property)!.PropertyType;
         object typed = Convert.ChangeType(value, type, CultureInfo.InvariantCulture);
 
-        await h.CallAsync(h.Setup!, "SetProperty", property, typed);
-        Assert.Contains("Unsaved changes", await h.HtmlAsync());
+        await h.CallAsync(h.Setup!, "Edit", property, typed);
+        string drafted = await h.HtmlAsync();
+        Assert.Contains("1 unapplied change", drafted);
+        Assert.Contains("class=\"tab-draft\"", drafted);
+        // A session without movies starts with its draft.
+        Assert.Contains("Apply and start", drafted);
 
-        await h.CallAsync(h.View, "ApplySettings");
+        await h.Manager.ApplyWarpDraft(h.User, h.Job, h.Session.Setup.DraftVersion);
+        await h.CallAsync(h.View, "StateHasChanged");
         Assert.Equal(typed, typeof(WarpSettings).GetProperty(property)!.GetValue(h.Session.Settings));
         string html = await h.HtmlAsync();
-        Assert.Contains("All settings applied", html);
-        Assert.DoesNotContain("Unsaved changes", html);
-        Assert.DoesNotContain("unsaved-dot", html);
+        // Settings applied before any movie arrived are not a change to look back on.
+        Assert.Equal("All settings applied", Regex.Replace(Regex.Replace(Regex.Match(html, "id=\"changes-clean\"[^>]*>(.*?)</span>", RegexOptions.Singleline).Groups[1].Value, "<[^>]+>", ""), "\\s+", " ").Trim());
+        Assert.DoesNotContain("unapplied change", html);
+        Assert.DoesNotContain("tab-draft", html);
         var start = StartButton(html);
         Assert.False(start.Disabled, start.Title);
     }
 
+    // Score bounds apply at once, also while processing runs; they never wait for a stop.
     [Fact]
-    public async Task UnappliedParticleBoundsBlockStart()
+    public async Task ParticleBoundsApplyWhileProcessingRuns()
     {
         await using var h = await Harness.CreateAsync();
         await h.OpenAsync();
-        Assert.False(StartButton(await h.HtmlAsync()).Disabled);
-
+        await h.Manager.StartLiveSession(h.User, h.Job);
+        await h.CallAsync(h.View, "JobUpdated");
         SetField(h.View, "_bounds", new WarpParticleBounds(.5, 1, 0, null));
-        await h.CallAsync(h.View, "StateHasChanged");
-
-        var start = StartButton(await h.HtmlAsync());
-        Assert.Equal("Apply or revert the particle score bounds in Inspect picking first", start.Title);
-        Assert.True(start.Disabled);
+        await h.CallAsync(h.View, "ApplyBounds");
+        Assert.Null(Field<string>(h.View, "_boundsError"));
+        Assert.Equal(new WarpParticleBounds(.5, 1, 0, null), h.Session.Settings.ParticleBounds);
+        await h.Manager.StopLiveSession(h.User, h.Job);
     }
 
     // A click on the board's card opens the view before the browser's location reaches the job's page.
@@ -75,7 +81,7 @@ public sealed class WarpExpandedViewTests
         await h.OpenAsync();
         await h.Dispatch(() => { h.Navigation.NavigateTo(h.Relay.Path); return Task.CompletedTask; });
         await h.CallAsync(h.View, "StateHasChanged");
-        Assert.Equal($"https://relay.test{h.Relay.Path}?view=Setup", h.Navigation.Uri);
+        Assert.Equal($"https://relay.test{h.Relay.Path}?view=Setup&page=Summary", h.Navigation.Uri);
 
         await h.CallAsync(h.View, "ChangeView", "Movies");
         await h.CallAsync(h.View, "WriteLocation");
@@ -96,6 +102,7 @@ public sealed class WarpExpandedViewTests
         Assert.Equal(1, session.TrainingMoviesReady);
 
         await h.OpenAsync();
+        await h.OpenSetupAsync(WarpSetupPage.Denoising);
         string html = await h.HtmlAsync();
         Assert.Contains("Collecting training data: 1 of 2 movies", html);
         var train = Button(html, "Train now");
@@ -148,6 +155,29 @@ public sealed class WarpExpandedViewTests
         Assert.Contains($"Processing stopped: The file '{processing}' already exists.", System.Net.WebUtility.HtmlDecode(html));
     }
 
+    // The trends show which folder each stretch of movies came from, once there is more than one.
+    [Fact]
+    public async Task TrendsShowWhichFolderEachStretchOfMoviesCameFrom()
+    {
+        await using (var one = await Harness.CreateAsync())
+        {
+            var single = one.Manager.WarpSessions.GetOrCreate(one.Job.Identity, one.Job.Settings);
+            for (int i = 0; i < 5; i++) AddCtfMovie(single, i);
+            typeof(WarpSession).GetMethod("Publish", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(single, null);
+            await one.OpenAsync();
+            string html = await one.HtmlAsync();
+            Assert.Contains("session-trends", html);
+            Assert.DoesNotContain("folder-band", html);
+        }
+        await using var two = await Harness.CreateAsync();
+        var session = two.Manager.WarpSessions.GetOrCreate(two.Job.Identity, two.Job.Settings);
+        for (int i = 0; i < 5; i++) AddCtfMovie(session, i).Folder = i < 3 ? 1 : 2;
+        typeof(WarpSession).GetMethod("Publish", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(session, null);
+        await two.OpenAsync();
+        var runs = Regex.Matches(await two.HtmlAsync(), "class=\"folder-run\" style=\"flex-grow:(\\d+);[^\"]*\"[^>]*>(\\d+)<").Select(m => (m.Groups[2].Value, m.Groups[1].Value));
+        Assert.Equal([("1", "3"), ("2", "2")], runs);
+    }
+
     // A dropped model (its inputs changed) is replaced by the next one, not the first.
     [Fact]
     public async Task ForgottenModelIsReplacedByTheNextOne()
@@ -158,6 +188,7 @@ public sealed class WarpExpandedViewTests
         session.SetDisposition([0], WarpDisposition.Auto);
         Assert.Equal(1, session.AwaitingDenoiser);
         await h.OpenAsync();
+        await h.OpenSetupAsync(WarpSetupPage.Denoising);
         string html = await h.HtmlAsync();
         Assert.Contains("until the first model is trained", html);
         Assert.Contains("The first model is", html);
@@ -241,7 +272,7 @@ public sealed class WarpExpandedViewTests
     {
         await using var h = await Harness.CreateAsync();
         await h.OpenAsync();
-        Assert.DoesNotContain("Workers", await h.HtmlAsync());
+        Assert.DoesNotContain("submitted", await h.HtmlAsync());
 
         var job = Field<WarpJob>(h.Job, "_job");
         job.Status = JobStatus.Running;
@@ -343,31 +374,52 @@ public sealed class WarpExpandedViewTests
         Assert.DoesNotContain("Processing stopped:", html);
     }
 
-    // The worker applies the camera orientation to the defect map as well as the gain reference, but EER movies are read
-    // without the defect map (Warp's EER loader takes only the gain), which Setup says.
+    // The worker applies the camera orientation to the gain references and to the defect map, but EER movies are read
+    // without the defect map (Warp's EER loader takes only the gain): Setup offers the orientation wherever one is used.
     [Theory]
-    [InlineData(true, false, "*.tif", "Flip gain Y")]
-    [InlineData(false, true, "*.tif", "Flip defect map Y")]
-    [InlineData(true, true, "*.tif", "Flip gain and defect map Y")]
-    [InlineData(false, false, "*.tif", null)]
-    [InlineData(true, true, "FoilHole*_EER.EER", "Flip gain Y")]
-    [InlineData(true, false, "*.eer", "Flip gain Y")]
-    [InlineData(false, true, "*.eer", null)]
-    public async Task CameraOrientationIsSetWhereverAReferenceIsUsed(bool gain, bool defects, string pattern, string? label)
+    [InlineData(true, false, "*.tif", true)]
+    [InlineData(false, true, "*.tif", true)]
+    [InlineData(false, false, "*.tif", false)]
+    [InlineData(true, true, "FoilHole*_EER.EER", true)]
+    [InlineData(false, true, "*.eer", false)]
+    public async Task CameraOrientationIsSetWhereverAReferenceIsUsed(bool gain, bool defects, string pattern, bool shown)
     {
         await using var h = await Harness.CreateAsync();
         await h.OpenAsync();
-        await h.CallAsync(h.Setup!, "SetProperty", nameof(WarpSettings.InputPattern), pattern);
-        await h.CallAsync(h.Setup!, "SetProperty", nameof(WarpSettings.CorrectGain), gain);
-        await h.CallAsync(h.Setup!, "SetProperty", nameof(WarpSettings.CorrectDefects), defects);
-        await h.CallAsync(h.Setup!, "SetProperty", nameof(WarpSettings.GainFlipY), true);
+        await h.OpenSetupAsync(WarpSetupPage.Input);
+        await h.CallAsync(h.Setup!, "EditFolder", 1, new Func<WarpInputFolder, WarpInputFolder>(f => f with { Pattern = pattern }));
+        await h.CallAsync(h.Setup!, "Edit", nameof(WarpSettings.CorrectGain), gain);
+        await h.CallAsync(h.Setup!, "Edit", nameof(WarpSettings.CorrectDefects), defects);
         string html = await h.HtmlAsync();
-        Assert.Equal(defects && pattern.EndsWith("eer", StringComparison.OrdinalIgnoreCase), html.Contains("EER movies are not defect-corrected"));
-        var row = Regex.Match(html, "<div class=\"setting-row boolean-setting[^\"]*\" data-setting=\"GainFlipY\">.*?</fluent-switch>", RegexOptions.Singleline);
-        Assert.Equal(label != null, row.Success);
-        if (label == null) return;
-        Assert.DoesNotMatch("<fluent-switch[^>]*\\sdisabled", row.Value);
-        Assert.Contains(label, row.Value);
+        Assert.Equal(shown, html.Contains("id=\"setting-GainFlipY-row\""));
+        // EER movies alone are never defect-corrected, so the defect switch is not offered for them.
+        Assert.Equal(!pattern.EndsWith("eer", StringComparison.OrdinalIgnoreCase), html.Contains("id=\"setting-CorrectDefects-row\""));
+        // The gain reference is chosen per folder.
+        Assert.Equal(gain, html.Contains("Gain reference</th>"));
+    }
+
+    // Several folders: each row says what its discovery found, and a folder with movies is removed rather than deleted.
+    [Fact]
+    public async Task FolderRowsShowWhatEachFolderFound()
+    {
+        await using var h = await Harness.CreateAsync();
+        var session = h.Manager.WarpSessions.GetOrCreate(h.Job.Identity, h.Job.Settings);
+        string second = Path.Combine(h.Root, "second");Directory.CreateDirectory(second);
+        await h.Manager.ApplyWarpSettings(h.User, h.Job, session.Settings with { Folders = [session.Settings.Folders[0], new() { Number = 2, Path = second }] });
+        AddCtfMovie(session, 0).Folder = 2;
+        typeof(WarpSession).GetMethod("Publish", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(session, null);
+        await h.OpenAsync();
+        await h.OpenSetupAsync(WarpSetupPage.Input);
+        string html = await h.HtmlAsync();
+        Assert.Contains("data-folder=\"2\"", html);
+        Assert.Contains("1 movie", Regex.Match(html, "<tr class=\"folder-meta[^\"]*\" data-folder=\"2\"[^>]*>.*?</tr>", RegexOptions.Singleline).Value);
+
+        await h.CallAsync(h.Setup!, "RemoveFolder", 2, 1);
+        Assert.True(h.Session.Setup.Draft!.Folders.Single(f => f.Number == 2).Removed);
+        // A new folder takes the next number, never one given before.
+        await h.CallAsync(h.Setup!, "AddFolder", h.Session.Setup.Draft);
+        Assert.Equal([1, 2, 3], h.Session.Setup.Draft!.Folders.Select(f => f.Number));
+        Assert.Contains("folder 3 added", await h.HtmlAsync());
     }
 
     // Picker coordinates count rows from the average's first, which its PNG thumbnail (Image.WritePNG) puts at the bottom.
@@ -378,7 +430,7 @@ public sealed class WarpExpandedViewTests
         var export = (ReadOnlyWarpExportJob)await h.Manager.CreateJob(h.User, h.Relay.View, new WarpParticlesExportJob().TypeGuid);
         var job = Field<WarpExportJob>(export, "_job");
         job.Manifest = new WarpExportManifest("particles.star", true, 1, 1, new WarpSettings { Diameter = 40, TargetPixelSize = 2 }, "", DateTime.UtcNow,
-            "processed_items.json", true, "", "", new(), "movies.txt", new(false, 1, 0));
+            "processed_items.json", true, "", "", new(), "movies.txt", new(false, 1, 0), "*.eer", "", false);
         job.Status = JobStatus.Finished;
         Directory.CreateDirectory(Path.GetDirectoryName(export.CardPath)!);
         File.WriteAllText(export.CardPath, System.Text.Json.JsonSerializer.Serialize(new WarpExportCard(1, 1, null, null, null, null,
@@ -479,7 +531,7 @@ public sealed class WarpExpandedViewTests
         Assert.Equal("Fix the Setup settings first: " + WarpSession.ValidateSettings(valid with { DefocusMin = -1 }), Field<string>(h.View, "_boundsError"));
 
         // Saved settings rejected only by a check after the bounds' (EER skips) do not take the blame for bad bounds.
-        var eer = valid with { InputPattern = "*.eer", EerGrouping = 10, SkipFirst = 5, SkipLast = 5 };
+        var eer = valid.In(pattern: "*.eer") with { EerGrouping = 10, SkipFirst = 5, SkipLast = 5 };
         Assert.NotNull(WarpSession.ValidateSettings(eer));
         typeof(WarpSession).GetProperty(nameof(WarpSession.Settings))!.SetValue(h.Session, eer);
         SetField(h.View, "_bounds", new WarpParticleBounds(.6, .5, 0, null));
@@ -489,24 +541,23 @@ public sealed class WarpExpandedViewTests
 
     // Setup offers only what validation accepts: underfocus from 0, at most 128 EER groups; EER skips count groups.
     [Theory]
-    [InlineData("*.eer", "groups")]
-    [InlineData("*.tif", "frames")]
-    public async Task SetupFieldsFollowWhatValidationAccepts(string pattern, string skipUnit)
+    [InlineData("*.eer", true)]
+    [InlineData("*.tif", false)]
+    public async Task SetupFieldsFollowWhatValidationAccepts(string pattern, bool eer)
     {
         await using var h = await Harness.CreateAsync();
+        await h.Manager.ApplyWarpSettings(h.User, h.Job, h.Job.Settings.In(pattern: pattern));
         await h.OpenAsync();
-        SetField(h.Setup!, "_advanced", true);
-        await h.CallAsync(h.Setup!, "SetProperty", nameof(WarpSettings.InputPattern), pattern);
-        string html = await h.HtmlAsync();
-        string Row(string property) => Regex.Match(html, $"<div class=\"setting-row[^\"]*\" data-setting=\"{property}\">.*?(?=<div class=\"setting-row|<div class=\"advanced-label|</div>\\s*</section>)", RegexOptions.Singleline).Value;
+        Field<WarpSetupTab.ViewState>(h.View, "_setupState").Advanced = true;
+        async Task<string> Html(string page) { await h.OpenSetupAsync(Enum.Parse<WarpSetupPage>(page)); return await h.HtmlAsync(); }
         // The number fields hand their limits to the browser's step buttons and checks, not to the HTML.
         UiFieldBase Described(string property) => h.Created.OfType<UiFieldViewBase>().Select(v => v.FieldDescription).Last(d => d?.CliName == property);
+        await Html("Ctf");
         Assert.Equal((0m, 0m), (((UiDecimal)Described("DefocusMin")).Min, ((UiDecimal)Described("DefocusMax")).Min));
-        Assert.Equal(128, ((UiInt)Described("EerGrouping")).Max);
-        foreach (string skip in new[] { "SkipFirst", "SkipLast" })
-            Assert.Contains($"<span class=\"setting-unit\">{skipUnit}</span>", Row(skip));
+        Assert.Equal(eer, (await Html("Microscope")).Contains("id=\"setting-EerGrouping-row\""));
+        if (eer) Assert.Equal(128, ((UiInt)Described("EerGrouping")).Max);
         // The note states the rule validation enforces: denoising needs two groups left, for its training halves.
-        Assert.Equal(skipUnit == "groups", Row("SkipLast").Contains($"Skips together must leave at least {(h.Session.Settings.Denoise ? 2 : 1)} of the {h.Session.Settings.EerGrouping:N0} EER frame groups"));
+        Assert.Equal(eer, (await Html("Motion")).Contains($"Together the skips leave at least {(h.Session.Settings.Denoise ? 2 : 1)} of the {h.Session.Settings.EerGrouping:N0} EER frame groups"));
     }
 
     // The Exports tab renders the counts the last refresh took, not a walk over every movie under the session lock.
@@ -602,8 +653,9 @@ public sealed class WarpExpandedViewTests
     private static WarpMovie AddCtfMovie(WarpSession session, int index)
     {
         var movie = new WarpMovie { Index = index, Id = $"{index}", Name = $"{index}.eer", Done = WarpStage.Motion | WarpStage.Ctf,
-            Completed = Field<Dictionary<string, ulong>>(session, "_stageKeys").Where(k => k.Key is "motion" or "average" or "junk" or "ctf").ToDictionary() };
+            Completed = WarpTestSettings.StageKeysOf(session).Where(k => k.Key is "motion" or "average" or "junk" or "ctf").ToDictionary() };
         Field<List<WarpMovie>>(session, "_movies").Add(movie);
+        Field<HashSet<int>>(session, "_changedRows").Add(index);
         return movie;
     }
 
@@ -647,7 +699,7 @@ public sealed class WarpExpandedViewTests
         public ReadOnlyUser User => _f.User;
         public ReadOnlyWarpJob Job => _f.Job;
         public WarpExpandedView View => _activator.View!;
-        public WarpSetup? Setup => _activator.Setup;
+        public WarpSetupTab? Setup => _activator.Setup;
         /// <summary>Every component created since the list was last cleared.</summary>
         public List<IComponent> Created => _activator.Created;
         public RelaySession Relay { get; private set; } = null!;
@@ -660,7 +712,8 @@ public sealed class WarpExpandedViewTests
         public static async Task<Harness> CreateAsync(bool execute = false, bool fromBoard = false)
         {
             var h = new Harness { _f = await WarpFacade.Create(execute) };
-            await h.Manager.ApplyWarpSettings(h.User, h.Job, new WarpSettings { InputPath = h.Root, TrainCount = 4 });
+            await h.Manager.ApplyWarpSettings(h.User, h.Job, new WarpSettings { TrainCount = 4 }.In(path: h.Root));
+            await h.Manager.ConfigureLiveSessionWorkers(h.User, h.Job, h._f.Queue.Id, 1, 1, 8);
 
             var session = h.Relay = new RelaySession(null!, null!, null!, h.Manager, null!);
             foreach (var (name, value) in new (string, object?)[] { ("User", h.User), ("ProjectId", h.Job.Space.Project.Id), ("SpaceId", h.Job.Space.Id), ("ViewId", h._f.View.Id), ("JobId", h.Job.Id) })
@@ -697,7 +750,7 @@ public sealed class WarpExpandedViewTests
 
         public Task OpenAsync() => _renderer.Dispatcher.InvokeAsync(async () =>
         {
-            _root = await _renderer.RenderComponentAsync<WarpExpandedView>();
+            _root = await _renderer.RenderComponentAsync<ViewHost>();
             await _root.Value.QuiescenceTask;
         });
 
@@ -720,6 +773,13 @@ public sealed class WarpExpandedViewTests
             });
 
         public Task<string> HtmlAsync() => _renderer.Dispatcher.InvokeAsync(() => _root!.Value.ToHtmlString());
+
+        /// <summary>Opens a Setup page, as a link to it does, and renders the view.</summary>
+        public async Task OpenSetupAsync(WarpSetupPage page)
+        {
+            await CallAsync(View, "OpenSetup", page);
+            await CallAsync(View, "StateHasChanged");
+        }
 
         public Task Dispatch(Func<Task> work) => _renderer.Dispatcher.InvokeAsync(work);
 
@@ -745,18 +805,30 @@ public sealed class WarpExpandedViewTests
         }
     }
 
+    /// <summary>The view as Relay's layout hosts it, beside the provider its fields' tooltips render through.</summary>
+    private sealed class ViewHost : ComponentBase
+    {
+        protected override void BuildRenderTree(Microsoft.AspNetCore.Components.Rendering.RenderTreeBuilder builder)
+        {
+            builder.OpenComponent<FluentTooltipProvider>(0);
+            builder.CloseComponent();
+            builder.OpenComponent<WarpExpandedView>(1);
+            builder.CloseComponent();
+        }
+    }
+
     private sealed class RecordingActivator : IComponentActivator
     {
         public IServiceProvider Services { get; set; } = null!;
         public WarpExpandedView? View { get; private set; }
-        public WarpSetup? Setup { get; private set; }
+        public WarpSetupTab? Setup { get; private set; }
         public List<IComponent> Created { get; } = [];
         public IComponent CreateInstance(Type type)
         {
             var component = (IComponent)ActivatorUtilities.CreateInstance(Services, type);
             Created.Add(component);
             if (component is WarpExpandedView view) View = view;
-            if (component is WarpSetup setup) Setup = setup;
+            if (component is WarpSetupTab setup) Setup = setup;
             return component;
         }
     }

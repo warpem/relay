@@ -92,7 +92,7 @@ public partial class WarpTomoExpandedView
         // Drafts the values before the change on the first setting's page; the changes bar in Setup applies them.
         WarpTomoBannerAction.RevertSetting => Run(async () =>
         {
-            var patches = banner.Revert.Select(c => new WarpTomoDraftPatch(c.Setting, WarpTomoSettingPaths.FromJson(c.Setting, c.Before))).ToArray();
+            var patches = banner.Revert.Select(c => new DraftPatch(c.Setting, SettingPaths<WarpTomoSettings>.FromJson(c.Setting, c.Before))).ToArray();
             await DataManager.UpdateLiveSession<WarpTomoSession, int>(RelaySession.User, Job, s => s.EditDraft(patches));
             await OpenSetup(WarpTomoSetupCatalog.PageOf(banner.Revert[0].Setting));
         }),
@@ -119,7 +119,7 @@ public partial class WarpTomoExpandedView
     /// The job's lanes: those the applied settings give work (with <paramref name="withDraft"/>, Setup's, also those the
     /// draft does), and any whose worker group still wants or has workers, so it can be scaled to its minimum.
     /// </summary>
-    private IEnumerable<WarpTomoLaneControl.LaneView> Lanes(IReadOnlyDictionary<string, (int Waiting, int Running)> laneTasks, bool withDraft = false)
+    private IEnumerable<LaneControl.LaneView> Lanes(IReadOnlyDictionary<string, (int Waiting, int Running)> laneTasks, bool withDraft = false)
     {
         var draft = withDraft ? Session.Setup.Draft : null;
         foreach (var lane in Job.WorkerLanes)

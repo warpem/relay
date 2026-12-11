@@ -6,6 +6,7 @@ using Refund.Jobs.Ts.WarpTomo;
 using Refund.Services.WarpTomo;
 using Warp;
 using Warp.Tools;
+using Refund.Services.LiveSession;
 
 namespace Refund.Tests.WarpTomo;
 
@@ -21,7 +22,7 @@ public sealed partial class WarpTomoMockWorkerTests
         var m = Matching(s, FileTemplate());
         return m with { ParticleExport = m.ParticleExport with { ParticleType = type, DiameterAngstrom = 40, MaxMissingTilts = 0 } };
     }
-    static bool Exported(WarpTomoSeries s) => s.Stages.GetValueOrDefault("export") == WarpTomoStageStatus.Done;
+    static bool Exported(WarpTomoSeries s) => s.Stages.GetValueOrDefault("export") == StageStatus.Done;
     static float[] Column(Star table, string column) => [.. table.GetColumn(column).Select(v => float.Parse(v, NumberStyles.Float, CultureInfo.InvariantCulture))];
     static string TomoName(string value) => Path.GetFileNameWithoutExtension(value);
 
@@ -86,7 +87,7 @@ public sealed partial class WarpTomoMockWorkerTests
     /// <summary>The folder an export job holds its own names for the session's particle files in.</summary>
     static string OwnParticles(WarpTomoExportJob job) => Path.Combine(job.DirectoryPath, WarpTomoSession.ParticlesDirName);
 
-    static WarpTomoStageStatus[] ExportStages(Fixture f, params string[] series) => [.. series.Select(name => Named(f, name).Stages["export"])];
+    static StageStatus[] ExportStages(Fixture f, params string[] series) => [.. series.Select(name => Named(f, name).Stages["export"])];
 
     /// <summary>Runs an export job of the session, as DataManager does, in a space at the fixture's root.</summary>
     static async Task<T> RunExportJob<T>(Fixture f, int id, Action<T>? configure = null) where T : WarpTomoExportJob, new()
@@ -193,7 +194,7 @@ public sealed partial class WarpTomoMockWorkerTests
         await f.PassesAsync();
         Assert.All(f.Session.Series, s =>
         {
-            Assert.Equal((WarpTomoStageStatus.Waiting, "waiting for score bounds", null), (s.Stages["export"], s.ExportReason, s.ExportedParticles));
+            Assert.Equal((StageStatus.Waiting, "waiting for score bounds", null), (s.Stages["export"], s.ExportReason, s.ExportedParticles));
             Assert.False(s.Completed.ContainsKey("export"));
         });
         Assert.False(Directory.Exists(f.Session.ExportDirectory));
@@ -201,7 +202,7 @@ public sealed partial class WarpTomoMockWorkerTests
         // A draft exports nothing.
         f.Session.SetScoreBounds(new() { MinScore = .5 });
         await f.PassesAsync();
-        Assert.Equal([WarpTomoStageStatus.Waiting, WarpTomoStageStatus.Waiting], ExportStages(f, "A", "B"));
+        Assert.Equal([StageStatus.Waiting, StageStatus.Waiting], ExportStages(f, "A", "B"));
 
         f.Session.ApplyScoreBounds(f.Session.Picking.DraftVersion);
         await f.UntilAsync(() => f.Session.Series.All(Exported), 120);
@@ -232,7 +233,7 @@ public sealed partial class WarpTomoMockWorkerTests
         await f.StartAsync(heavy: true);
         await f.UntilAsync(() => AllMatched(f, 3) && f.Session.Series.Where(s => s.Name != C).All(s => s.Completed["match"] != exports[s.Name].Match), 120);
         await f.PassesAsync();
-        Assert.Equal([WarpTomoStageStatus.Done, WarpTomoStageStatus.Done, WarpTomoStageStatus.Waiting], ExportStages(f, "A", "B", C));
+        Assert.Equal([StageStatus.Done, StageStatus.Done, StageStatus.Waiting], ExportStages(f, "A", "B", C));
         Assert.All(new[] { "A", "B" }, name => Assert.Equal((exports[name].Key, exports[name].Table, true), (Named(f, name).Completed["export"], Named(f, name).ExportTablePath, File.Exists(exports[name].Table))));
         Assert.Equal("waiting for score bounds", Named(f, C).ExportReason);
         Assert.False(Directory.Exists(Path.Combine(f.Session.ExportDirectory, C)));
@@ -280,7 +281,7 @@ public sealed partial class WarpTomoMockWorkerTests
 
         // Excluded, B is not exported once the bounds are applied again, nor counted under them; the others are. Some of
         // C's picks are not in every tilt, and are left out.
-        Assert.Equal((WarpTomoStageStatus.Off, "excluded"), (Named(f, "B").Stages["export"], Named(f, "B").ExportReason));
+        Assert.Equal((StageStatus.Off, "excluded"), (Named(f, "B").Stages["export"], Named(f, "B").ExportReason));
         DateTime excludedWritten = File.GetLastWriteTimeUtc(Named(f, "B").ExportTablePath);
         f.Session.ApplyScoreBounds(f.Session.Picking.DraftVersion);
         await CountedAsync(f);
@@ -288,7 +289,7 @@ public sealed partial class WarpTomoMockWorkerTests
         await f.PassesAsync();
         AssertExportsAreThePicksWithinTheBounds(f, "A", C);
         Assert.Equal(Named(f, "A").PicksWithinBounds + Named(f, C).PicksWithinBounds, f.Session.Picking.PicksWithinBounds);
-        Assert.Equal(WarpTomoStageStatus.Off, Named(f, "B").Stages["export"]);
+        Assert.Equal(StageStatus.Off, Named(f, "B").Stages["export"]);
         Assert.Equal(excludedWritten, File.GetLastWriteTimeUtc(Named(f, "B").ExportTablePath));
         int dropped = Named(f, C).ExportDroppedByMissingTilts!.Value;
         Assert.Equal(new WarpTomoParticleExportStatus(true, 2, Named(f, "A").ExportedParticles!.Value + Named(f, C).ExportedParticles!.Value, dropped, 0, 0, false, null), f.Session.ParticleExport);
@@ -359,7 +360,7 @@ public sealed partial class WarpTomoMockWorkerTests
         Assert.Equal((missing, Named(f, name).StageKeys["export"]), (first.Error, first.Key));
         await f.UntilAsync(() => Named(f, name).ExportFailure is { RetryAt: null }, 60);
         var s = Named(f, name);
-        Assert.Equal((first.Key, missing, WarpTomoStageStatus.Failed), (s.ExportFailure!.Key, s.ExportFailure.Error, s.Stages["export"]));
+        Assert.Equal((first.Key, missing, StageStatus.Failed), (s.ExportFailure!.Key, s.ExportFailure.Error, s.Stages["export"]));
         Assert.False(s.Completed.ContainsKey("export"));
         Assert.Equal(1, f.Session.ParticleExport.Failed);
     }

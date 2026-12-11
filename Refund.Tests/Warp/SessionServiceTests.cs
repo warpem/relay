@@ -28,8 +28,8 @@ public sealed partial class SessionServiceTests
         Assert.True(s.Movies[0].Stale.HasFlag(WarpStage.Motion));
         Assert.True(s.Movies[0].Stale.HasFlag(WarpStage.Ctf));
         string gain=Path.Combine(f.Root,"gain.mrc");File.WriteAllText(gain,"x");
-        s.Apply(s.Settings with{CorrectGain=true,GainPath=gain});
-        movie.Completed=new(Field<Dictionary<string,ulong>>(s,"_stageKeys"));
+        s.Apply(s.Settings.In(gain: gain) with { CorrectGain=true });
+        movie.Completed=new(WarpTestSettings.StageKeysOf(s));
         s.SetDisposition([0],WarpDisposition.Auto);
         File.AppendAllText(gain,"changed");
         s.Apply(s.Settings);
@@ -41,7 +41,7 @@ public sealed partial class SessionServiceTests
         if(OperatingSystem.IsWindows())return;
         using var f=new Fixture();string gain=Path.Combine(f.Root,"gain.mrc"),link=Path.Combine(f.Root,"gain-link.mrc");
         File.WriteAllText(gain,"x");File.CreateSymbolicLink(link,gain);
-        f.Session.Apply(f.Session.Settings with{CorrectGain=true,GainPath=link});f.AddMovie();
+        f.Session.Apply(f.Session.Settings.In(gain: link) with { CorrectGain=true });f.AddMovie();
         // A gain reference made anew behind its link redoes processing.
         File.AppendAllText(gain,"changed");f.Session.Apply(f.Session.Settings);
         Assert.True(f.Session.Movies[0].Stale.HasFlag(WarpStage.Motion));
@@ -57,7 +57,7 @@ public sealed partial class SessionServiceTests
         Invoke(f.Session,"UpdateHistogramBatch");
         var added=f.Session.GetParticleHistogram();Assert.Equal(4,added.Total);Assert.Equal(4,added.Bins.Sum());Assert.Equal(256,added.PowerMaximum);
         Assert.InRange(f.Session.GetParticleHistogram().CountWithin(new(.6,1,0,null)),0,4);
-        f.Session.Apply(f.Session.Settings with{InputPattern="*.mrc"});Assert.Equal(4,f.Session.GetParticleHistogram().Total);
+        f.Session.Apply(f.Session.Settings.In(pattern: "*.mrc"));Assert.Equal(4,f.Session.GetParticleHistogram().Total);
         // New score bounds redo extraction, not picking, so the histogram of every pick stays.
         f.Session.Apply(f.Session.Settings with{ParticleBounds=new(.8,1,0,null)});Assert.Equal(4,f.Session.GetParticleHistogram().Total);
         f.Manager.Remove(f.Identity);File.Delete(second.ParticleStarPath);
@@ -75,11 +75,12 @@ public sealed partial class SessionServiceTests
         f.Manager.Remove(f.Identity);Directory.Delete(f.Root,true);f.Session.Dispose();Assert.False(Directory.Exists(f.Root));
     }
     [Fact]
-    public void DiscoveryRequiresSizeStabilityAndDoesNotCollideForRepeatedBasenames()
+    public void DiscoveryRequiresSizeStabilityAndRefusesASecondMovieByTheSameName()
     {
         using var f=new Fixture();Directory.CreateDirectory(Path.Combine(f.Root,"a"));Directory.CreateDirectory(Path.Combine(f.Root,"b"));
         File.WriteAllText(Path.Combine(f.Root,"a","same.mrc"),"movie");File.WriteAllText(Path.Combine(f.Root,"b","same.mrc"),"movie");
-        f.Session.Apply(f.Session.Settings with{Recursive=true,InputPattern="*.mrc",MinimumFileSizeMb=.001m});
+        File.WriteAllText(Path.Combine(f.Root,"b","other.mrc"),"movie");
+        f.Session.Apply(f.Session.Settings.In(subfolders: true, pattern: "*.mrc") with { MinimumFileSizeMb=.001m });
         Invoke(f.Session,"DiscoverBatch",CancellationToken.None);Assert.Empty(f.Session.Movies);
         f.Session.Apply(f.Session.Settings with{MinimumFileSizeMb=0});Listing(f.Session).NextPass=DateTime.MinValue;
         Invoke(f.Session,"DiscoverBatch",CancellationToken.None);Assert.Empty(f.Session.Movies);
@@ -87,7 +88,10 @@ public sealed partial class SessionServiceTests
         foreach(string key in candidates.Keys.ToArray()){var c=candidates[key];candidates[key]=(c.Length,c.WriteTicks,DateTime.UtcNow.AddSeconds(-5));}
         f.OutputFolders();
         Listing(f.Session).NextPass=DateTime.MinValue;Invoke(f.Session,"DiscoverBatch",CancellationToken.None);
-        Invoke(f.Session,"Publish");Assert.Equal(2,f.Session.Movies.Count);Assert.Equal(2,f.Session.Movies.Select(m=>m.ProcessingPath).Distinct().Count());
+        Invoke(f.Session,"Publish");
+        Assert.Equal(["other.mrc","same.mrc"],f.Session.Movies.Select(m=>m.Name).Order());Assert.Equal(2,f.Session.Movies.Select(m=>m.ProcessingPath).Distinct().Count());
+        Assert.Contains("1 movie in the movie folder not added: its name is already in the session (same.mrc)",f.Session.Problem);
+        var folder=Assert.Single(f.Session.FolderStatus);Assert.Equal(1,folder.Duplicates);Assert.Equal(["same.mrc"],folder.DuplicateNames);
     }
     [Fact]
     public void LinkedMoviesAreMeasuredByTheMovieTheyLeadTo()
@@ -95,7 +99,7 @@ public sealed partial class SessionServiceTests
         if(OperatingSystem.IsWindows())return;
         using var f=new Fixture();var (link,target)=f.LinkMovie(2000);
         // The minimum size is above the link's own (the length of the path it holds) and below the movie's.
-        f.Session.Apply(f.Session.Settings with{InputPath=Path.GetDirectoryName(link)!,InputPattern="*.mrc",MinimumFileSizeMb=.001m});
+        f.Session.Apply(f.Session.Settings.In(path: Path.GetDirectoryName(link)!, pattern: "*.mrc") with { MinimumFileSizeMb=.001m });
         f.OutputFolders();
         Discover(f.Session);Discover(f.Session);
         var movie=Assert.Single(Field<List<WarpMovie>>(f.Session,"_movies"));
@@ -124,7 +128,7 @@ public sealed partial class SessionServiceTests
         File.CreateSymbolicLink(Path.Combine(links,"loop.mrc"),"loop.mrc");
         File.CreateSymbolicLink(Path.Combine(links,"folder.mrc"),"../raw");
         string alias=Path.Combine(f.Root,"movies");Directory.CreateSymbolicLink(alias,links);
-        f.Session.Apply(f.Session.Settings with{InputPath=alias,InputPattern="*.mrc"});
+        f.Session.Apply(f.Session.Settings.In(path: alias, pattern: "*.mrc"));
         f.OutputFolders();
         Discover(f.Session);Discover(f.Session);
         var movie=Assert.Single(Field<List<WarpMovie>>(f.Session,"_movies"));
@@ -244,13 +248,13 @@ public sealed partial class SessionServiceTests
             var identity=new LiveSessionIdentity(1,2,3,session,Path.Combine(session,"tasks"),space);
             using(var manager=new LiveSessionManager<WarpSession, WarpSettings, WarpSessionSummary>())
             {
-                var s=manager.GetOrCreate(identity);s.Apply(new(){InputPath=raw,PickingEnabled=false});
+                var s=manager.GetOrCreate(identity);s.Apply(new WarpSettings { PickingEnabled=false }.In(path: raw));
                 Directory.CreateDirectory(Path.Combine(session,"models"));InstallModel(s,Path.Combine(session,"models"),1);
                 string processing=Path.Combine(session,"processing");
                 var movies=Field<List<WarpMovie>>(s,"_movies");
                 movies.Add(new WarpMovie{Index=0,Id="0",Name="a.eer",InputPath=Path.Combine(raw,"a.eer"),ProcessingPath=Path.Combine(processing,"x_a.eer"),
                     MetadataPath=Path.Combine(processing,"x_a.xml"),AveragePath=Path.Combine(processing,"average","x_a.mrc"),Done=WarpStage.Motion,
-                    Completed=new(Field<Dictionary<string,ulong>>(s,"_stageKeys"))});
+                    Completed=new(WarpTestSettings.StageKeysOf(s))});
                 s.SetDisposition([0],WarpDisposition.Auto);
             }
             // The session's own files are saved relative to its folder; the raw movie stays absolute.
@@ -326,7 +330,7 @@ public sealed partial class SessionServiceTests
         using var f = new Fixture();
         var movie = f.AddMovie();
         movie.Failed = true; movie.Error = "Picking failed";
-        f.Session.Apply(f.Session.Settings with { Recursive = true });
+        f.Session.Apply(f.Session.Settings.In(subfolders: true));
         Assert.True(movie.Failed);
         ulong movement = movie.Completed["motion"];
         f.Session.Apply(f.Session.Settings with { Diameter = 180 });
@@ -478,7 +482,7 @@ public sealed partial class SessionServiceTests
         }
         else f.Finished(task.TaskId);
         f.Collect();
-        var keys=Field<Dictionary<string,ulong>>(f.Session,"_stageKeys");
+        var keys=WarpTestSettings.StageKeysOf(f.Session);
         // Without a model, a movie's task ends after CTF estimation: denoising waits for the first model.
         // Junk detection sets no result flag of its own: the micrograph is not enhanced yet.
         string[] finished=failsInCtf?["motion","average","junk"]:["motion","average","junk","ctf"];
@@ -565,7 +569,7 @@ public sealed partial class SessionServiceTests
     [InlineData(0,1,2,1.0)]
     public void InvalidParticleBoundsAreRejected(double minCorrelation,double maxCorrelation,double minPower,double? maxPower)
     {
-        var settings=new WarpSettings{InputPath="/data"};
+        var settings=new WarpSettings().In(path: "/data");
         Assert.Null(WarpSession.ValidateSettings(settings with{ParticleBounds=new(.2,.9,.1,4)}));
         Assert.NotNull(WarpSession.ValidateSettings(settings with{ParticleBounds=new(minCorrelation,maxCorrelation,minPower,maxPower)}));
         Assert.True(new WarpParticleBounds(minCorrelation,maxCorrelation,minPower,maxPower).Clamped().Valid);
@@ -574,7 +578,7 @@ public sealed partial class SessionServiceTests
     {
         string model=Path.Combine(root,$"model-{version}.pt");File.WriteAllText(model,"model "+version);
         Models(session).CurrentFile=model;Models(session).Version=version;
-        Invoke(session,"RecomputeStageKeys");Models(session).Key=ModelKeyOf(session);
+        Invoke(session,"RecomputeStageKeys",true);Models(session).Key=ModelKeyOf(session);
         Invoke(session,"RefreshStates");Invoke(session,"Publish");
     }
     [Fact]
@@ -582,7 +586,7 @@ public sealed partial class SessionServiceTests
     {
         using var f=new Fixture();InstallModel(f.Session,f.Root,2);var movie=f.AddMovie();movie.DenoiseModel=2;
         string model=Models(f.Session).CurrentFile;
-        Assert.DoesNotContain("denoiser",f.Session.GetSettingsImpact(f.Session.Settings with{CtfMax=f.Session.Settings.CtfMax+1}));
+        Assert.False(WarpTestSettings.ImpactOf(f.Session,f.Session.Settings with{CtfMax=f.Session.Settings.CtfMax+1}).RetrainsDenoiser);
         f.Session.Apply(f.Session.Settings with{CtfMax=f.Session.Settings.CtfMax+1});
         Assert.Equal(2,f.Session.Model);Assert.Equal(model,Models(f.Session).CurrentFile);
         Assert.True(movie.Stale.HasFlag(WarpStage.Ctf));Assert.True(movie.Stale.HasFlag(WarpStage.Enhance));
@@ -622,7 +626,7 @@ public sealed partial class SessionServiceTests
         using var f=new Fixture();var movie=f.AddMovie();movie.Picks=2;movie.Particles=2;movie.EnhancedPixelSize=movie.EnhancedPixelSizeY=5;
         movie.ProcessingPath=Path.Combine(f.Root,"0.eer");movie.ParticleStackPath=Path.Combine(f.Root,"particles","0_warp.mrcs");
         var rescaled=f.Session.Settings with{RescaleParticles=true,RescaledBox=f.Session.Settings.Box/4};
-        Assert.Equal("Redo extraction.",f.Session.GetSettingsImpact(rescaled));
+        Assert.Equal(["extract"],WarpTestSettings.ImpactOf(f.Session,rescaled).Redone());
         Assert.Equal(f.Session.Settings.Box/4,rescaled.ParticleBox);Assert.Equal(f.Session.Settings.TargetPixelSize*4,rescaled.ParticlePixelSize);
         f.Session.Apply(rescaled);
         Assert.Equal(WarpStage.Extract,movie.Stale);
@@ -641,7 +645,7 @@ public sealed partial class SessionServiceTests
     [InlineData(0)]
     public void RescaledBoxMustBeEvenAndSmallerThanTheExtractionBox(int box)
     {
-        var settings=new WarpSettings{InputPath="/data",Box=256,RescaleParticles=true};
+        var settings=new WarpSettings { Box=256, RescaleParticles=true }.In(path: "/data");
         Assert.Null(WarpSession.ValidateSettings(settings with{RescaledBox=128}));
         Assert.NotNull(WarpSession.ValidateSettings(settings with{RescaledBox=box}));
         Assert.Null(WarpSession.ValidateSettings(settings with{RescaledBox=box,RescaleParticles=false}));
@@ -656,6 +660,13 @@ public sealed partial class SessionServiceTests
         var tasks=f.PendingTasks();
         Assert.True(Assert.Single(tasks,t=>t.TaskId.Contains($"-{training.Index:D8}-")).Priority);
         Assert.False(Assert.Single(tasks,t=>t.TaskId.Contains($"-{other.Index:D8}-")).Priority);
+    }
+    /// <summary>A training of <paramref name="model"/> in flight as task "train-task", recorded as dispatching one records it.</summary>
+    private static void TrainingInFlight(WarpSession session,string model)
+    {
+        var inflight=InFlight(session);
+        inflight["train-task"]=Activator.CreateInstance(inflight.GetType().GetGenericArguments()[1],-1,"train",ModelKeyOf(session),model,0L,0L,null,0,false)!;
+        Models(session).RecordTraining(model,ModelKeyOf(session),"",0,false);
     }
     private static ulong ModelKeyOf(WarpSession session)=>(ulong)typeof(WarpSession).GetProperty("ModelKey",BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(session)!;
     private static TaskItem[] PendingTasks(QueueLayout layout)=>Directory.GetFiles(layout.Pending,"*.json").Select(p=>TaskItem.FromJson(File.ReadAllText(p))).ToArray();
@@ -821,7 +832,7 @@ public sealed partial class SessionServiceTests
     {
         using var f=new Fixture();InstallModel(f.Session,f.Root,2);var movie=f.AddMovie();movie.DenoiseModel=2;
         var next=f.Session.Settings with{EraseObjects=false};
-        Assert.Equal("Redo denoising, picking, extraction. Train a new denoiser.",f.Session.GetSettingsImpact(next));
+        var impact=WarpTestSettings.ImpactOf(f.Session,next);Assert.Equal(["denoise","pick","extract"],impact.Redone());Assert.True(impact.RetrainsDenoiser);
         f.Session.Apply(next);
         // The model learned from erased inputs; the next one is trained without erasure, as version 3.
         Assert.Equal(2,f.Session.Model);Assert.False(f.Session.HasModel);
@@ -836,7 +847,7 @@ public sealed partial class SessionServiceTests
         using var f=new Fixture();f.Session.Apply(f.Session.Settings with{PretrainedDenoiser=false,TrainCount=1});InstallModel(f.Session,f.Root,2);
         var movie=f.AddMovie();movie.DenoiseModel=2;
         var next=f.Session.Settings with{PretrainedDenoiser=true};
-        Assert.Equal("Train a new denoiser from the new starting model, then redo denoising, picking and extraction with it.",f.Session.GetSettingsImpact(next));
+        var impact=WarpTestSettings.ImpactOf(f.Session,next);Assert.Equal(["denoise","pick","extract"],impact.Redone());Assert.True(impact.RetrainsDenoiser);
         f.Session.Apply(next);
         Assert.False(f.Session.HasModel);Assert.Equal(2,f.Session.Model);
         Assert.Equal(WarpStage.Enhance|WarpStage.Pick|WarpStage.Extract,movie.Stale);
@@ -847,9 +858,7 @@ public sealed partial class SessionServiceTests
         var train=Assert.Single(f.PendingTasks(),t=>t.Stage=="train");
         Assert.Equal(Noise2MicTorch.PretrainedModel,train.Main.Single(c=>c.Name==WorkerCommandNames.TrainMovieDenoiser).Content[2]);
         string model=Path.Combine(f.Root,"trained.pt");File.WriteAllText(model,"model");
-        var inflight=InFlight(f.Session);
-        object pendingTrain=Activator.CreateInstance(inflight.GetType().GetGenericArguments()[1],-1,"train",ModelKeyOf(f.Session),model,0L,0L,null,0,false)!;
-        inflight.Clear();inflight["train-task"]=pendingTrain;f.Finished("train-task");
+        var inflight=InFlight(f.Session);inflight.Clear();TrainingInFlight(f.Session,model);f.Finished("train-task");
         f.Collect();Invoke(f.Session,"RefreshStates");
         Assert.Equal(3,f.Session.Model);Assert.True(f.Session.HasModel);
         Assert.Equal(WarpStage.Enhance|WarpStage.Pick|WarpStage.Extract,movie.Stale);
@@ -929,17 +938,18 @@ public sealed partial class SessionServiceTests
     [Fact]
     public void JunkSettingsRedoOnlyWhatDependsOnThem()
     {
-        using var f=new Fixture();InstallModel(f.Session,f.Root,1);
-        Assert.Equal("Redo picking, extraction.",f.Session.GetSettingsImpact(f.Session.Settings with{JunkDistance=20}));
+        using var f=new Fixture();InstallModel(f.Session,f.Root,1);f.AddMovie();
+        Assert.Equal(["pick","extract"],WarpTestSettings.ImpactOf(f.Session,f.Session.Settings with{JunkDistance=20}).Redone());
         // Turning detection off has nothing to redo in junk detection itself.
-        Assert.Equal("Redo denoising, picking, extraction. Train a new denoiser.",f.Session.GetSettingsImpact(f.Session.Settings with{DetectJunk=false}));
-        // Applying it dropped the model trained on erased junk, so turning detection back on has no model to replace.
+        var off=WarpTestSettings.ImpactOf(f.Session,f.Session.Settings with{DetectJunk=false});Assert.Equal(["denoise","pick","extract"],off.Redone());Assert.True(off.RetrainsDenoiser);
+        // Applying it dropped the model trained on erased junk. Turning detection back on finds the junk masks made before
+        // current again, and has no model to replace.
         f.Session.Apply(f.Session.Settings with{DetectJunk=false});Assert.False(f.Session.HasModel);
-        Assert.Equal("Redo junk detection, denoising, picking, extraction.",f.Session.GetSettingsImpact(f.Session.Settings with{DetectJunk=true}));
+        var on=WarpTestSettings.ImpactOf(f.Session,f.Session.Settings with{DetectJunk=true});Assert.Empty(on.Redo);Assert.False(on.RetrainsDenoiser);
         Assert.True(new WarpSettings().DetectJunk);Assert.Equal(0,new WarpSettings().JunkDistance);
         Assert.True(System.Text.Json.JsonSerializer.Deserialize<WarpSettings>("{\"Box\":128}")!.DetectJunk);
-        Assert.Contains("junk",WarpSession.ValidateSettings(new WarpSettings{InputPath="/data",JunkDistance=-1}));
-        Assert.Null(WarpSession.ValidateSettings(new WarpSettings{InputPath="/data",DetectJunk=false,JunkDistance=-1}));
+        Assert.Contains("junk",WarpSession.ValidateSettings(new WarpSettings { JunkDistance=-1 }.In(path: "/data")));
+        Assert.Null(WarpSession.ValidateSettings(new WarpSettings { DetectJunk=false, JunkDistance=-1 }.In(path: "/data")));
     }
     [Theory]
     [InlineData(true)]
@@ -1000,7 +1010,7 @@ public sealed partial class SessionServiceTests
         await Assert.ThrowsAnyAsync<IOException>(()=>f.Manager.RunAsync(f.Identity,f.Session.Settings,CancellationToken.None));
         Assert.False(f.Session.Running);Assert.Contains("Processing stopped",f.Session.Problem);
         // Nothing stays locked: settings can change, and the next run starts once the folder can be made.
-        f.Session.Apply(f.Session.Settings with{Recursive=true});File.Delete(f.Identity.QueueDirectory);
+        f.Session.Apply(f.Session.Settings.In(subfolders: true));File.Delete(f.Identity.QueueDirectory);
         await f.StartAndStop();Assert.False(f.Session.Running);
     }
     [Fact]
@@ -1032,10 +1042,7 @@ public sealed partial class SessionServiceTests
         f.Dispatch();
         Assert.DoesNotContain(Assert.Single(f.PendingTasks()).Main,c=>c.Name==WorkerCommandNames.MovieDenoise);
         string model=Path.Combine(f.Root,"trained.pt");File.WriteAllText(model,"model");
-        var inflight=InFlight(f.Session);
-        var trainType=inflight.GetType().GetGenericArguments()[1];
-        object pendingTrain=Activator.CreateInstance(trainType,-1,"train",ModelKeyOf(f.Session),model,0L,0L,null,0,false)!;
-        inflight["train-task"]=pendingTrain;f.Finished("train-task");
+        var inflight=InFlight(f.Session);TrainingInFlight(f.Session,model);f.Finished("train-task");
         f.Collect();
         Assert.Empty(f.PendingTasks());Assert.Empty(inflight);Assert.Equal("",movie.ActiveStage);Assert.Equal(1,f.Session.Model);
         f.Dispatch();
@@ -1067,20 +1074,20 @@ public sealed partial class SessionServiceTests
         listing.NextPass=DateTime.MinValue;SetField(listing,"_nextVerification",DateTime.MinValue);Invoke(session,"DiscoverBatch",CancellationToken.None);Invoke(session,"Publish");
     }
     /// <summary>The session's discovery of new movies.</summary>
-    private static FileListing<WarpMovie> Listing(WarpSession session)=>Field<FileListing<WarpMovie>>(session,"_listing");
+    private static FileListing<WarpMovie> Listing(WarpSession session)=>WarpTestSettings.ListingOf(session);
     private sealed class Fixture:IDisposable
     {
         public string Root{get;}=Path.Combine(Path.GetTempPath(),"warp-service-"+Guid.NewGuid().ToString("N"));
         public LiveSessionManager<WarpSession, WarpSettings, WarpSessionSummary> Manager{get;}=new();
         public LiveSessionIdentity Identity{get;}
         public WarpSession Session{get;}
-        public Fixture(){Directory.CreateDirectory(Root);Identity=new(1,2,3,Root,Path.Combine(Root,"tasks"));Session=Manager.GetOrCreate(Identity);Session.Apply(new(){InputPath=Root});}
+        public Fixture(){Directory.CreateDirectory(Root);Identity=new(1,2,3,Root,Path.Combine(Root,"tasks"));Session=Manager.GetOrCreate(Identity);Session.Apply(new WarpSettings().In(path: Root));}
         /// <summary>A movie with current results from every stage and two picks, and none of the other files.</summary>
         public WarpMovie AddMovie(double power=1,string extension=".eer")
         {
             var movies=Field<List<WarpMovie>>(Session,"_movies");int index=movies.Count;
             string star=Path.Combine(Root,$"{index}.star");File.WriteAllText(star,FormattableString.Invariant($"data_particles\n\nloop_\n_rlnCoordinateX #1\n_rlnCoordinateY #2\n_rlnAutopickFigureOfMerit #3\n_wrpAutopickPower #4\n10 20 0.5 {power}\n30 40 0.9 {power/2}\n"));
-            var row=new WarpMovie{Index=index,Id=index.ToString(),Name=index.ToString(),InputPath=Path.Combine(Root,index+extension),ParticleStarPath=star,Done=WarpStage.All,PickingRevision=1,Completed=new(Field<Dictionary<string,ulong>>(Session,"_stageKeys"))};
+            var row=new WarpMovie{Index=index,Id=index.ToString(),Name=index.ToString(),InputPath=Path.Combine(Root,index+extension),ParticleStarPath=star,Done=WarpStage.All,PickingRevision=1,Completed=new(WarpTestSettings.StageKeysOf(Session,index+extension))};
             movies.Add(row);Session.SetDisposition([index],WarpDisposition.Auto);return row;
         }
         /// <summary>A movie with nothing processed yet.</summary>
@@ -1104,7 +1111,7 @@ public sealed partial class SessionServiceTests
         public void Dispatch(WarpSession? session=null){_=Layout;Invoke(session??Session,"Dispatch",CancellationToken.None);}
         public void Collect(){_=Layout;Invoke(Session,"CollectCompletions",CancellationToken.None);}
         public string[] PendingStages(WarpMovie movie)=>(string[])Invoke(Session,"PendingStages",movie)!;
-        public TaskItem Task()=>(TaskItem)Invoke(Session,"MakeTask","motion",0,Array.Empty<global::Warp.Tools.NamedSerializableObject>())!;
+        public TaskItem Task()=>(TaskItem)Invoke(Session,"MakeTask","motion",Session.Movies[0],Array.Empty<global::Warp.Tools.NamedSerializableObject>())!;
         public void OutputFolders()=>Directory.CreateDirectory(Path.Combine(Session.Settings.OutputPath,"input"));
         /// <summary>A run cancelled before its first tick: what Start does, without processing anything.</summary>
         public async Task StartAndStop(WarpSession? session=null)

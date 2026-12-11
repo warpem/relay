@@ -7,6 +7,7 @@ using Warp.Headers;
 using Warp.Tools;
 using Warp.Workers;
 using Warp.Workers.Queue;
+using Refund.Services.LiveSession;
 
 namespace Refund.Tests.WarpTomo;
 
@@ -19,7 +20,7 @@ public sealed partial class WarpTomoMockWorkerTests
         MissAlignment = new() { Enabled = false },
         Denoising = new() { FirstTrainingAfterTomograms = first, RetrainEveryTomograms = every, TrainingIterations = 100 }
     };
-    static bool Denoised(WarpTomoSeries s, int version) => Finished(s) && s.Stages["denoise"] == WarpTomoStageStatus.Done && s.DenoiseModel == version;
+    static bool Denoised(WarpTomoSeries s, int version) => Finished(s) && s.Stages["denoise"] == StageStatus.Done && s.DenoiseModel == version;
     /// <summary>The training the session saved as in flight: its model file, the version it fine-tunes (0 for none) and the model it starts from otherwise.</summary>
     static async Task<(string Output, int BaseModel, string Start)?> SavedTraining(Fixture f)
     {
@@ -66,7 +67,7 @@ public sealed partial class WarpTomoMockWorkerTests
         await f.PassesAsync();
         Assert.Equal((true, 0, false, 4, 5), (f.Session.DenoiserStatus.Enabled, f.Session.DenoiserStatus.Version, f.Session.DenoiserStatus.Training,
             f.Session.DenoiserStatus.Prepared, f.Session.DenoiserStatus.NextTrainingAt));
-        Assert.All(f.Session.Series, s => Assert.Equal(WarpTomoStageStatus.Waiting, s.Stages["denoise"]));
+        Assert.All(f.Session.Series, s => Assert.Equal(StageStatus.Waiting, s.Stages["denoise"]));
         Assert.Empty(QueuedTasks(f, "denoiser"));
 
         f.WriteSeries("S05");
@@ -91,7 +92,7 @@ public sealed partial class WarpTomoMockWorkerTests
         await f.UntilAsync(() => f.Session.DenoiserStatus.Training, 180);
         var second = (await SavedTraining(f))!.Value;
         Assert.Equal((1, ""), (second.BaseModel, second.Start));
-        Assert.Equal(15, f.Session.Series.Count(s => s.Stages["reconstruct"] == WarpTomoStageStatus.Done));
+        Assert.Equal(15, f.Session.Series.Count(s => s.Stages["reconstruct"] == StageStatus.Done));
         // Series that had no denoised tomogram when version 2 arrived are denoised before any is re-denoised.
         var firstTime = new HashSet<string>(); string? redenoisedFirst = null; var olderSeen = new HashSet<string>();
         var watch = Stopwatch.StartNew();
@@ -221,13 +222,13 @@ public sealed partial class WarpTomoMockWorkerTests
 
         f.Session.Apply(f.Session.Settings with { Denoising = f.Session.Settings.Denoising with { TrainingIterations = 50, RetrainEveryTomograms = 3 } });
         Assert.Equal(1, f.Session.DenoiserStatus.Version);
-        Assert.All(f.Session.Series, s => Assert.Equal(WarpTomoStageStatus.Done, s.Stages["denoise"]));
+        Assert.All(f.Session.Series, s => Assert.Equal(StageStatus.Done, s.Stages["denoise"]));
 
         f.Session.Apply(f.Session.Settings with { Reconstruction = f.Session.Settings.Reconstruction with { InvertContrast = false } });
         // The denoisings are outdated by their key, so none counts as made with a dropped version.
         Assert.Equal((1, false, 2, 0, 0), (f.Session.DenoiserStatus.Version, f.Session.DenoiserStatus.HasModel, f.Session.DenoiserStatus.NextTrainingAt,
             f.Session.DenoiserStatus.DroppedModel, f.Session.DenoiserStatus.OlderModel));
-        Assert.All(f.Session.Series, s => Assert.Equal(WarpTomoStageStatus.Outdated, s.Stages["denoise"]));
+        Assert.All(f.Session.Series, s => Assert.Equal(StageStatus.Outdated, s.Stages["denoise"]));
         await f.StartAsync(denoiser: true, denoiserDelayMs: 200);
         await f.UntilAsync(() => f.Session.DenoiserStatus.Training, 120);
         Assert.Equal((0, TomoDenoising.PretrainedModel), ((await SavedTraining(f))!.Value.BaseModel, (await SavedTraining(f))!.Value.Start));
@@ -267,7 +268,7 @@ public sealed partial class WarpTomoMockWorkerTests
         Assert.Equal((false, 0, null), (f.Session.DenoiserStatus.Enabled, f.Session.DenoiserStatus.Version, f.Session.DenoiserStatus.NextTrainingAt));
         Assert.All(f.Session.Series, s =>
         {
-            Assert.Equal(WarpTomoStageStatus.Off, s.Stages["denoise"]);
+            Assert.Equal(StageStatus.Off, s.Stages["denoise"]);
             Assert.False(s.Completed.ContainsKey("denoise"));
             Assert.False(File.Exists(Path.Combine(f.Session.SeriesDirectory, TiltSeries.ToReconstructionOddPath(s.Name, 4))));
         });
@@ -293,7 +294,7 @@ public sealed partial class WarpTomoMockWorkerTests
         Assert.Equal(("denoiser", "Training denoiser v1 failed"), (training.Kind, training.Title));
         Assert.DoesNotContain("Denoiser training failed", training.Text);
         Assert.Null(await SavedTraining(f));
-        Assert.All(f.Session.Series, s => Assert.Equal(WarpTomoStageStatus.Waiting, s.Stages["denoise"]));
+        Assert.All(f.Session.Series, s => Assert.Equal(StageStatus.Waiting, s.Stages["denoise"]));
         Assert.Throws<InvalidOperationException>(() => f.Session.RedenoiseOlder());
 
         // Retried, it is issued again, and fails again on this worker.
@@ -317,7 +318,7 @@ public sealed partial class WarpTomoMockWorkerTests
         await using var f = new Fixture(s => DenoiseSettings(s, first: 2, every: 1));
         f.WriteSeries("good"); f.WriteSeries("broken");
         await f.StartAsync(failCommand: WorkerCommandNames.TomoDenoise, failPath: "broken", denoiser: true);
-        await f.UntilAsync(() => f.Session.Series.SingleOrDefault(s => s.Name == "broken")?.Stages.GetValueOrDefault("denoise") == WarpTomoStageStatus.Failed
+        await f.UntilAsync(() => f.Session.Series.SingleOrDefault(s => s.Name == "broken")?.Stages.GetValueOrDefault("denoise") == StageStatus.Failed
                                  && f.Session.Series.Any(s => s.Name == "good" && s.DenoiseModel > 0), 120);
         var broken = f.Session.Series.Single(s => s.Name == "broken");
         Assert.Equal(("denoise", f.Session.DenoiserStatus.Version), (broken.StageFailure!.Stage, broken.StageFailure.Model));
@@ -331,7 +332,7 @@ public sealed partial class WarpTomoMockWorkerTests
         f.WriteSeries("more");
         await f.UntilAsync(() => f.Session.Series.Count == 3 && f.Session.Series.Where(s => s.Name != "broken").All(s => Denoised(s, failedWith + 1))
                                  && f.Session.Series.Single(s => s.Name == "broken").StageFailure?.Model == failedWith + 1, 120);
-        Assert.Equal(WarpTomoStageStatus.Failed, f.Session.Series.Single(s => s.Name == "broken").Stages["denoise"]);
+        Assert.Equal(StageStatus.Failed, f.Session.Series.Single(s => s.Name == "broken").Stages["denoise"]);
     }
 
     // A re-denoising the worker reports done without writing fails with its version; the series keeps the older
@@ -353,7 +354,7 @@ public sealed partial class WarpTomoMockWorkerTests
         await f.UntilAsync(() => f.Session.Series.Count == 3 && Named(f, "keep").StageFailure?.Model == 2
                                  && f.Session.Series.Where(s => s.Name != "keep").All(s => Denoised(s, 2)), 120);
         kept = Named(f, "keep");
-        Assert.Equal(("denoise", WarpTomoStageStatus.Failed), (kept.StageFailure!.Stage, kept.Stages["denoise"]));
+        Assert.Equal(("denoise", StageStatus.Failed), (kept.StageFailure!.Stage, kept.Stages["denoise"]));
         Assert.Contains("did not write the denoised tomogram", kept.StageFailure.Error);
         Assert.Equal((1, tomogram, model, completed), (kept.DenoiseModel, DenoisedFiles(kept), DenoisedWith(kept.DenoisedTomogramPath), kept.Completed["denoise"]));
         Assert.Equal(written, File.GetLastWriteTimeUtc(kept.DenoisedTomogramPath));
@@ -379,15 +380,15 @@ public sealed partial class WarpTomoMockWorkerTests
 
         f.WriteSeries("C");
         await f.UntilAsync(() => f.Session.DenoiserStatus.Version == 2 && f.Session.Series.Count == 3 && f.Session.Series.All(s => s.DenoiseModel > 0 && Finished(s)
-                                 && s.Stages["denoise"] == WarpTomoStageStatus.Done), 120);
+                                 && s.Stages["denoise"] == StageStatus.Done), 120);
         Assert.Equal(["B", "C"], TrainedOn(await SavedModel(f)));
         await f.PassesAsync();
-        Assert.All(["A", "B"], name => Assert.Equal((1, WarpTomoStageStatus.Done), (Named(f, name).DenoiseModel, Named(f, name).Stages["denoise"])));
+        Assert.All(["A", "B"], name => Assert.Equal((1, StageStatus.Done), (Named(f, name).DenoiseModel, Named(f, name).Stages["denoise"])));
         Assert.Equal(f.Session.Series.Count(s => s.DenoiseModel == 1), f.Session.DenoiserStatus.OlderModel);
         Assert.Equal(Path.GetFileName(first), DenoisedWith(Named(f, "A").DenoisedTomogramPath));
 
         f.Session.RedenoiseOlder();
-        Assert.All(["A", "B"], name => Assert.Equal(WarpTomoStageStatus.Outdated, Named(f, name).Stages["denoise"]));
+        Assert.All(["A", "B"], name => Assert.Equal(StageStatus.Outdated, Named(f, name).Stages["denoise"]));
         await f.UntilAsync(() => f.Session.Series.All(s => Denoised(s, 2)), 120);
         Assert.Equal(0, f.Session.DenoiserStatus.OlderModel);
     }
@@ -407,7 +408,7 @@ public sealed partial class WarpTomoMockWorkerTests
         f.Reload();
         var status = f.Session.DenoiserStatus;
         Assert.Equal((1, false, 2), (status.Version, status.HasModel, status.NextTrainingAt));
-        Assert.All(f.Session.Series, s => Assert.Equal((1, WarpTomoStageStatus.Done), (s.DenoiseModel, s.Stages["denoise"])));
+        Assert.All(f.Session.Series, s => Assert.Equal((1, StageStatus.Done), (s.DenoiseModel, s.Stages["denoise"])));
 
         await f.StartAsync(denoiser: true, denoiserDelayMs: 200);
         await f.UntilAsync(() => f.Session.DenoiserStatus.Training, 120);
@@ -487,7 +488,7 @@ public sealed partial class WarpTomoMockWorkerTests
         var reconstructed = f.Session.Series.ToDictionary(s => s.Name, s => s.Completed["reconstruct"]);
 
         f.Session.Apply(f.Session.Settings with { Denoising = f.Session.Settings.Denoising with { Enabled = true } });
-        Assert.All(f.Session.Series, s => Assert.Equal(WarpTomoStageStatus.Outdated, s.Stages["reconstruct"]));
+        Assert.All(f.Session.Series, s => Assert.Equal(StageStatus.Outdated, s.Stages["reconstruct"]));
         await f.StartAsync(denoiser: true);
         await f.UntilAsync(() => f.Session.Series.All(s => Denoised(s, 1)), 120);
         await f.StopAsync();
@@ -502,7 +503,7 @@ public sealed partial class WarpTomoMockWorkerTests
         f.Session.Apply(f.Session.Settings with { Denoising = f.Session.Settings.Denoising with { Enabled = false } });
         Assert.All(f.Session.Series, s =>
         {
-            Assert.Equal((WarpTomoStageStatus.Done, WarpTomoStageStatus.Done, WarpTomoStageStatus.Off), (s.Stages["reconstruct"], s.Stages["thumbnail"], s.Stages["denoise"]));
+            Assert.Equal((StageStatus.Done, StageStatus.Done, StageStatus.Off), (s.Stages["reconstruct"], s.Stages["thumbnail"], s.Stages["denoise"]));
             Assert.Equal(denoised[s.Name], DenoisedFiles(s));
             Assert.True(File.Exists(s.DenoisedTomogramPath));
         });

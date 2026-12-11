@@ -1,0 +1,75 @@
+@using Refund.Services.Warp
+@using Refund.Services.LiveSession
+@using Refund.Jobs.LiveSession
+@* The pipeline: one card per stage in order, each with where its movies stand (a bar in the stage dots' colours) and the
+   median of its current results. A card opens the movies at that stage. *@
+@{
+    var summaries = Session.StageSummaries; int movies = Session.Movies.Count;
+    var folders = Session.FolderStatus; int watched = Session.Settings.Folders.Count(f => !f.Removed);
+}
+<section class="pipeline-map" aria-labelledby="pipeline-title">
+    <div class="section-intro">
+        <h2 id="pipeline-title">Pipeline</h2>
+        <span class="spacer"></span>
+        <span class="status-key" aria-label="Stage colours">
+            @foreach (var status in KeyStatuses) { <span><i style="background:@StageStatusLook.Color(status)"></i>@WarpSetupTab.StatusWord(status)</span> }
+        </span>
+    </div>
+    <ol class="stages">
+        <li class="stage input">
+            <button class="stage-card" @onclick="@(() => OpenSetup.InvokeAsync(WarpSetupPage.Input))">
+                <span class="stage-name">Input</span>
+                <span class="stage-figure"><b>@movies.ToString("N0")</b> @(movies == 1 ? "movie" : "movies")</span>
+                <span class="stage-line">@(watched > 1 ? $"{watched} folders · " : "")@(Session.LastInputAt is { } last ? $"last {SessionText.Age(last)}" : "none yet")</span>
+                @if (folders.Any(f => f.Problem.Length > 0 || f.Duplicates > 0)) { <span class="stage-line issue">@(folders.Count(f => f.Problem.Length > 0 || f.Duplicates > 0) == 1 ? "a folder has a problem" : "folders have problems")</span> }
+            </button>
+        </li>
+        @foreach (var s in summaries)
+        {
+            bool off = s[StageStatus.Off] == movies && movies > 0 || movies == 0 && Off(s.Stage);
+            <li class="stage @(off ? "off" : null)" data-stage="@s.Stage">
+                <button class="stage-card" @onclick="@(() => OpenStage.InvokeAsync(s.Stage))" disabled="@(movies == 0)">
+                    <span class="stage-name">@WarpSetupModel.StageName(s.Stage)</span>
+                    @if (off) { <span class="stage-figure muted">off</span> }
+                    else
+                    {
+                        <span class="stage-figure"><b>@s.Done.ToString("N0")</b> done</span>
+                        <span class="stage-bar" aria-hidden="true">
+                            @foreach (var status in BarStatuses) { @if (s[status] > 0) { <i style="flex-grow:@s[status];background:@StageStatusLook.Color(status)"></i> } }
+                        </span>
+                        <span class="stage-line">@(WarpSetupTab.MedianText(s) ?? " ")</span>
+                        <span class="stage-line @(s[StageStatus.Failed] > 0 ? "issue" : null)">@Pending(s)</span>
+                    }
+                </button>
+            </li>
+        }
+    </ol>
+</section>
+
+@code {
+    [Parameter, EditorRequired] public WarpSession Session { get; set; }
+    /// <summary>Opens the movies at a stage.</summary>
+    [Parameter] public EventCallback<string> OpenStage { get; set; }
+    [Parameter] public EventCallback<WarpSetupPage> OpenSetup { get; set; }
+
+    private static readonly StageStatus[] BarStatuses = [StageStatus.Done, StageStatus.Running, StageStatus.Queued, StageStatus.Outdated, StageStatus.Waiting, StageStatus.Failed, StageStatus.Blocked];
+    private static readonly StageStatus[] KeyStatuses = [StageStatus.Done, StageStatus.Running, StageStatus.Outdated, StageStatus.Waiting, StageStatus.Failed];
+    private bool Off(string stage) => stage switch
+    {
+        "junk" => !Session.Settings.DetectJunk,
+        "denoise" => !Session.Settings.Denoise,
+        "pick" or "extract" => !Session.Settings.PickingEnabled,
+        _ => false
+    };
+    /// <summary>The movies not done at a stage, by what they wait for; a failure first.</summary>
+    private static string Pending(WarpStageSummary s)
+    {
+        var parts = new List<string>();
+        if (s[StageStatus.Failed] > 0) parts.Add($"{s[StageStatus.Failed]:N0} failed");
+        if (s[StageStatus.Running] > 0) parts.Add($"{s[StageStatus.Running]:N0} running");
+        if (s[StageStatus.Outdated] > 0) parts.Add($"{s[StageStatus.Outdated]:N0} outdated");
+        int waiting = s[StageStatus.Waiting] + s[StageStatus.Queued] + s[StageStatus.Blocked];
+        if (waiting > 0) parts.Add($"{waiting:N0} waiting");
+        return parts.Count == 0 ? " " : string.Join(" · ", parts);
+    }
+}

@@ -16,9 +16,9 @@ public sealed class SessionResidencyTests : IDisposable
 
     private WarpSession Populate(WarpSession session, int movies)
     {
-        session.Apply(new() { InputPath = _root });
+        session.Apply(new WarpSettings().In(path: _root));
         var list = Field<List<WarpMovie>>(session, "_movies");
-        var keys = Field<Dictionary<string, ulong>>(session, "_stageKeys");
+        var keys = WarpTestSettings.StageKeysOf(session);
         for (int i = 0; i < movies; i++)
             list.Add(new WarpMovie { Index = i, Id = i.ToString(), Name = $"{i}.eer", InputPath = Path.Combine(_root, $"{i}.eer"), Ctf = 3, Motion = 1, Done = WarpStage.Motion | WarpStage.Ctf, Completed = new(keys) });
         session.SetDisposition(Enumerable.Range(0, movies), WarpDisposition.Auto);
@@ -85,12 +85,12 @@ public sealed class SessionResidencyTests : IDisposable
         var identity = Identity();
         var session = _manager.GetOrCreate(identity);
         string checkpoint = Path.Combine(identity.SessionDirectory, "warp-mini.json");
-        session.Apply(new() { InputPath = _root });
+        session.Apply(new WarpSettings().In(path: _root));
         Assert.True(File.Exists(checkpoint));
         File.Delete(checkpoint);
-        session.Apply(new() { InputPath = _root });
+        session.Apply(new WarpSettings().In(path: _root));
         Assert.False(File.Exists(checkpoint), "Applying unchanged settings wrote the checkpoint.");
-        session.Apply(new() { InputPath = _root, Pixel = 2, TargetPixelSize = 2 });
+        session.Apply(new WarpSettings { Pixel = 2, TargetPixelSize = 2 }.In(path: _root));
         Assert.True(File.Exists(checkpoint));
     }
 

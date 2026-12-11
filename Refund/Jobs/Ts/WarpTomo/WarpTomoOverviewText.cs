@@ -1,5 +1,6 @@
 using System.Globalization;
 using Refund.Services.WarpTomo;
+using Refund.Services.LiveSession;
 
 namespace Refund.Jobs.Ts.WarpTomo;
 
@@ -37,7 +38,7 @@ public static class WarpTomoOverviewText
     {
         WarpTomoPointMark.Failed => "failed",
         WarpTomoPointMark.WarnedNoValue => "done with warning, no value",
-        WarpTomoPointMark.None => p.Status == WarpTomoStageStatus.Off ? "off" : "no result",
+        WarpTomoPointMark.None => p.Status == StageStatus.Off ? "off" : "no result",
         WarpTomoPointMark.Stale => $"{Value(p.Value!.Value, metric)} ({WarpTomoText.Label(p.Status)}, not counted)",
         WarpTomoPointMark.Excluded => $"{Value(p.Value!.Value, metric)} (excluded, not counted)",
         WarpTomoPointMark.Warned => $"{Value(p.Value!.Value, metric)} (done with warning)",

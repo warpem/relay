@@ -1,0 +1,49 @@
+/* The rail: a 20 px gutter holds the pipeline's line at x = 9. Tokens come from the expanded view (.warp). */
+.setup-rail { --node-y: 14px; --rail-line: color-mix(in srgb, var(--colorNeutralForeground3) 45%, transparent); position: sticky; top: 0; min-width: 0; padding-block: var(--w-space-s); }
+.rail-entries { display: flex; flex-direction: column; }
+.rail-entry {
+    position: relative; display: flex; align-items: stretch; width: 100%; min-height: 28px; padding: 0 6px 0 0; box-sizing: border-box;
+    border: 0; border-radius: var(--borderRadiusMedium); background: none; color: var(--colorNeutralForeground1); text-align: left; cursor: pointer; font: inherit;
+}
+.rail-entry:hover { background: var(--colorSubtleBackgroundHover); }
+.rail-entry:focus-visible { outline: 2px solid var(--colorStrokeFocus2); outline-offset: -2px; }
+.rail-entry.selected { background: var(--w-selected-bg); }
+.rail-entry.selected .entry-label { font-weight: 600; }
+/* A page with unapplied changes: an amber tint and a 3 px amber bar. */
+.rail-entry.drafted { background: color-mix(in srgb, var(--w-warn) 11%, transparent); box-shadow: inset 3px 0 0 var(--w-warn); border-top-left-radius: 0; border-bottom-left-radius: 0; }
+.rail-entry.drafted.selected { background: var(--w-selected-bg); }
+.rail-entry.off .entry-label, .rail-entry.off .entry-summary { color: var(--w-muted); }
+.gutter { position: relative; flex: none; width: 20px; }
+.rail-entry.track-off .gutter { width: 12px; }
+.entry-text { flex: 1; min-width: 0; display: flex; flex-direction: column; padding: 5px 0; }
+.entry-head { display: flex; align-items: center; gap: 6px; min-width: 0; min-height: 18px; }
+.entry-label { flex: 1; min-width: 0; font-size: var(--w-text); line-height: 18px; overflow-wrap: break-word; }
+.entry-summary { font-size: var(--w-text-s); line-height: 15px; color: var(--colorNeutralForeground2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.redo-count { flex: none; font-size: var(--w-text-s); line-height: 18px; color: var(--w-warn); font-weight: 600; white-space: nowrap; }
+.count-pill { flex: none; min-width: 18px; height: 18px; padding: 0 5px; box-sizing: border-box; border-radius: 9px; background: var(--w-warn-bg); color: var(--w-warn); box-shadow: inset 0 0 0 1px var(--w-warn-line); font-size: var(--w-text-s); font-weight: 600; line-height: 18px; text-align: center; }
+.off-word { flex: none; font-size: var(--w-text-s); color: var(--w-muted); }
+.error-word { flex: none; font-size: var(--w-text-s); color: var(--w-bad); }
+.rail-divider { height: 1px; margin: 4px 0 4px 12px; background: var(--w-rule); }
+
+.seg { position: absolute; left: 8px; width: 0; border-left: 2px solid var(--rail-line); }
+.seg.above { top: 0; height: var(--node-y); }
+.seg.below { top: var(--node-y); bottom: 0; }
+/* Dashed amber where applying the draft redoes the stage; dashed muted through a stage that is off. */
+.seg.redo { border-left-style: dashed; border-color: var(--w-warn); }
+.seg.off { border-left-style: dashed; border-color: var(--w-muted); opacity: .7; }
+
+.node { position: absolute; left: 5px; top: calc(var(--node-y) - 4px); width: 8px; height: 8px; box-sizing: border-box; border-radius: 50%; background: var(--colorNeutralForeground3); z-index: 1; }
+.rail-entry.selected .node.plain { background: var(--colorBrandForeground1); }
+.node.needs { background: var(--w-surface); border: 2px solid var(--w-warn); }
+.node.error { left: 4px; top: calc(var(--node-y) - 5px); width: 10px; height: 10px; background: var(--w-bad); }
+.node.off { background: var(--w-surface); border: 2px solid var(--w-muted); }
+
+/* Narrow: the rail becomes a strip above the page, scrolled on its own. */
+@container (max-width: 720px) {
+    .setup-rail { position: static; overflow-x: auto; padding-block: 0; border-bottom: 1px solid var(--w-rule); }
+    .rail-entries { flex-direction: row; }
+    .rail-entry { width: auto; flex: none; padding: 0 8px; }
+    .rail-entry .gutter, .rail-divider { display: none; }
+    .entry-summary { display: none; }
+    .entry-label { white-space: nowrap; }
+}

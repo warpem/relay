@@ -19,7 +19,7 @@
 .movie-table th { position: sticky; top: 0; z-index: 2; height: 36px; background: var(--w-bar); border-bottom: 1px solid var(--colorNeutralStroke1); font-weight: 600; font-size: var(--w-text-s); color: var(--colorNeutralForeground2); white-space: nowrap; }
 .movie-table th button { display: flex; align-items: center; justify-content: flex-end; gap: 4px; width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
 .movie-table th button:hover { color: var(--colorNeutralForeground1); }
-.movie-table .filename-column button, .movie-table .status-column button { justify-content: flex-start; }
+.movie-table .filename-column button, .movie-table .selection-column button, .movie-table .stages-column button { justify-content: flex-start; }
 .sort-arrow { min-width: 8px; color: var(--w-selected-fg); }
 .movie-table td { height: 36px; border-bottom: 1px solid var(--w-rule); }
 .movie-table td, .movie-table th { padding: 0 var(--w-space-s); overflow: hidden; text-overflow: ellipsis; }
@@ -30,7 +30,10 @@
 .movie-table .check-column { width: 36px; text-align: center; padding: 0 var(--w-space-xs); }
 .movie-table .number-column { width: 64px; text-align: right; }
 .movie-table .filename-column { width: auto; }
-.movie-table .status-column { width: 100px; text-align: left; }
+.movie-table .folder-column { width: 56px; text-align: right; }
+.movie-table .stages-column { width: 120px; text-align: left; white-space: nowrap; }
+.movie-table .selection-column { width: 92px; text-align: left; }
+.failed-word { margin-left: 6px; font-size: var(--w-text-s); color: var(--w-bad); }
 .movie-table .metric-column { width: 84px; text-align: right; }
 .movie-table .defocus-column { width: 100px; }
 .movie-table .motion-column { width: 124px; text-align: right; }
@@ -38,7 +41,6 @@
 .movie-table .inspect-column ::deep fluent-button { min-width: 32px; }
 .filename { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0; border: 0; background: none; color: var(--colorNeutralForeground1); font: inherit; text-align: left; cursor: pointer; }
 .filename:hover { color: var(--colorBrandForegroundLink); text-decoration: underline; }
-.movie-status i { background: var(--movie-status); border-radius: 50%; }
 .movie-table .empty-table { height: 120px; text-align: center; color: var(--w-muted); }
 
 .pagination { display: flex; align-items: center; gap: var(--w-space-xs); min-height: 48px; color: var(--colorNeutralForeground2); }
@@ -53,3 +55,7 @@
     .movies-toolbar ::deep .movie-search { width: 100%; flex-basis: 100%; }
     .toolbar-space { display: none; }
 }
+
+/* A stage filter from the pipeline, cleared with its ×. */
+.stage-chip { display: inline-flex; align-items: center; gap: 4px; padding: 0 4px 0 8px; height: 24px; border-radius: 12px; background: var(--w-selected-bg); color: var(--w-selected-fg); font-size: var(--w-text-s); white-space: nowrap; }
+.stage-chip button { border: 0; background: none; padding: 0 4px; font: inherit; font-size: 14px; line-height: 1; color: inherit; cursor: pointer; }

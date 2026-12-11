@@ -1,4 +1,5 @@
 @using Refund.Services.WarpTomo
+@using Refund.Jobs.LiveSession
 @* Per queue: the header's worker control, its workers, the tasks waiting by step, whether it keeps up, and what runs now. *@
 
 <section class="lanes-panel" aria-labelledby="lanes-title">
@@ -15,7 +16,7 @@
             bool behind = Running && load is { Behind: > 0 };
             <article class="lane-card lane-@lane.Name.ToLowerInvariant() @(behind ? "behind" : null)" aria-label="@($"{lane.Name} queue")" data-lane="@lane.Name">
                 <div class="lane-head">
-                    <WarpTomoLaneControl Lane="lane" Busy="Busy" OnResize="@(size => Resize(lane.Name, size))" />
+                    <LaneControl Lane="lane" Busy="Busy" OnResize="@(size => Resize(lane.Name, size))" />
                     <span class="spacer"></span>
                     @if (Running && load != null) { <span class="lane-pace @(behind ? "behind" : null)">@WarpTomoOverviewText.Pace(load)</span> }
                 </div>
@@ -43,7 +44,7 @@
 
 @code {
     private const int RunningShown = 6;
-    [Parameter, EditorRequired] public IReadOnlyList<WarpTomoLaneControl.LaneView> Lanes { get; set; }
+    [Parameter, EditorRequired] public IReadOnlyList<LaneControl.LaneView> Lanes { get; set; }
     [Parameter, EditorRequired] public IReadOnlyList<WarpTomoLaneLoad> Loads { get; set; }
     [Parameter] public bool Running { get; set; }
     [Parameter] public bool Busy { get; set; }
@@ -51,7 +52,7 @@
     [Parameter] public EventCallback OpenLanes { get; set; }
 
     /// <summary>"2 running · 1 starting of 3", or the target while stopped.</summary>
-    private static string Workers(WarpTomoLaneControl.LaneView lane)
+    private static string Workers(LaneControl.LaneView lane)
     {
         if (lane.Running is not { } running) return $"{lane.Target:N0} when started";
         var parts = new List<string> { $"{running:N0} running" };

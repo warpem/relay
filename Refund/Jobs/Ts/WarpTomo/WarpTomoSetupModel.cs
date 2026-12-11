@@ -1,4 +1,5 @@
 using Refund.Services.WarpTomo;
+using Refund.Services.LiveSession;
 
 namespace Refund.Jobs.Ts.WarpTomo;
 
@@ -15,7 +16,7 @@ public static class WarpTomoSetupModel
     /// the draft redoes, of tilts or series. A <see cref="Branch"/> page sits on the line beside the trunk: Denoising, a dead
     /// end off Reconstruction, beside Template matching and Particle export.
     /// </summary>
-    public sealed record RailEntry(WarpTomoSetupPage Page, string Title, string Summary, int Changed, WarpTomoSettingIssue Issue, bool Off, int Redo, bool RedoTilts,
+    public sealed record RailEntry(WarpTomoSetupPage Page, string Title, string Summary, int Changed, SettingIssue Issue, bool Off, int Redo, bool RedoTilts,
         bool Branch, bool Checkpoint);
 
     /// <summary>A page's title, and the series step whose results it decides ("" for none).</summary>
@@ -59,18 +60,18 @@ public static class WarpTomoSetupModel
         _ => false
     };
 
-    private static int Rank(WarpTomoIssueKind kind) => kind switch { WarpTomoIssueKind.Error => 0, WarpTomoIssueKind.NeedsInput => 1, _ => 2 };
+    private static int Rank(SettingIssueKind kind) => kind switch { SettingIssueKind.Error => 0, SettingIssueKind.NeedsInput => 1, _ => 2 };
 
     /// <summary>What keeps a session without the Live queue's cluster queue from starting; the other queues default to it.</summary>
     public const string NoLiveQueue = "Select the Live queue's cluster queue in Queues & workers.";
     /// <summary>The Queues &amp; workers page's issue: the Live queue's cluster queue missing.</summary>
-    public static WarpTomoSettingIssue LanesIssue(bool liveQueue) => liveQueue ? null : new("Lanes.Live.Queue", WarpTomoIssueKind.NeedsInput, NoLiveQueue);
+    public static SettingIssue LanesIssue(bool liveQueue) => liveQueue ? null : new("Lanes.Live.Queue", SettingIssueKind.NeedsInput, NoLiveQueue);
 
     /// <summary>
     /// The rail's entries for the settings being edited (<paramref name="s"/>: the draft, or the applied ones without one);
     /// <paramref name="lanes"/> is the Queues &amp; workers page's issue, which no setting has.
     /// </summary>
-    public static IReadOnlyList<RailEntry> Rail(WarpTomoSettings s, WarpTomoSetupStatus setup, Func<WarpTomoSetupPage, string> summary, WarpTomoSettingIssue lanes = null)
+    public static IReadOnlyList<RailEntry> Rail(WarpTomoSettings s, WarpTomoSetupStatus setup, Func<WarpTomoSetupPage, string> summary, SettingIssue lanes = null)
     {
         var changed = setup.Impact.Changes.GroupBy(c => WarpTomoSetupCatalog.PageOf(c.Setting)).ToDictionary(g => g.Key, g => g.Count());
         var issues = setup.Issues.GroupBy(i => WarpTomoSetupCatalog.PageOf(i.Setting)).ToDictionary(g => g.Key, g => g.OrderBy(i => Rank(i.Kind)).First());
@@ -90,15 +91,15 @@ public static class WarpTomoSetupModel
     {
         public override string ToString() => $"{Title(Page)} · {Label} {Before} → {After}";
     }
-    public static ChangeItem Item(WarpTomoSettingChange change)
+    public static ChangeItem Item(SettingChange change)
     {
         var field = WarpTomoSetupCatalog.Field(change.Setting);
         return new(WarpTomoSetupCatalog.PageOf(change.Setting), change.Setting, field?.Label ?? change.Setting,
-            WarpTomoSetupCatalog.Format(field, WarpTomoSettingPaths.Text(change.Before)), WarpTomoSetupCatalog.Format(field, WarpTomoSettingPaths.Text(change.After)));
+            WarpTomoSetupCatalog.Format(field, SettingJson.Text(change.Before)), WarpTomoSetupCatalog.Format(field, SettingJson.Text(change.After)));
     }
 
     /// <summary>The changes the bar lists, at most <paramref name="shown"/>, and the rest counted per page in pipeline order: "+ 3 more: Import 2 · TS CTF 1".</summary>
-    public static (IReadOnlyList<ChangeItem> Shown, string More) ChangeLines(IReadOnlyList<WarpTomoSettingChange> changes, int shown = 4)
+    public static (IReadOnlyList<ChangeItem> Shown, string More) ChangeLines(IReadOnlyList<SettingChange> changes, int shown = 4)
     {
         var items = changes.Select(Item).ToArray();
         var rest = items.Skip(shown).ToArray();
@@ -203,7 +204,7 @@ public static class WarpTomoSetupModel
     public static string SettingName(string setting) =>
         $"{Title(WarpTomoSetupCatalog.PageOf(setting))} · {WarpTomoSetupCatalog.Field(setting)?.Label ?? setting}";
     /// <summary>Why Apply was refused: the draft changed since the impact the user saw.</summary>
-    public static string DraftChangedText(WarpTomoDraftChangedException changed)
+    public static string DraftChangedText(DraftChangedException changed)
     {
         var parts = new List<string>();
         if (changed.Settings.Count > 0) parts.Add(string.Join(", ", changed.Settings.Select(SettingName)) + (changed.Settings.Count == 1 ? " was" : " were") + " edited");
@@ -213,7 +214,7 @@ public static class WarpTomoSetupModel
     /// <summary>A conflict as the bar and its field show it: the draft's value and the applied one, formatted, who applied it
     /// ("" when unnamed) and at what time.</summary>
     public sealed record ConflictLine(string Setting, string Name, string Mine, string Applied, string By, string At);
-    public static ConflictLine Conflict(WarpTomoDraftConflict c)
+    public static ConflictLine Conflict(DraftConflict c)
     {
         var field = WarpTomoSetupCatalog.Field(c.Setting);
         return new(c.Setting, SettingName(c.Setting), WarpTomoSetupCatalog.Format(field, c.Mine), WarpTomoSetupCatalog.Format(field, c.Applied),

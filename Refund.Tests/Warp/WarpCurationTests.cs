@@ -209,7 +209,7 @@ public sealed class WarpCurationTests
     [Fact]
     public void CountsNeverShowARefreshHalfDone()
     {
-        using var f=new WarpSessionFixture();var spy=new Spy();var keys=Field<Dictionary<string,ulong>>(f.Session,"_stageKeys");
+        using var f=new WarpSessionFixture();var spy=new Spy();var keys=WarpTestSettings.StageKeysOf(f.Session);
         for(int i=0;i<3;i++){var m=f.AddMovie();m.Ctf=3;m.Motion=1;m.CtfSignal=12;m.Particles=2;m.Completed=new(keys,spy);}
         f.Session.SetDisposition([0],WarpDisposition.Auto);
         var stable=(f.Session.Complete,f.Session.Accepted,f.Session.Failed,f.Session.ParticleCount,f.Session.StageCounts[1]);
@@ -224,7 +224,7 @@ public sealed class WarpCurationTests
     public void SummaryReportsTheLatestRefreshWithoutVisitingTheMovies()
     {
         using var f=new WarpSessionFixture();f.Session.Apply(f.Session.Settings with{TrainCount=2});
-        var keys=Field<Dictionary<string,ulong>>(f.Session,"_stageKeys");
+        var keys=WarpTestSettings.StageKeysOf(f.Session);
         for(int i=0;i<3;i++){var m=f.AddMovie();m.Done=WarpStage.Motion|WarpStage.Ctf;m.Completed=keys.Where(k=>k.Key is "motion" or "average" or "junk" or "ctf").ToDictionary();}
         f.Session.SetDisposition([0],WarpDisposition.Auto);
         Assert.Equal(0,f.Session.Summary.TrainingMoviesReady);
@@ -315,7 +315,7 @@ public sealed class WarpCurationTests
     {
         string model=Path.Combine(root,$"model-{version}.pt");File.WriteAllText(model,"model "+version);
         var models=Field<ModelVersions>(session,"_models");models.CurrentFile=model;models.Version=version;
-        Invoke(session,"RecomputeStageKeys");
+        Invoke(session,"RecomputeStageKeys",true);
         models.Key=(ulong)typeof(WarpSession).GetProperty("ModelKey",BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(session)!;
         Invoke(session,"RefreshStates");Invoke(session,"Publish");
     }

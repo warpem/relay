@@ -12,8 +12,8 @@ namespace Refund.Tests.Warp;
 /// </summary>
 public sealed partial class SessionServiceTests
 {
-    private static Dictionary<string,ulong> KeysOf(WarpSettings s,string? gain=null,string? defects=null)=>
-        (Dictionary<string,ulong>)typeof(WarpSession).GetMethod("StageKeys",BindingFlags.Static|BindingFlags.NonPublic)!.Invoke(null,[s,gain,defects])!;
+    private static Dictionary<string,ulong> KeysOf(WarpSettings s,bool eer,string? gain=null,string? defects=null)=>
+        (Dictionary<string,ulong>)typeof(WarpSession).GetMethod("StageKeys",BindingFlags.Static|BindingFlags.NonPublic)!.Invoke(null,[s,eer,gain,defects])!;
     private static string Pinned(Dictionary<string,ulong> keys)=>string.Join(" ",keys.OrderBy(k=>k.Key,StringComparer.Ordinal).Select(k=>$"{k.Key}={k.Value}"));
 
     public static TheoryData<string,string> PinnedKeys=>new()
@@ -22,11 +22,11 @@ public sealed partial class SessionServiceTests
     };
     private static Dictionary<string,ulong> GoldenVariant(string name)=>name switch
     {
-        "eer"=>KeysOf(new WarpSettings{InputPattern="*.eer",EerGrouping=20}),
-        "tif"=>KeysOf(new WarpSettings{InputPattern="*.tif",EerGrouping=20,FitPhase=true}),
-        "gain"=>KeysOf(new WarpSettings{InputPattern="*.tif",CorrectGain=true,GainPath="/gain.mrc",CorrectDefects=true,DefectsPath="/defects.txt"},"/gain.mrc|10|20","/defects.txt|30|40"),
-        "erase"=>KeysOf(new WarpSettings{InputPattern="*.eer",EraseObjects=false,MotionGridAuto=false,Diameter=180,Box=300,RescaleParticles=true}),
-        "nodenoise"=>KeysOf(new WarpSettings{InputPattern="*",Denoise=false,DetectJunk=false}),
+        "eer"=>KeysOf(new WarpSettings { EerGrouping=20 },eer:true),
+        "tif"=>KeysOf(new WarpSettings { EerGrouping=20, FitPhase=true },eer:false),
+        "gain"=>KeysOf(new WarpSettings { CorrectGain=true, CorrectDefects=true, DefectsPath="/defects.txt" },eer:false,"/gain.mrc|10|20","/defects.txt|30|40"),
+        "erase"=>KeysOf(new WarpSettings { EraseObjects=false, MotionGridAuto=false, Diameter=180, Box=300, RescaleParticles=true },eer:true),
+        "nodenoise"=>KeysOf(new WarpSettings { Denoise=false, DetectJunk=false },eer:false),
         _=>throw new ArgumentException(name)
     };
     [Theory,MemberData(nameof(PinnedKeys))]

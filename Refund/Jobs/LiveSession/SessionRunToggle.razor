@@ -1,11 +1,14 @@
+@using Refund.Services.LiveSession
 @using Icons = Microsoft.FluentUI.AspNetCore.Components.Icons
 
 @* Starts a stopped session's processing and stops an active one; its tooltip says what keeps a start from being possible. *@
-<FluentButton Id="processing-toggle" Appearance="@(Active ? ButtonAppearance.Outline : ButtonAppearance.Primary)" IconStart="@(Active ? new Icons.Filled.Size16.Stop() : new Icons.Filled.Size16.Play())" OnClick="OnToggle" Disabled="@(Busy || Stopping || BlockedReason != null)" title="@BlockedReason">@(Active ? "Stop processing" : "Start processing")</FluentButton>
+<FluentButton Id="processing-toggle" Appearance="@(Active ? ButtonAppearance.Outline : ButtonAppearance.Primary)" IconStart="@(Active ? new Icons.Filled.Size16.Stop() : new Icons.Filled.Size16.Play())" OnClick="OnToggle" Disabled="@(Busy || Stopping || BlockedReason != null)" title="@BlockedReason">@(Active ? "Stop processing" : StartLabel)</FluentButton>
 
 @code {
     /// <summary>Processing runs or is starting: the button stops it.</summary>
     [Parameter] public bool Active { get; set; }
+    /// <summary>What starting does: Start processing, or Apply and start when it applies the draft first.</summary>
+    [Parameter] public string StartLabel { get; set; } = StartGate.StartProcessing;
     /// <summary>A stop is under way; nothing can be done until it ends.</summary>
     [Parameter] public bool Stopping { get; set; }
     /// <summary>Another command of the view is running.</summary>

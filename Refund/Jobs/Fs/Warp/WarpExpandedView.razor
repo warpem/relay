@@ -13,19 +13,18 @@
 else if (IsInitializing || Session == null) { <Refund.Components.Jobs.ExpandedView.ExpandedViewLoading /> }
 else {
 // Read once per render: each walks every movie.
-var summary = Session.Summary; int awaiting = Session.AwaitingDenoiser;
+var summary = Session.Summary; int awaiting = Session.AwaitingDenoiser; var worker = Worker();
 <div class="study-page" id="@_layoutId">
 <div class="warp">
     <header class="session-header">
         <div class="run-state @RunStateClass">
             <span class="run-label"><i aria-hidden="true"></i>@ExecutionLabel</span>
-            <span class="session-identity" title="@SessionText.IdentityTitle(Session.Settings.Preset, Session.Settings.InputPath)">@SessionText.Identity(Session.Settings.Preset, Session.Settings.InputPath)</span>
+            <span class="session-identity" title="@WarpSessionText.IdentityTitle(Session.Settings)">@WarpSessionText.Identity(Session.Settings)</span>
         </div>
         <dl class="telemetry" aria-label="Session status">
             <div class="stat @(InputLate ? "warning" : "")" title="Time since the last movie arrived"><dt>Last input</dt><dd>@SessionText.Age(Session.LastInputAt)</dd></div>
             <div class="stat" title="Movies waiting for processing with the current settings"><dt>Queue</dt><dd>@SessionText.Queue(summary.Running, summary.Pending, summary.Outdated)</dd></div>
-            @if (SessionText.Workers(Job) is { } workers) { <div class="stat workers @(SessionText.WorkersShort(Job) ? "warning" : "")" title="@($"{workers}: {SessionText.WorkerDetail(Job)}. GPU workers the scheduler runs, of the target. Pending ones wait in its queue; submitted counts every worker this run submitted, replacements for ended ones included.")"><dt>Workers</dt><dd>@workers</dd><dd class="stat-rate">@SessionText.WorkerDetail(Job)</dd></div> }
-            <div class="stat @(Session.Training || awaiting > 0 ? "warning" : "")"><dt>Denoiser</dt><dd><button class="training-link" @onclick="@(() => ChangeView("Setup"))" title="@Session.DenoiserStatus">@WarpSessionText.Denoiser(summary)</button></dd></div>
+            <div class="stat @(Session.Training || awaiting > 0 ? "warning" : "")"><dt>Denoiser</dt><dd><button class="training-link" @onclick="@(() => OpenSetup(WarpSetupPage.Denoising))" title="@Session.DenoiserStatus">@WarpSessionText.Denoiser(summary)</button></dd></div>
             @{ var incoming = Session.DiscoveryProgress; }
             <div class="stat" title="@(WarpSessionText.Incoming(incoming) != null ? WarpSessionText.IncomingDetail(incoming) : "Movies in the session")"><dt>Received</dt><dd id="movie-count">@Session.Movies.Count.ToString("N0")</dd>@if (WarpSessionText.Incoming(incoming) is { } text) { <dd class="stat-rate incoming">@text</dd> }</div>
             <div class="stat" title="Movies with current results from every stage the settings require"><dt>Processed</dt><dd>@Session.Complete.ToString("N0")</dd>@if (SessionText.Rate(summary.ProcessingRate) is { } rate) { <dd class="stat-rate" title="Movies processed per hour over the last 10 minutes; once caught up, the rate movies arrive at">@rate</dd> } else { <dd class="stat-rate" aria-hidden="true">&nbsp;</dd> }</div>
@@ -33,31 +32,18 @@ var summary = Session.Summary; int awaiting = Session.AwaitingDenoiser;
             <div class="stat" title="@ParticleTitle"><dt>Particles</dt><dd>@ParticleSummary</dd></div>
             @if (Session.Failed > 0) { <div class="stat danger"><dt>Failed</dt><dd><button class="error-link" @onclick="ShowFailures" title="Show failed movies">@Session.Failed.ToString("N0")</button></dd></div> }
         </dl>
-        <div class="worker-controls">
-            <FluentSelect TOption="SelectOption<string>" TValue="string" Items="QueueOptions" OptionText="@(q => q.Text)" OptionValue="@(q => q.Value)" Value="@_queueId.ToString()" ValueChanged="@(v => _queueId = int.Parse(v))" Disabled="@(ExecutionActive || !HasWorkerQueues)" Width="@(HasWorkerQueues ? "180px" : "220px")" aria-label="Worker queue" title="Worker queue" />
-            <span class="pool-size" role="group" aria-label="GPU workers">
-                <FluentButton Title="Remove worker" Appearance="ButtonAppearance.Subtle" IconStart="@(new Icons.Regular.Size16.Subtract())" OnClick="@(() => Resize(_poolSize - 1))" Disabled="@(_busy || _poolSize <= 1)" />
-                <FluentButton Id="@(_layoutId + "-resources")" Title="Worker resources" Appearance="ButtonAppearance.Subtle" OnClick="OpenResources">@_poolSize @(_poolSize == 1 ? "GPU worker" : "GPU workers")</FluentButton>
-                <FluentButton Title="Add worker" Appearance="ButtonAppearance.Subtle" IconStart="@(new Icons.Regular.Size16.Add())" OnClick="@(() => Resize(_poolSize + 1))" Disabled="_busy" />
-            </span>
-        </div>
-        <SessionRunToggle Active="ExecutionActive" Stopping="Stopping" Busy="_busy" BlockedReason="@StartBlockedReason" OnToggle="ToggleProcessing" />
+        <div class="worker-controls"><LaneControl Lane="worker" Swatched="false" Busy="_busy" OnResize="Resize" /></div>
+        <SessionRunToggle Active="ExecutionActive" Stopping="Stopping" Busy="_busy" StartLabel="@Session.Setup.Start.Label" BlockedReason="@StartBlockedReason" OnToggle="ToggleProcessing" />
     </header>
-    <RelayPopover AnchorId="@(_layoutId + "-resources")" @bind-Opened="_resourcesOpen" Style="width:320px">
-        @if (_resourcesOpen)
-        {
-            <div class="worker-resources">
-                <strong>Worker resources</strong>
-                <label><span>Processes per GPU</span><FluentNumberInput TValue="int" @bind-Value="_perDevice" Min="1" Max="32" Disabled="ExecutionActive" aria-label="Worker processes per GPU" /></label>
-                <label><span>Memory per process (GB)</span><FluentNumberInput TValue="int" @bind-Value="_memoryPerWorker" Min="1" Max="4096" Disabled="ExecutionActive" aria-label="Memory per worker process in GB" /></label>
-                @if (ExecutionActive) { <p class="hint">Stop processing to change worker resources. The worker count can change at any time.</p> }
-                @if (!string.IsNullOrEmpty(_resourceError)) { <p class="resource-error" role="alert">@_resourceError</p> }
-                <div class="resource-actions"><FluentButton Disabled="@(ExecutionActive || !ResourceDirty)" OnClick="RevertResources">Revert</FluentButton><FluentButton Appearance="ButtonAppearance.Primary" Disabled="@(ExecutionActive || _busy || !ResourceDirty || _queueId < 0)" OnClick="SaveResources">Apply</FluentButton></div>
-            </div>
-        }
-    </RelayPopover>
     <nav class="workspace-nav" aria-label="Warp workspace">
-        @foreach (var view in Views) { <button class="@(CurrentView == view ? "selected" : "")" @onclick="@(() => ChangeView(view))" aria-current="@(CurrentView == view ? "page" : null)">@ViewLabel(view)@if (view == "Setup" && Dirty) { <i class="unsaved-dot" title="Unsaved settings"></i> }@if (view == "Picking" && BoundsDirty) { <i class="unsaved-dot" title="Unapplied particle score bounds"></i> }</button> }
+        @foreach (var view in Views)
+        {
+            <button class="@(CurrentView == view ? "selected" : "")" @onclick="@(() => ChangeView(view))" aria-current="@(CurrentView == view ? "page" : null)">
+                @ViewLabel(view)
+                @if (view == "Setup" && Session.Setup.Draft != null) { <span class="tab-draft" title="Unapplied changes">@Session.Setup.Impact.Changes.Count</span> }
+                @if (view == "Picking" && BoundsDirty) { <i class="unsaved-dot" title="Unapplied particle score bounds"></i> }
+            </button>
+        }
     </nav>
     @if (Session.Training || awaiting > 0)
     {
@@ -77,7 +63,7 @@ var summary = Session.Summary; int awaiting = Session.AwaitingDenoiser;
                 <progress aria-label="Movies collected for training" max="@Session.Settings.TrainAfter" value="@ready"></progress><span>@ready.ToString("N0") of @Session.Settings.TrainAfter.ToString("N0")</span>
                 <span>Movies wait after CTF estimation until the @(Session.Model > 0 ? "next" : "first") model is trained; @awaiting.ToString("N0") @(awaiting == 1 ? "is" : "are") waiting to be denoised.</span>
             }
-            <span class="spacer"></span><FluentButton Appearance="ButtonAppearance.Subtle" OnClick="@(() => ChangeView("Setup"))">Denoising settings</FluentButton>
+            <span class="spacer"></span><FluentButton Appearance="ButtonAppearance.Subtle" OnClick="@(() => OpenSetup(WarpSetupPage.Denoising))">Denoising settings</FluentButton>
         </div>
     }
     @if (!string.IsNullOrEmpty(Session.Problem)) { <div class="message-bar danger session-problem" role="alert"><span>@Session.Problem</span></div> }
@@ -88,18 +74,23 @@ var summary = Session.Summary; int awaiting = Session.AwaitingDenoiser;
     <main class="workspace @CurrentView.ToLowerInvariant()">
         @if (CurrentView == "Setup")
         {
-            <WarpSetup Session="Session" Update="UpdateSetupSession" Locked="ExecutionActive" Draft="_draft" DraftChanged="DraftChanged" Apply="ApplySettings" Revert="RevertSettings" Error="@_parameterError" />
+            <WarpSetupTab Session="Session" Job="Job" State="_setupState" ExecutionActive="ExecutionActive" Busy="_busy" Run="Run" StartBlocked="@StartBlockedReason"
+                          Start="StartProcessing" Worker="worker" Resize="Resize" OpenView="ChangeView" Navigated="Navigated" />
         }
         else if (Session.Movies.Count == 0 && CurrentView != "Exports")
         {
             <div class="empty-session">
                 <h2>No movies yet</h2>
-                <p>Set the movie folder in Setup, then start processing. Movies appear here as they arrive.</p>
-                <FluentButton OnClick="@(() => ChangeView("Setup"))">Open Setup</FluentButton>
+                <p>Choose the movie folder, then start processing. Movies appear here as they arrive.</p>
+                <FluentButton OnClick="@(() => OpenSetup(WarpSetupPage.Input))">Setup › Input</FluentButton>
             </div>
         }
-        else if (CurrentView == "Monitor")
+        else if (CurrentView == "Overview")
         {
+            <div class="overview-top">
+                <WarpPipelineMap Session="Session" OpenStage="OpenStage" OpenSetup="OpenSetup" />
+                <WarpWorkersLine Session="Session" Worker="worker" OpenSetup="OpenSetup" />
+            </div>
             <div class="monitor-grid">
                 <section class="trends-column" aria-label="Collection quality">
                     <div class="section-intro">
@@ -130,7 +121,7 @@ var summary = Session.Summary; int awaiting = Session.AwaitingDenoiser;
         else if (CurrentView == "Picking")
         {
             <WarpPicking Session="Session" Movie="Selected" SelectedIndexChanged="SelectMovie" Follow="_follow" FollowChanged="@((bool v) => SetFollow(v))"
-                         Bounds="_bounds" BoundsChanged="@((WarpParticleBounds b) => { _bounds = b; _boundsError = null; })" Apply="ApplyBounds" Revert="RevertBounds" Locked="ExecutionActive" Error="@_boundsError" />
+                         Bounds="_bounds" BoundsChanged="@((WarpParticleBounds b) => { _bounds = b; _boundsError = null; })" Apply="ApplyBounds" Revert="RevertBounds" Error="@_boundsError" />
         }
         else if (CurrentView == "Movies")
         {

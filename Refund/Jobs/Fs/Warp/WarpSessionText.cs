@@ -1,3 +1,4 @@
+using Refund.Jobs.LiveSession;
 using Refund.Services.Warp;
 
 namespace Refund.Jobs.Fs.Warp;
@@ -8,6 +9,13 @@ namespace Refund.Jobs.Fs.Warp;
 /// </summary>
 public static class WarpSessionText
 {
+    /// <summary>The session as its header names it: the microscope preset, else its one folder, else how many folders it watches.</summary>
+    public static string Identity(WarpSettings s) => SessionText.Identity(s.Preset, Watched(s) is [var one] ? one.Path : "") is { Length: > 0 } name ? name
+        : Watched(s).Length is > 1 and var n ? $"{n} folders" : "";
+    /// <summary>What <see cref="Identity"/> names, for its tooltip.</summary>
+    public static string IdentityTitle(WarpSettings s) => !string.IsNullOrWhiteSpace(s.Preset) ? "Microscope preset"
+        : Watched(s) is [var one] ? $"Movie folder: {one.Path}" : "Movie folders: " + string.Join(", ", Watched(s).Select(f => f.Path));
+    private static WarpInputFolder[] Watched(WarpSettings s) => s.Folders.Where(f => !f.Removed).ToArray();
     /// <summary>
     /// Changes when the average, its thumbnail or its preview is rewritten (the average stage; junk detection draws its
     /// mask into the preview). New stage keys tell a redo with new inputs; MotionRevision one of a changed source movie,

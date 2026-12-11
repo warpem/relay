@@ -47,7 +47,7 @@ public class WarpJob : LiveSessionJob
     public override Dictionary<string, string> ValidateInputs()
     {
         var errors = base.ValidateInputs();
-        if (string.IsNullOrWhiteSpace(Settings.InputPath)) errors[nameof(Settings)] = "Select an input directory.";
+        if (Settings.Folders.Count == 0 || Settings.Folders.Any(f => !f.Removed && string.IsNullOrWhiteSpace(f.Path))) errors[nameof(Settings)] = "Choose the movie folder in Setup.";
         return errors;
     }
 
@@ -65,7 +65,7 @@ public class WarpJob : LiveSessionJob
     internal override void FollowWorkers(ILiveSession session) => ((WarpSession)session).WorkerProcesses = () => WorkerProcesses(null);
 
     internal override ILiveSessionLease<ILiveSession> AcquireSession(DataManager dataManager) => dataManager.WarpSessions.Acquire(Identity, Settings);
-    internal override void ApplySettings(ILiveSession session, string appliedBy) => ((WarpSession)session).Apply(Settings with { OutputPath = DirectoryPath }, save: false);
+    internal override void ApplySettings(ILiveSession session, string appliedBy) => ((WarpSession)session).Apply(Settings with { OutputPath = DirectoryPath }, save: false, appliedBy: appliedBy);
     internal override void KeepSettings(ILiveSession session) => Settings = ((WarpSession)session).Settings;
     internal override Task RunSessionAsync(DataManager dataManager, ILiveSession session, CancellationToken token) => ((WarpSession)session).RunAsync(Settings, token);
     internal override IDisposable BeginSessionRemoval(DataManager dataManager) => dataManager.WarpSessions.BeginRemoval(Identity);

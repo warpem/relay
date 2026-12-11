@@ -1,4 +1,6 @@
 @using Refund.Services.WarpTomo
+@using Refund.Services.LiveSession
+@using Refund.Jobs.LiveSession
 @* One dot per step of a series, steps that are off left out; each dot's tooltip names the step and its status. *@
 
 <span class="stage-dots" style="--dot-size: @(Size)px; --dot-gap: @(Math.Max(2, Size / 3))px;" role="list" aria-label="@($"Steps of {Series.Name}")">
@@ -6,9 +8,9 @@
     {
         if (Only != null && step.Key != Only) continue;
         var status = WarpTomoText.Status(Series, step.Key);
-        if (status == WarpTomoStageStatus.Off) continue;
+        if (status == StageStatus.Off) continue;
         <span class="dot" role="listitem" title="@($"{step.Name} · {WarpTomoText.Word(Series, step.Key)}")">
-            <WarpTomoStatusGlyph Status="status" Size="Size" />
+            <StageStatusGlyph Status="status" Size="Size" />
         </span>
     }
 </span>

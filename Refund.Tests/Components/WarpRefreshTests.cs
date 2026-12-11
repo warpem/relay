@@ -151,21 +151,21 @@ public sealed class WarpRefreshTests
     }
 
     [Fact]
-    public void MovieTableSortsAndFiltersByStatus()
+    public void MovieTableSortsAndFiltersBySelection()
     {
         using var f = new Fixture(3);
         f.Session.SetDisposition([1], WarpDisposition.Exclude);
-        var state = new WarpMovies.ViewState { SortColumn = "status" };
+        var state = new WarpMovies.ViewState { SortColumn = "selection" };
         var table = new WarpMovies { Session = f.Session, Update = _ => Task.CompletedTask, State = state };
         Invoke(table, "OnParametersSet");
         var matches = Field<List<WarpMovie>>(table, "_matches");
         // Movie 2's CTF fit (6 Å) is outside the default filter range.
-        Assert.Equal(["Excluded", "Filtered", "Ready"], matches.Select(f.Session.Status));
-        Assert.Equal([1, 2, 0], matches.Select(m => m.Index));
+        Assert.Equal(["Accepted", "Excluded", "Filtered"], matches.Select(m => (string)Invoke(table, "Selection", m)!));
+        Assert.Equal([0, 1, 2], matches.Select(m => m.Index));
 
         state.Descending = true;
         Invoke(table, "OnParametersSet");
-        Assert.Equal([0, 2, 1], matches.Select(m => m.Index));
+        Assert.Equal([2, 1, 0], matches.Select(m => m.Index));
 
         state.Status = "Excluded";
         Invoke(table, "OnParametersSet");
@@ -202,9 +202,9 @@ public sealed class WarpRefreshTests
         {
             Directory.CreateDirectory(_root);
             Session = _manager.GetOrCreate(new LiveSessionIdentity(1, 2, 3, _root, Path.Combine(_root, "tasks")));
-            Session.Apply(new WarpSettings { InputPath = _root });
+            Session.Apply(new WarpSettings().In(path: _root));
             var movies = Movies = Field<List<WarpMovie>>(Session, "_movies");
-            var keys = Field<Dictionary<string, ulong>>(Session, "_stageKeys");
+            var keys = WarpTestSettings.StageKeysOf(Session);
             for (int i = 0; i < count; i++)
                 movies.Add(new WarpMovie { Index = i, Id = i.ToString(), Name = $"{i}.eer", InputPath = Path.Combine(_root, $"{i}.eer"), Done = WarpStage.All, Completed = new(keys),
                     Ctf = 4 + i, CtfSignal = 10, Motion = 1, Particles = 5 + i, Defocus = 1, Astigmatism = .05 * (i + 1), AstigmatismAngle = 30 * i });

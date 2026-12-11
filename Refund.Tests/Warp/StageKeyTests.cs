@@ -14,7 +14,7 @@ public sealed partial class SessionServiceTests
     public void ResultsStayCurrentWhenTheGainReferenceMovesAwayOrIsTouched()
     {
         using var f=new Fixture();string gain=f.Gain();
-        f.Session.Apply(f.Session.Settings with{CorrectGain=true,GainPath=gain});
+        f.Session.Apply(f.Session.Settings.In(gain: gain) with { CorrectGain=true });
         // Saved with metrics every filter passes, so that it counts for an export.
         var movie=f.AddMovie();movie.Ctf=3;movie.Motion=1;movie.CtfSignal=12;f.Session.SetDisposition([movie.Index],WarpDisposition.Auto);
         Assert.Equal(1,f.Session.CountExportable(false));
@@ -33,48 +33,44 @@ public sealed partial class SessionServiceTests
     public void PointingAtACopyOfTheGainReferenceRedoesNothing()
     {
         using var f=new Fixture();string gain=f.Gain(),copy=Path.Combine(f.Root,"elsewhere","gain.mrc");
-        f.Session.Apply(f.Session.Settings with{CorrectGain=true,GainPath=gain});f.AddMovie();
+        f.Session.Apply(f.Session.Settings.In(gain: gain) with { CorrectGain=true });f.AddMovie();
         Directory.CreateDirectory(Path.GetDirectoryName(copy)!);File.Copy(gain,copy);File.Delete(gain);
-        var next=f.Session.Settings with{GainPath=copy};
-        Assert.DoesNotContain("Redo",f.Session.GetSettingsImpact(next));
+        var next=f.Session.Settings.In(gain: copy);
+        Assert.Empty(WarpTestSettings.ImpactOf(f.Session,next).Redo);
         f.Session.Apply(next);Assert.Equal(WarpStage.None,f.Session.Movies[0].Stale);
     }
     [Fact]
-    public void ReferencesHoldForAWholeRunAndWorkersLoadANewRevisionAnew()
+    public void ReferencesAreMeasuredAtStartAndApplyAndWorkersLoadANewRevisionAnew()
     {
         using var f=new Fixture();string gain=f.Gain();
-        f.Session.Apply(f.Session.Settings with{CorrectGain=true,GainPath=gain});var movie=f.AddMovie();
+        f.Session.Apply(f.Session.Settings.In(gain: gain) with { CorrectGain=true });var movie=f.AddMovie();
         string before=f.Task().InitFingerprint;
-        // A training finishing mid-run takes the keys again: a reference changed or unreadable then changes nothing.
-        f.SetRunning(true);
-        File.AppendAllText(gain,"changed");Invoke(f.Session,"RecomputeStageKeys");Invoke(f.Session,"RefreshStates");
-        Assert.Equal(WarpStage.None,movie.Stale);
-        File.Move(gain,gain+".away");Invoke(f.Session,"RecomputeStageKeys");Invoke(f.Session,"RefreshStates");
+        // Keys made anew without measuring keep the reference results were made with.
+        File.AppendAllText(gain,"changed");Invoke(f.Session,"RecomputeStageKeys",false);Invoke(f.Session,"RefreshStates");
         Assert.Equal(WarpStage.None,movie.Stale);Assert.Equal(before,f.Task().InitFingerprint);
-        File.Move(gain+".away",gain);f.SetRunning(false);
-        // The next Start takes it, redoes what it changes, and its workers load it anew.
-        Invoke(f.Session,"RecomputeStageKeys");Invoke(f.Session,"RefreshStates");
+        // Applying, also while running, measures it: what it changed is redone, and workers load it anew.
+        f.SetRunning(true);f.Session.Apply(f.Session.Settings);f.SetRunning(false);
         Assert.True(movie.Stale.HasFlag(WarpStage.Motion));Assert.NotEqual(before,f.Task().InitFingerprint);
     }
     [Fact]
     public void PointingTheGainAtAPathThatCannotBeReadKeepsTheOneResultsWereMadeWith()
     {
         using var f=new Fixture();string gain=f.Gain();
-        f.Session.Apply(f.Session.Settings with{CorrectGain=true,GainPath=gain});var movie=f.AddMovie();
-        var away=f.Session.Settings with{GainPath=Path.Combine(f.Root,"mount","gain.mrc")};
-        Assert.DoesNotContain("Redo",f.Session.GetSettingsImpact(away));f.Session.Apply(away);Assert.Equal(WarpStage.None,movie.Stale);
+        f.Session.Apply(f.Session.Settings.In(gain: gain) with { CorrectGain=true });var movie=f.AddMovie();
+        var away=f.Session.Settings.In(gain: Path.Combine(f.Root,"mount","gain.mrc"));
+        Assert.Empty(WarpTestSettings.ImpactOf(f.Session,away).Redo);f.Session.Apply(away);Assert.Equal(WarpStage.None,movie.Stale);
         // Back to the file, touched meanwhile: the same contents.
-        File.SetLastWriteTimeUtc(gain,DateTime.UtcNow.AddHours(1));f.Session.Apply(f.Session.Settings with{GainPath=gain});
+        File.SetLastWriteTimeUtc(gain,DateTime.UtcNow.AddHours(1));f.Session.Apply(f.Session.Settings.In(gain: gain));
         Assert.Equal(WarpStage.None,movie.Stale);
         // Contents of its own at the other path, once it can be read, do redo.
-        Directory.CreateDirectory(Path.GetDirectoryName(away.GainPath)!);File.WriteAllText(away.GainPath,"another reference");
+        Directory.CreateDirectory(Path.GetDirectoryName(away.Folders[0].GainPath)!);File.WriteAllText(away.Folders[0].GainPath,"another reference");
         f.Session.Apply(away);Assert.True(movie.Stale.HasFlag(WarpStage.Motion));
     }
     [Fact]
     public async Task StartWithAnUnreadableGainReferenceFailsBeforeAnyTask()
     {
         using var f=new Fixture();string gain=f.Gain();
-        f.Session.Apply(f.Session.Settings with{CorrectGain=true,GainPath=gain});var movie=f.AddMovie();File.Delete(gain);
+        f.Session.Apply(f.Session.Settings.In(gain: gain) with { CorrectGain=true });var movie=f.AddMovie();File.Delete(gain);
         using var stop=new CancellationTokenSource(TimeSpan.FromSeconds(5));
         var error=await Assert.ThrowsAsync<ArgumentException>(()=>f.Manager.RunAsync(f.Identity,f.Session.Settings,stop.Token));
         Assert.Contains("gain reference",error.Message);
@@ -83,64 +79,46 @@ public sealed partial class SessionServiceTests
 
     // Decimals by value, and settings without effect.
     private static Dictionary<string,ulong> Keys(WarpSettings s)=>
-        (Dictionary<string,ulong>)typeof(WarpSession).GetMethod("StageKeys",BindingFlags.Static|BindingFlags.NonPublic)!.Invoke(null,[s,null,null])!;
+        (Dictionary<string,ulong>)typeof(WarpSession).GetMethod("StageKeys",BindingFlags.Static|BindingFlags.NonPublic)!.Invoke(null,[s,true,null,null])!;
     [Fact]
     public void DecimalsWrittenWithMoreZerosAreTheSameSetting()
     {
         using var f=new Fixture();var movie=f.AddMovie();var applied=f.Session.Settings;
         var next=applied with{Cs=2.70m,MinSeparation=0.80m,Diameter=applied.Diameter+10};
-        Assert.Equal("Redo picking, extraction.",f.Session.GetSettingsImpact(next));
+        Assert.Equal(["pick","extract"],WarpTestSettings.ImpactOf(f.Session,next).Redone());
         f.Session.Apply(next);Assert.Equal(WarpStage.Pick|WarpStage.Extract,movie.Stale);
         Assert.Equal(Keys(applied with{Cs=2.7m,Pixel=1m,TotalDose=40m}),Keys(applied with{Cs=2.70m,Pixel=1.000m,TotalDose=40.0m}));
     }
     [Fact]
-    public void ChromaticAberrationAndEerGroupsForOtherMoviesRedoNothing()
+    public void EerGroupsForOtherMoviesRedoNothing()
     {
-        using var f=new Fixture();f.Session.Apply(f.Session.Settings with{InputPattern="*.tif"});var movie=f.AddMovie();
-        foreach(var next in new[]{f.Session.Settings with{Cc=3.4m},f.Session.Settings with{EerGrouping=20}})
-        {
-            Assert.DoesNotContain("Redo",f.Session.GetSettingsImpact(next));
-            f.Session.Apply(next);Assert.Equal(WarpStage.None,movie.Stale);
-        }
-        // Patterns that may match EER movies keep the groups.
-        foreach(string pattern in new[]{"*.eer","*"})
-        {
-            using var g=new Fixture();g.Session.Apply(g.Session.Settings with{InputPattern=pattern});g.AddMovie();
-            Assert.StartsWith("Redo motion",g.Session.GetSettingsImpact(g.Session.Settings with{EerGrouping=20}));
-        }
+        // Frame groups apply to EER movies alone, known by their extension.
+        using var f=new Fixture();var tiff=f.AddMovie(extension:".tif");var eer=f.AddMovie();
+        var next=f.Session.Settings with{EerGrouping=20};
+        Assert.Equal(1,WarpTestSettings.ImpactOf(f.Session,next).Redo.Single(r=>r.Stage=="motion").Movies);
+        f.Session.Apply(next);Assert.Equal(WarpStage.None,tiff.Stale);Assert.True(eer.Stale.HasFlag(WarpStage.Motion));
     }
     [Fact]
-    public void APatternNamingTheSameMoviesRedoesNothing()
+    public void AnotherPatternRedoesNothing()
     {
-        // A pattern naming one kind of movie keys them without what does not apply to that kind (EER frame groups for TIFF
-        // movies, the defect map for EER movies), and a generic one with it.
-        using var f=new Fixture();f.Session.Apply(f.Session.Settings with{InputPattern="*.tif",EerGrouping=20});var tiff=f.AddMovie(extension:".tif");
-        foreach(string pattern in new[]{"*","*.tiff","*.tif"})
+        using var f=new Fixture();var movie=f.AddMovie();
+        foreach(string pattern in new[]{"*","*.EER","exposure_*.eer"})
         {
-            var next=f.Session.Settings with{InputPattern=pattern};
-            Assert.DoesNotContain("Redo",f.Session.GetSettingsImpact(next));f.Session.Apply(next);Assert.Equal(WarpStage.None,tiff.Stale);
+            var next=f.Session.Settings.In(pattern: pattern);
+            Assert.Empty(WarpTestSettings.ImpactOf(f.Session,next).Redo);f.Session.Apply(next);Assert.Equal(WarpStage.None,movie.Stale);
         }
-        using var g=new Fixture();string defects=g.Gain("defects.mrc");g.Session.Apply(g.Session.Settings with{CorrectDefects=true,DefectsPath=defects});var eer=g.AddMovie();
-        foreach(string pattern in new[]{"*","*.eer"})
-        {
-            var next=g.Session.Settings with{InputPattern=pattern};
-            Assert.DoesNotContain("Redo",g.Session.GetSettingsImpact(next));g.Session.Apply(next);Assert.Equal(WarpStage.None,eer.Stale);
-        }
-        // What does apply still redoes, pattern changed or not.
-        var grouped=g.Session.Settings with{InputPattern="*",EerGrouping=20};
-        Assert.StartsWith("Redo motion",g.Session.GetSettingsImpact(grouped));g.Session.Apply(grouped);Assert.True(eer.Stale.HasFlag(WarpStage.Motion));
     }
     [Fact]
     public async Task DefectMapsAreNeitherKeyedNorLoadedForEerMovies()
     {
         using var f=new Fixture();var movie=f.AddMovie();string defects=f.Gain("defects.mrc");
         var next=f.Session.Settings with{CorrectDefects=true,DefectsPath=defects};
-        Assert.DoesNotContain("Redo",f.Session.GetSettingsImpact(next));
-        var check=Assert.Single(await f.Session.CheckInputAsync(next),c=>c.Item=="Defects");Assert.Null(check.Passed);Assert.Contains("EER",check.Detail);
+        Assert.Empty(WarpTestSettings.ImpactOf(f.Session,next).Redo);
+        var check=Assert.Single(await f.Session.CheckInputAsync(next,1),c=>c.Item=="Defects");Assert.Null(check.Passed);Assert.Contains("EER",check.Detail);
         f.Session.Apply(next);Assert.Equal(WarpStage.None,movie.Stale);
         Assert.Equal("",f.Task().Init[0].Content[4]);
         // TIFF movies are corrected.
-        using var g=new Fixture();g.Session.Apply(g.Session.Settings with{InputPattern="*.tiff"});var tiff=g.AddMovie();
+        using var g=new Fixture();g.Session.Apply(g.Session.Settings.In(pattern: "*.tiff"));var tiff=g.AddMovie(extension:".tiff");
         g.Session.Apply(g.Session.Settings with{CorrectDefects=true,DefectsPath=defects});
         Assert.True(tiff.Stale.HasFlag(WarpStage.Motion));Assert.Equal(defects,g.Task().Init[0].Content[4]);
     }
@@ -149,7 +127,7 @@ public sealed partial class SessionServiceTests
     [Fact]
     public void SettingsEveryMovieWouldFailOrComeOutBlankWithAreRejected()
     {
-        var valid=new WarpSettings{InputPath="/data"};
+        var valid=new WarpSettings().In(path: "/data");
         Assert.Null(WarpSession.ValidateSettings(valid));
         // CTF beyond Nyquist at the target pixel size; the limit itself is fine.
         Assert.NotNull(WarpSession.ValidateSettings(valid with{TargetPixelSize=2.5m}));
@@ -160,10 +138,10 @@ public sealed partial class SessionServiceTests
         Assert.NotNull(WarpSession.ValidateSettings(valid with{EerGrouping=10,SkipFirst=5,SkipLast=5,Denoise=false}));
         Assert.Null(WarpSession.ValidateSettings(valid with{EerGrouping=10,SkipFirst=4,SkipLast=5,Denoise=false}));
         Assert.NotNull(WarpSession.ValidateSettings(valid with{EerGrouping=10,SkipFirst=4,SkipLast=5}));
-        Assert.Null(WarpSession.ValidateSettings(valid with{InputPattern="*.tif",EerGrouping=10,SkipFirst=5,SkipLast=5}));
+        Assert.Null(WarpSession.ValidateSettings(valid.In(pattern: "*.tif") with { EerGrouping=10, SkipFirst=5, SkipLast=5 }));
         // More EER groups than motion correction can fit.
         Assert.NotNull(WarpSession.ValidateSettings(valid with{EerGrouping=300}));Assert.Null(WarpSession.ValidateSettings(valid with{EerGrouping=128}));
-        Assert.Null(WarpSession.ValidateSettings(valid with{InputPattern="*.mrc",EerGrouping=300}));
+        Assert.Null(WarpSession.ValidateSettings(valid.In(pattern: "*.mrc") with { EerGrouping=300 }));
         // A particle wider than its box.
         Assert.NotNull(WarpSession.ValidateSettings(valid with{Box=256,Diameter=400}));Assert.NotNull(WarpSession.ValidateSettings(valid with{Box=96,Diameter=140}));
         Assert.Null(WarpSession.ValidateSettings(valid with{Box=256,Diameter=200}));
@@ -230,7 +208,7 @@ public sealed partial class SessionServiceTests
         Assert.DoesNotContain(task.Main,c=>c.Name==WorkerCommandNames.MovieProcessMovement);
         f.Finished(task.TaskId);
         f.Collect();
-        Assert.Equal(Field<Dictionary<string,ulong>>(f.Session,"_stageKeys")["average"],movie.Completed["average"]);
+        Assert.Equal(WarpTestSettings.StageKeysOf(f.Session)["average"],movie.Completed["average"]);
         Assert.True(movie.MotionRevision>before);
     }
 
@@ -247,7 +225,7 @@ public sealed partial class SessionServiceTests
         File.SetUnixFileMode(locked,UnixFileMode.None);
         try
         {
-            f.Session.Apply(f.Session.Settings with{InputPath=input,Recursive=true,InputPattern="*.mrc"});f.OutputFolders();
+            f.Session.Apply(f.Session.Settings.In(path: input, subfolders: true, pattern: "*.mrc"));f.OutputFolders();
             Discover(f.Session);Discover(f.Session);
             Assert.Equal(["b.mrc","c.mrc"],f.Session.Movies.Select(m=>m.Name).Order());
             Assert.Contains(longName,f.Session.Problem);Assert.DoesNotContain("Can't read the movie folder",f.Session.Problem);
@@ -272,7 +250,7 @@ public sealed partial class SessionServiceTests
         File.CreateSymbolicLink(Path.Combine(other,"input",id+"_outside.mrc"),outside);File.WriteAllText(Path.Combine(other,"average",id+"_outside.mrc"),"average");
         // A folder of links to movies outside the input folder is how some inputs are laid out: those are movies.
         File.CreateSymbolicLink(Path.Combine(input,"links","outside.mrc"),outside);
-        f.Session.Apply(f.Session.Settings with{InputPath=input,Recursive=true,InputPattern="*.mrc"});f.OutputFolders();
+        f.Session.Apply(f.Session.Settings.In(path: input, subfolders: true, pattern: "*.mrc"));f.OutputFolders();
         Discover(f.Session);Discover(f.Session);Discover(f.Session);
         Assert.Equal([Path.Combine(input,"a.mrc"),Path.Combine(input,"links","outside.mrc"),Path.Combine(input,"sub","b.mrc")],f.Session.Movies.Select(m=>m.InputPath).Order());
     }
@@ -282,39 +260,37 @@ public sealed partial class SessionServiceTests
         if(OperatingSystem.IsWindows())return;
         using var f=new Fixture();string before=Path.Combine(f.Root,"buffer"),after=Path.Combine(f.Root,"project","buffer");
         Directory.CreateDirectory(before);File.WriteAllText(Path.Combine(before,"a.mrc"),"movie a");File.WriteAllText(Path.Combine(before,"b.mrc"),"movie b");
-        f.Session.Apply(f.Session.Settings with{InputPath=before,InputPattern="*.mrc"});f.OutputFolders();Discover(f.Session);Discover(f.Session);
+        f.Session.Apply(f.Session.Settings.In(path: before, pattern: "*.mrc"));f.OutputFolders();Discover(f.Session);Discover(f.Session);
         Assert.Equal(2,f.Session.Movies.Count);var rows=Field<List<WarpMovie>>(f.Session,"_movies");
-        foreach(var m in rows){m.Completed=new(Field<Dictionary<string,ulong>>(f.Session,"_stageKeys"));m.Done=WarpStage.All;}
-        // Moved, with b rewritten on the way: a keeps its results, b starts over as a movie of its own.
+        foreach(var m in rows){m.Completed=new(WarpTestSettings.StageKeysOf(f.Session));m.Done=WarpStage.All;}
+        // Moved, with b rewritten on the way: a keeps its results; the other b is a second movie by that name, which is not added.
         Directory.CreateDirectory(Path.GetDirectoryName(after)!);Directory.Move(before,after);File.AppendAllText(Path.Combine(after,"b.mrc")," again");
-        f.Session.Apply(f.Session.Settings with{InputPath=after});Discover(f.Session);Discover(f.Session);
-        Assert.Equal(3,f.Session.Movies.Count);
+        f.Session.Apply(f.Session.Settings.In(path: after));Discover(f.Session);Discover(f.Session);
+        Assert.Equal(2,f.Session.Movies.Count);Assert.Contains("(b.mrc)",f.Session.Problem);
         var a=rows.Single(m=>m.Name=="a.mrc");Assert.Equal(Path.Combine(after,"a.mrc"),a.InputPath);Assert.Equal(WarpStage.None,f.Session.Movies[a.Index].Stale);
         Assert.Equal(Path.Combine(after,"a.mrc"),new FileInfo(Path.Combine(f.Session.Settings.OutputPath,"input",Path.GetFileName(a.ProcessingPath))).LinkTarget);
     }
     [Fact]
-    public void AMovieFoundWhereARemappedRowCameFromGetsAFolderOfItsOwn()
+    public void AnotherMovieWhereARemappedRowCameFromIsNotAdded()
     {
         if(OperatingSystem.IsWindows())return;
         using var f=new Fixture();string before=Path.Combine(f.Root,"buffer"),after=Path.Combine(f.Root,"project","buffer");
         Directory.CreateDirectory(before);File.WriteAllText(Path.Combine(before,"a.mrc"),"movie a");
-        f.Session.Apply(f.Session.Settings with{InputPath=before,InputPattern="*.mrc"});f.OutputFolders();Discover(f.Session);Discover(f.Session);
+        f.Session.Apply(f.Session.Settings.In(path: before, pattern: "*.mrc"));f.OutputFolders();Discover(f.Session);Discover(f.Session);
         Directory.CreateDirectory(Path.GetDirectoryName(after)!);Directory.Move(before,after);
-        f.Session.Apply(f.Session.Settings with{InputPath=after});Discover(f.Session);Discover(f.Session);
-        // Another a.mrc where the first one was: a movie of its own, which must not process into the first one's files.
+        f.Session.Apply(f.Session.Settings.In(path: after));Discover(f.Session);Discover(f.Session);
+        // Another a.mrc where the first one was: a second movie by that name, which must not process into the first one's files.
         Directory.CreateDirectory(before);File.WriteAllText(Path.Combine(before,"a.mrc"),"another movie");
-        f.Session.Apply(f.Session.Settings with{InputPath=before});Discover(f.Session);Discover(f.Session);
-        var rows=Field<List<WarpMovie>>(f.Session,"_movies");Assert.Equal(2,rows.Count);
-        Assert.NotEqual(rows[0].Id,rows[1].Id);Assert.NotEqual(rows[0].ProcessingPath,rows[1].ProcessingPath);
-        string Link(WarpMovie m)=>new FileInfo(Path.Combine(f.Session.Settings.OutputPath,"input",Path.GetFileName(m.ProcessingPath))).LinkTarget!;
-        Assert.Equal(Path.Combine(after,"a.mrc"),Link(rows[0]));Assert.Equal(Path.Combine(before,"a.mrc"),Link(rows[1]));
+        f.Session.Apply(f.Session.Settings.In(path: before));Discover(f.Session);Discover(f.Session);
+        var row=Assert.Single(Field<List<WarpMovie>>(f.Session,"_movies"));Assert.Contains("(a.mrc)",f.Session.Problem);
+        Assert.Equal(Path.Combine(after,"a.mrc"),new FileInfo(Path.Combine(f.Session.Settings.OutputPath,"input",Path.GetFileName(row.ProcessingPath))).LinkTarget);
     }
     [Fact]
     public void AMovieFolderHoldingOnlyAnotherSessionsFilesSaysSo()
     {
         using var f=new Fixture();string input=Path.Combine(f.Root,"in");Directory.CreateDirectory(input);
         File.WriteAllText(Path.Combine(input,new string('0',64)+"_a.mrc"),"movie");
-        f.Session.Apply(f.Session.Settings with{InputPath=input,InputPattern="*.mrc"});f.OutputFolders();Discover(f.Session);Discover(f.Session);
+        f.Session.Apply(f.Session.Settings.In(path: input, pattern: "*.mrc"));f.OutputFolders();Discover(f.Session);Discover(f.Session);
         Assert.Empty(f.Session.Movies);Assert.Contains("another Warp session",f.Session.Problem);
         // With a movie of its own beside them, there is nothing to say.
         File.WriteAllText(Path.Combine(input,"b.mrc"),"movie");Discover(f.Session);Discover(f.Session);
@@ -324,7 +300,7 @@ public sealed partial class SessionServiceTests
     public void APassOverMoviesFoundBeforeLooksAtThemOnlyOnceAMinute()
     {
         using var f=new Fixture();string input=Path.Combine(f.Root,"in");Directory.CreateDirectory(input);
-        f.Session.Apply(f.Session.Settings with{InputPath=input,InputPattern="*.mrc"});f.OutputFolders();
+        f.Session.Apply(f.Session.Settings.In(path: input, pattern: "*.mrc"));f.OutputFolders();
         var movies=Field<List<WarpMovie>>(f.Session,"_movies");var byInput=Field<Dictionary<string,WarpMovie>>(f.Session,"_byInput");
         for(int i=0;i<5000;i++)
         {

@@ -22,26 +22,48 @@ public partial class DataManager
         .Where(queue => !queue.IsManaged && queue.QueueType.HasFlag(JobQueueType.GPU))
         .Select(queue => queue.AsReadOnly()).ToArray();
 
-    public async Task ApplyWarpSettings(ReadOnlyUser user, ReadOnlyWarpJob job, WarpSettings settings)
+    /// <summary>
+    /// Applies the settings to the job's session, also while processing runs or its start is queued (see
+    /// <see cref="WarpSession.Apply"/>), and keeps them on the job for the next start, all under the lock. The gain and
+    /// defect references are read before it: one that cannot be read is refused while the session is active.
+    /// </summary>
+    public Task<WarpImpact> ApplyWarpSettings(ReadOnlyUser user, ReadOnlyWarpJob job, WarpSettings settings)
     {
-        ILiveSessionLease<WarpSession> lease = null;
-        try
+        ArgumentNullException.ThrowIfNull(settings);
+        return ApplyWarp(user, job, _ => settings, (session, by) => session.Apply(settings, save: false, appliedBy: by));
+    }
+    /// <summary>
+    /// Applies the session's draft of version <paramref name="draftVersion"/>, the one whose impact the user was shown, as
+    /// <see cref="ApplyWarpSettings"/> applies settings; a draft changed since is refused with what changed.
+    /// </summary>
+    public Task<WarpImpact> ApplyWarpDraft(ReadOnlyUser user, ReadOnlyWarpJob job, int draftVersion) =>
+        ApplyWarp(user, job, session => session.Setup.Draft ?? session.Settings, (session, by) => session.ApplyDraft(draftVersion, save: false, appliedBy: by));
+
+    private async Task<WarpImpact> ApplyWarp(ReadOnlyUser user, ReadOnlyWarpJob job, Func<WarpSession, WarpSettings> settingsOf, Func<WarpSession, string, WarpImpact> apply)
+    {
+        WarpImpact impact = null;
+        using (var lease = await LeaseWritableLiveSession(user, job))
         {
+            var session = (WarpSession)lease.Session;
+            var settings = settingsOf(session);
+            string unreadable = await Task.Run(() =>
+            {
+                string problem = WarpSession.UnreadableReference(settings);
+                if (problem == null) session.ReviseReferences(settings);
+                return problem;
+            }).ConfigureAwait(false);
             await ExecuteWithLock(() =>
             {
                 var (actor, sessionJob) = ResolveWritableLiveSession(user, job);
-                var warpJob = (WarpJob)sessionJob;
-                EnsureLiveSessionStopped(warpJob);
-                lease = WarpSessions.Acquire(warpJob.Identity, warpJob.Settings);
-                var session = lease.Session;
-                session.Apply(settings with { OutputPath = warpJob.DirectoryPath }, save: false);
-                _dataRepository.UpdateJob(actor, warpJob, _ => warpJob.Settings = session.Settings);
+                if (unreadable != null && (LiveSessionActive(sessionJob) || session.Running)) throw new InvalidOperationException(unreadable);
+                impact = apply(session, AppliedBy(actor));
+                _dataRepository.UpdateJob(actor, sessionJob, _ => sessionJob.KeepSettings(session));
                 return Task.CompletedTask;
             });
             await FlushLiveSession(lease);
         }
-        finally { lease?.Dispose(); }
         await JobUpdated.InvokeHierarchy(job, GroupName.JobHierarchy(job.Space.Project.Id, job.Space.Id, job.Id));
+        return impact;
     }
 
     /// <summary>

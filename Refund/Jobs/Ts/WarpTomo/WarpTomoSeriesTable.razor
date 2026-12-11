@@ -1,4 +1,6 @@
 @using Refund.Services.WarpTomo
+@using Refund.Services.LiveSession
+@using Refund.Jobs.LiveSession
 @* The series table: columns in pipeline order, paged, its rows in the order Order gives them, so the detail's previous
    and next follow it. A selected stage brings its state and readings forward, right after the stage dots. Each column
    priority hides once the table is narrower than the columns up to it need. A reading whose step isn't current
@@ -130,7 +132,7 @@
     private Task SortBy(string key) { _pageIndex = 0; return OnSort.InvokeAsync((key, Sort == key && !Descending)); }
     private void GoTo(int page) { _pageIndex = Math.Clamp(page, 0, PageCount - 1); RefreshPage(); }
     private string SortAria(string key) => Sort != key ? null : Descending ? "descending" : "ascending";
-    private bool On(string step) => All.Any(s => WarpTomoText.Status(s, step) != WarpTomoStageStatus.Off);
+    private bool On(string step) => All.Any(s => WarpTomoText.Status(s, step) != StageStatus.Off);
 
     // ---------- Columns ----------
 
@@ -196,7 +198,7 @@
     private static RenderFragment StateCell(WarpTomoSeries s, string step)
     {
         var status = WarpTomoText.Status(s, step);
-        string failure = status == WarpTomoStageStatus.Failed ? WarpTomoText.Failure(s, step) : null;
-        return @<span class="status-chip" title="@failure"><i style="--dot:@WarpTomoText.Color(status)" class="@(WarpTomoText.IsRing(status) ? "ring" : null)"></i>@WarpTomoText.Word(s, step)</span>;
+        string failure = status == StageStatus.Failed ? WarpTomoText.Failure(s, step) : null;
+        return @<span class="status-chip" title="@failure"><i style="--dot:@StageStatusLook.Color(status)" class="@(StageStatusLook.IsRing(status) ? "ring" : null)"></i>@WarpTomoText.Word(s, step)</span>;
     }
 }

@@ -9,7 +9,8 @@ namespace Refund.Services.Warp;
 internal sealed record WarpCheckpoint(int Schema,WarpSettings Settings,IReadOnlyList<WarpMovie> Movies,
     string ModelPath,int Model,int LastTrainingCount,DateTime? LastInputAt,DateTime? LastResultAt,
     WarpFilters Filters,WarpHistogramCheckpoint Histogram,ulong ModelPreparationKey,int MinDenoiseModel,
-    ReferenceRevision GainRevision,ReferenceRevision DefectsRevision,PendingTraining PendingTraining);
+    Dictionary<int,ReferenceRevision> GainRevisions,ReferenceRevision DefectsRevision,PendingTraining PendingTraining,
+    IReadOnlyList<DraftEdit> DraftEdits,IReadOnlyList<WarpAppliedChange> History);
 /// <summary>
 /// The histogram and the movies it counts, with the picking revision of each and the length and write time of the pick
 /// list counted, so a histogram still being built is kept too and a movie that left can still be subtracted.
@@ -50,8 +51,8 @@ public sealed partial class WarpSession : ILiveSession<WarpSession,WarpSettings,
     private readonly Queue<int> _particleCacheOrder=[];
     private static readonly JsonSerializerOptions JsonOptions=new(){NumberHandling=JsonNumberHandling.AllowNamedFloatingPointLiterals};
     public event Action Changed;
-    /// <summary>The settings processing runs with. Discovery looks where they say: any new settings count as a new folder (see <see cref="FileListing{TRow}.FolderChanged"/>).</summary>
-    public WarpSettings Settings {get;private set{field=value;_listing.Folder=DiscoveryFolder(value);}}=new();
+    /// <summary>The settings processing runs with. Discovery looks where they say (see <see cref="ListFolders"/>).</summary>
+    public WarpSettings Settings {get;private set{field=value;ListFolders(value);}}=new();
     public IReadOnlyList<WarpMovie> Movies=>_view;
     public int ItemCount=>_view.Count;
     /// <summary>
@@ -152,8 +153,6 @@ public sealed partial class WarpSession : ILiveSession<WarpSession,WarpSettings,
         _dispatcher=new(identity.LaneQueue(""),identity.LaneLogs(""),identity.Key,logger);
         _models=new(Path.Combine(identity.SessionDirectory,"models"),_stateFile,()=>_dispatcher.InFlight.Keys,logger,identity.Key);
         _stages=new(["motion","average","junk","ctf","denoise","pick","extract"],StageInputs);
-        // Before Settings is first set: setting it points the listing at the settings' folder.
-        _listing=new(_sync,_movies,_byInput,Listed,Acquired,SourceChanged,InputSettled,()=>_ids=_movies.Select(m=>m.Id).ToHashSet(StringComparer.Ordinal));
         // Only a checkpoint that is not there makes a new session: File.Exists says false on any error (a stat that failed
         // just now), and the empty session's first save would replace the real checkpoint.
         bool restore=true;try{File.GetAttributes(_stateFile.Path);}catch(Exception ex) when(ex is FileNotFoundException or DirectoryNotFoundException){restore=false;}
@@ -166,20 +165,21 @@ public sealed partial class WarpSession : ILiveSession<WarpSession,WarpSettings,
                 // Paths are saved relative to the session's folder, so they move with it.
                 string root=identity.SessionDirectory;
                 string Restore(string path)=>WarpPaths.Resolve(root,path);
-                Settings=NormalizeSettings(saved.Settings) with{OutputPath=Path.Combine(root,"processing")};
+                // Rows first: setting the settings lists their folders, and a listing knows the rows already found there.
                 _movies.AddRange(saved.Movies.Select(m=>MapPaths(m,Restore)));
+                foreach(var m in _movies){m.ActiveStage="";_byInput[m.InputPath]=m;_byName.TryAdd(m.Name,m);}
+                Settings=NormalizeSettings(saved.Settings) with{OutputPath=Path.Combine(root,"processing")};
                 _models.Key=saved.ModelPreparationKey;_models.Version=saved.Model;_models.CurrentFile=Restore(saved.ModelPath);_models.LastTrainingCount=saved.LastTrainingCount;_models.RedoFloor=saved.MinDenoiseModel;
-                _gainRevision=saved.GainRevision;_defectsRevision=saved.DefectsRevision;
+                _gainRevisions=saved.GainRevisions??[];_defectsRevision=saved.DefectsRevision;
                 _models.Pending=saved.PendingTraining is {} pending?pending with{OutputModel=Restore(pending.OutputModel)}:null;
                 LastInputAt=saved.LastInputAt;LastResultAt=saved.LastResultAt;_filters=saved.Filters;
-                foreach(var m in _movies){m.ActiveStage="";_byInput[m.InputPath]=m;}
+                _history.AddRange(saved.History??[]);_draft.Restore(saved.DraftEdits,Settings);
                 foreach(var m in _movies)_changedRows.Add(m.Index);PublishRows();
                 // A missing model file only stops new denoising until the next model; existing results stay valid.
                 if(_models.CurrentFile.Length>0&&!File.Exists(_models.CurrentFile))_models.CurrentFile="";
                 // A model trained on differently prepared input is not used.
-                RecomputeStageKeys();
+                RecomputeStageKeys(false);
                 if(Model>0&&_models.Key!=ModelKey)_models.Forget();
-                AdoptKeysOfLinkedFiles();
                 RefreshStates();
                 RestoreHistogram(saved.Histogram);
                 PublishRows();
@@ -190,10 +190,11 @@ public sealed partial class WarpSession : ILiveSession<WarpSession,WarpSettings,
         }
         else
         {
-            Settings=NormalizeSettings(initialSettings??Settings) with{OutputPath=Path.Combine(identity.SessionDirectory,"processing")};RecomputeStageKeys();
+            Settings=NormalizeSettings(initialSettings??Settings) with{OutputPath=Path.Combine(identity.SessionDirectory,"processing")};RecomputeStageKeys(true);
             // A cleared session keeps its filter thresholds (see KeepFilters); a new one starts from the defaults.
             _filters=ReadSavedFilters(identity.SessionDirectory)??new();
         }
+        PublishSetup();PublishFolderStatus();
         // While stopped, a histogram being built goes on without waiting, and the views it changes render at most once a
         // second until it is done; saves follow SessionStateFile.SaveInterval either way.
         _checkpointLoop=Task.Run(async()=>{try{bool more=false,unpublished=false;long published=Environment.TickCount64-1000;while(!_lifetime.IsCancellationRequested){if(!more)await Task.Delay(5000,_lifetime.Token);more=false;
@@ -202,69 +203,8 @@ public sealed partial class WarpSession : ILiveSession<WarpSession,WarpSettings,
             if(_stateFile.Due)await SaveAsync();}}catch(OperationCanceledException){}catch(Exception ex){_logger.Error(ex,"Warp session checkpoint loop failed");}});
     }
 
-    /// <param name="save">Write the checkpoint before returning; DataManager passes false and calls <see cref="FlushAsync"/>
-    /// once it has left its lock.</param>
-    public void Apply(WarpSettings settings,bool save=true)
-    {
-        lock(_sync)
-        {
-            if(Running)throw new InvalidOperationException("Stop processing before changing settings.");
-            var (settingsBefore,gainBefore,defectsBefore,versionBefore)=(Settings,_gainRevision,_defectsRevision,_stateFile.Version);
-            var error=ValidateSettings(settings);if(error!=null)throw new ArgumentException(error);
-            var next=NormalizeSettings(settings) with{OutputPath=Path.Combine(Identity.SessionDirectory,"processing")};
-            var nextKeys=KeysFor(next);
-            bool processingChanged=_stages.Order.Any(stage=>_stageKeys[stage]!=nextKeys[stage]);
-            // The histogram shows every pick's scores, so only new picks make it start over (not new score bounds).
-            bool picksChanged=_stageKeys["pick"]!=nextKeys["pick"];
-            bool modelChanged=Model>0&&RetrainsModel(Settings,next);
-            var required=RequiredStages;
-            Settings=next;RecomputeStageKeys();AdoptKeysOfLinkedFiles();
-            // The model learned from inputs prepared the old way, or descends from another starting model; the next one
-            // trains from the starting model now chosen (or from scratch).
-            if(modelChanged)_models.Forget();
-            // Fewer required stages (picking turned off) also clear failures: a picking error no longer keeps a movie out.
-            if (processingChanged||(required&~RequiredStages)!=0)
-            {
-                foreach (var movie in _movies.Where(m => m.Failed))
-                {
-                    movie.Failed = false; movie.Error = ""; _changedRows.Add(movie.Index);
-                }
-            }
-            if(picksChanged)ResetHistogram();
-            RefreshStates();
-            // The same settings applied again (every Start does) leave nothing to write, unless something else is unsaved:
-            // a save writes the whole catalog.
-            if(Settings!=settingsBefore||_gainRevision!=gainBefore||_defectsRevision!=defectsBefore||_stateFile.Version!=versionBefore||_changedRows.Count>0)Save();
-        }
-        if(save)SaveAsync().GetAwaiter().GetResult();
-        Publish();
-    }
     /// <summary>Writes the checkpoint now if anything is unsaved.</summary>
     public Task FlushAsync()=>SaveAsync();
-    public string GetSettingsImpact(WarpSettings next)
-    {
-        if(next==Settings)return "";
-        // Against the keys results are compared with, so that this says what Apply does: a stage is redone for a kind of movie
-        // found unless one of the keys it would take on is its own (see AdoptKeysOfLinkedFiles).
-        var before=_stageKeys;var normalized=NormalizeSettings(next);var (gain,defects)=RevisedReferences(normalized);
-        var after=StageKeys(normalized,gain?.Token,defects?.Token);
-        var kinds=_view.Select(m=>KindPattern(m.InputPath)).Distinct().Select(kind=>KindKeys(normalized,gain?.Token,defects?.Token,kind).Append(after).ToArray()).DefaultIfEmpty([after]).ToArray();
-        // With junk detection turned off there is no junk to detect again, and with picking off nothing is picked again.
-        string[] changed=_stages.Order.Where(k=>kinds.Any(accepted=>accepted.All(keys=>keys[k]!=before[k]))&&(k!="junk"||next.DetectJunk)&&(k is not ("pick" or "extract")||next.PickingEnabled)).ToArray();
-        // Apply forgets any model whose results are still current, also one whose file went missing.
-        string retrain=Model>0&&_models.RedoFloor<=Model&&RetrainsModel(Settings,normalized)?" Train a new denoiser.":"";
-        // Picking is in no key: turned on, it picks the movies without current picks and extracts them from the raw movies.
-        int picking=next.PickingEnabled&&!Settings.PickingEnabled&&!changed.Contains("pick")
-            ?_view.Count(m=>!m.Failed&&!(m.Completed.TryGetValue("pick",out ulong p)&&p==before["pick"]&&m.Completed.TryGetValue("extract",out ulong e)&&e==before["extract"])):0;
-        string picks=picking>0?$" Pick and extract {picking:N0} {(picking==1?"micrograph":"micrographs")}.":"";
-        if(changed.Length>0)return "Redo "+string.Join(", ",changed.Select(StageLabel))+"."+picks+retrain;
-        if(picks.Length>0)return picks.TrimStart()+retrain;
-        // A new starting model redoes nothing yet: the new denoiser does, once it is trained.
-        if(retrain.Length>0)return "Train a new denoiser from the new starting model, then redo denoising, picking and extraction with it.";
-        // Optics groups are made when exporting: they change exports run from now on, never processing.
-        return ChangedSettings(next,Settings).All(EpuSettings.Contains)?"Retain current results; exports from now on use the new optics groups.":"Update discovery and training schedule; retain current results.";
-    }
-    private static readonly HashSet<string> EpuSettings=[nameof(WarpSettings.EpuOpticsGroups),nameof(WarpSettings.EpuMetadataPath),nameof(WarpSettings.EpuGroupRadius)];
     /// <summary>What applying these particle score bounds redoes: extraction, never picking.</summary>
     public string GetParticleBoundsImpact(WarpParticleBounds bounds)
     {
@@ -342,7 +282,7 @@ public sealed partial class WarpSession : ILiveSession<WarpSession,WarpSettings,
     private void Mutate(Action action){lock(_sync){action();_plotDirty=true;RefreshStates();Save();}Publish();}
     private void Publish()
     {
-        lock (_sync) { CountChangedRows(); PublishRows(); if (_plotDirty) { PlotVersion++; _plotDirty = false; } }
+        lock (_sync) { CountChangedRows(); PublishRows(); if (_plotDirty) { PlotVersion++; _plotDirty = false; } RefreshSetup(); PublishFolderStatus(); }
         var handlers = Changed;
         if (handlers == null) return;
         foreach (Action handler in handlers.GetInvocationList())
@@ -360,7 +300,8 @@ public sealed partial class WarpSession : ILiveSession<WarpSession,WarpSettings,
         foreach(var m in _movies)
         {
             var priorStale=m.Stale;m.Stale=0;
-            foreach(string stage in _stages.Order)if(m.Completed.TryGetValue(stage,out ulong completed)&&(completed!=_stageKeys[stage]||RedoneByModel(m,stage)))m.Stale|=StaleFlag(stage);
+            var keys=KeysOf(m);
+            foreach(string stage in _stages.Order)if(m.Completed.TryGetValue(stage,out ulong completed)&&(completed!=keys[stage]||RedoneByModel(m,stage)))m.Stale|=StaleFlag(stage);
             if(priorStale!=m.Stale)_changedRows.Add(m.Index);
             // Processed, and so accepted, means current results from every stage the settings require. A failed movie
             // waits for nothing (processing skips it until it is retried), so it counts as failed only.
@@ -382,6 +323,7 @@ public sealed partial class WarpSession : ILiveSession<WarpSession,WarpSettings,
             if(Exportable(m,false)){micrographs=(micrographs.Movies+1,micrographs.Particles+m.Particles);if(ParticlesCurrent(m))particleExport=(particleExport.Movies+1,particleExport.Particles+m.Particles);}
         }
         _counts=new(accepted,complete,pending,failed,outdated,particles,ImmutableArray.Create(stages),ImmutableArray.Create(statuses),trainingReady,awaiting,older,micrographs,particleExport);
+        RefreshStages();
     }
     /// <summary>
     /// Counts rows changed without a refresh (a movie just discovered) before they are published: the coordinator refreshes
@@ -410,7 +352,8 @@ public sealed partial class WarpSession : ILiveSession<WarpSession,WarpSettings,
         var (outcome,error)=await _stateFile.SaveAsync(()=>
         {
             CountChangedRows();PublishRows();GetParticleHistogram();
-            return new WarpCheckpoint(1,Settings,_view,_models.CurrentFile,Model,_models.LastTrainingCount,LastInputAt,LastResultAt,_filters,HistogramCheckpoint(),_models.Key,_models.RedoFloor,_gainRevision,_defectsRevision,_models.Pending);
+            return new WarpCheckpoint(1,Settings,_view,_models.CurrentFile,Model,_models.LastTrainingCount,LastInputAt,LastResultAt,_filters,HistogramCheckpoint(),_models.Key,_models.RedoFloor,
+                new(_gainRevisions),_defectsRevision,_models.Pending,_draft.Edits.ToArray(),_history.ToArray());
         },saved=>
         {
             // The session's own files are saved relative to its folder, so the checkpoint holds when the space moves.

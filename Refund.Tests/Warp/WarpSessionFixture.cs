@@ -13,7 +13,7 @@ internal sealed class WarpSessionFixture:IDisposable
     public LiveSessionManager<WarpSession, WarpSettings, WarpSessionSummary> Manager{get;}=new();
     public LiveSessionIdentity Identity{get;}
     public WarpSession Session{get;}
-    public WarpSessionFixture(){Directory.CreateDirectory(Root);Identity=new(1,2,3,Root,Path.Combine(Root,"tasks"));Session=Manager.GetOrCreate(Identity);Session.Apply(new(){InputPath=Root});}
+    public WarpSessionFixture(){Directory.CreateDirectory(Root);Identity=new(1,2,3,Root,Path.Combine(Root,"tasks"));Session=Manager.GetOrCreate(Identity);Session.Apply(new WarpSettings().In(path: Root));}
     /// <summary>A movie with every stage current and <paramref name="picks"/>; given <paramref name="extracted"/>, its extraction kept one particle.</summary>
     public WarpMovie AddMovie(string picks=TwoPicks,string? extracted=null){var row=Add(picks,extracted);Session.SetDisposition([row.Index],WarpDisposition.Auto);return row;}
     /// <summary>Movies as <see cref="AddMovie"/> makes them, added at once under the session's lock.</summary>
@@ -23,7 +23,7 @@ internal sealed class WarpSessionFixture:IDisposable
         var movies=Field<List<WarpMovie>>(Session,"_movies");int index=movies.Count;string star=Path.Combine(Root,$"{index}.star");File.WriteAllText(star,picks);
         var row=new WarpMovie{Index=index,Id=index.ToString(),Name=index.ToString(),InputPath=Path.Combine(Root,$"{index}.eer"),ParticleStarPath=star,
             ParticleStackPath=Path.Combine(Root,$"{index}_warp.mrcs"),PixelSize=1,EnhancedPixelSize=1,EnhancedPixelSizeY=1,Done=WarpStage.All,
-            PickingRevision=1,ExtractionRevision=1,Particles=extracted==null?0:1,Completed=new(Field<Dictionary<string,ulong>>(Session,"_stageKeys"))};
+            PickingRevision=1,ExtractionRevision=1,Particles=extracted==null?0:1,Completed=new(WarpTestSettings.StageKeysOf(Session))};
         if(extracted!=null)File.WriteAllText(row.ExtractedStarPath,extracted);
         movies.Add(row);return row;
     }

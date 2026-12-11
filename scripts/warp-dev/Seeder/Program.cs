@@ -118,7 +118,7 @@ static async Task Seed(string bootstrapFile)
                 ? Overlay(new WarpSettings { Preset = "GPU test · local workers" }, overrides)
                 : new WarpSettings
                 {
-                    Preset = "MOCK · local development", InputPath = Path.Combine(state, "input"), InputPattern = "*.mrc",
+                    Preset = "MOCK · local development", Folders = [new() { Number = 1, Path = Path.Combine(state, "input"), Pattern = "*.mrc" }],
                     Pixel = 2, TargetPixelSize = 2, TotalDose = 40, TrainCount = 4,
                     TrainingEpochs = 10, Diameter = 80, Box = 64, PickingEnabled = true, FitThickness = true
                 };

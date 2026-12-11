@@ -1,5 +1,7 @@
 @using Refund.Services.WarpTomo
 @using static Refund.Jobs.Ts.WarpTomo.WarpTomoSetupModel
+@using Refund.Services.LiveSession
+@using Refund.Jobs.LiveSession
 @{
     bool started = Overview.EverStarted;
     var summary = Session.Summary; var checkpoint = Session.Checkpoint; var picking = Session.Picking;
@@ -73,7 +75,7 @@
                     break;
                 default:
                     var ready = started ? null : ReadinessOf(cell, rail);
-                    bool failed = node?.Counts.Any(c => c.Status == WarpTomoStageStatus.Failed) == true;
+                    bool failed = node?.Counts.Any(c => c.Status == StageStatus.Failed) == true;
                     var (reading, readingTitle) = started && !off ? Reading(cell.Key, summary) : (null, null);
                     <div class="map-cell node-cell @place @(started ? LaneClass(cell) : null) @(off ? "off" : null) @(failed ? "has-failed" : null) @(ready?.Look)" role="listitem" data-step="@cell.Key">
                         <div class="node">
@@ -92,7 +94,7 @@
                                 <span class="counts">
                                     @foreach (var c in node.Counts)
                                     {
-                                        <button class="count" data-status="@c.Status" title="@($"{c.Count:N0} series {WarpTomoText.Label(c.Status)}")" @onclick="@(() => Count(cell.Key, c.Filter))"><WarpTomoStatusGlyph Status="c.Status" />@c.Count.ToString("N0")</button>
+                                        <button class="count" data-status="@c.Status" title="@($"{c.Count:N0} series {WarpTomoText.Label(c.Status)}")" @onclick="@(() => Count(cell.Key, c.Filter))"><StageStatusGlyph Status="c.Status" />@c.Count.ToString("N0")</button>
                                     }
                                     @if (node.Excluded > 0)
                                     {
@@ -115,7 +117,7 @@
     <ul class="map-key" aria-label="Key">
         @if (started)
         {
-            @foreach (var status in WarpTomoOverview.CountOrder) { <li><WarpTomoStatusGlyph Status="status" />@WarpTomoText.Label(status)</li> }
+            @foreach (var status in WarpTomoOverview.CountOrder) { <li><StageStatusGlyph Status="status" />@WarpTomoText.Label(status)</li> }
         }
         else
         {
@@ -182,7 +184,7 @@
                     <ul class="popover-rows">
                         @foreach (var c in node.Counts)
                         {
-                            <li><span class="row-label"><WarpTomoStatusGlyph Status="c.Status" />@WarpTomoText.Label(c.Status)</span><button class="link" @onclick="@(() => Count(open.Key, c.Filter))">@($"{c.Count:N0} series ›")</button></li>
+                            <li><span class="row-label"><StageStatusGlyph Status="c.Status" />@WarpTomoText.Label(c.Status)</span><button class="link" @onclick="@(() => Count(open.Key, c.Filter))">@($"{c.Count:N0} series ›")</button></li>
                         }
                         @if (node.Excluded > 0) { <li><span class="row-label">excluded</span><button class="link" @onclick="@(() => Count(open.Key, "excluded"))">@($"{node.Excluded:N0} series ›")</button></li> }
                     </ul>

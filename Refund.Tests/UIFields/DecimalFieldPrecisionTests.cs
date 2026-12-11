@@ -12,7 +12,7 @@ namespace Refund.Tests.UIFields;
 /// A decimal field accepts only as many decimals as its step has, so a step of 1 on a fraction makes 0.5
 /// impossible to type. Each rule below follows from what a kind of parameter is and the values people
 /// enter for it; it sets the coarsest step allowed, not the step itself. The rules apply to every
-/// [UiDecimal] job parameter and to Warp Setup's inline @D(...) fields.
+/// [UiDecimal] job parameter and to Warp Setup's decimal fields.
 /// </summary>
 public class DecimalFieldPrecisionTests
 {
@@ -46,16 +46,9 @@ public class DecimalFieldPrecisionTests
                 yield return [$"{type.Name}.{property.Name}", field.Label, field.Unit ?? "", field.Min, field.Max, field.StepSize];
     }
 
-    public static IEnumerable<object[]> WarpSetupFields()
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (directory != null && !File.Exists(Path.Combine(directory.FullName, "Refund", "Jobs", "Fs", "Warp", "WarpSetup.razor")))
-            directory = directory.Parent;
-        var markup = File.ReadAllText(Path.Combine(directory!.FullName, "Refund", "Jobs", "Fs", "Warp", "WarpSetup.razor"));
-        foreach (Match m in Regex.Matches(markup, @"@D\(""(\w+)"", ""([^""]*)"", ([-0-9.]+), ([-0-9.]+), ([0-9.]+)(?:, ""([^""]*)"")?"))
-            yield return [$"WarpSettings.{m.Groups[1].Value}", m.Groups[2].Value, m.Groups[6].Value,
-                          Parse(m.Groups[3].Value), Parse(m.Groups[4].Value), Parse(m.Groups[5].Value)];
-    }
+    public static IEnumerable<object[]> WarpSetupFields() =>
+        Refund.Jobs.Fs.Warp.WarpSetupCatalog.Fields.Where(f => f.Control == Refund.Jobs.Fs.Warp.WarpSetupControl.Decimal)
+            .Select(f => new object[] { $"WarpSettings.{f.Setting}", f.Label, f.Unit ?? "", (decimal)f.Min, (decimal)f.Max, (decimal)f.Step });
 
     [Theory]
     [MemberData(nameof(JobFields))]
@@ -86,6 +79,4 @@ public class DecimalFieldPrecisionTests
                 $"{field} (\"{label}\") is {rule} and needs a step of {1m / (decimal)Math.Pow(10, decimals)} or finer, " +
                 $"but its step {step.ToString(CultureInfo.InvariantCulture)} accepts only {digits} decimals");
     }
-
-    private static decimal Parse(string value) => decimal.Parse(value, NumberStyles.Float, CultureInfo.InvariantCulture);
 }

@@ -1,0 +1,19 @@
+@using Refund.Services.Warp
+@using Refund.Services.LiveSession
+@using Refund.Jobs.LiveSession
+@* One dot per stage of a movie, stages that are off left out; each dot's tooltip names the stage and where it stands. *@
+
+<span class="stage-dots" role="list" aria-label="@($"Stages of {Movie.Name}")">
+    @for (int i = 0; i < WarpSession.DotStages.Length; i++)
+    {
+        var status = Movie.Stages is { } stages ? stages[i] : StageStatus.Waiting;
+        if (status == StageStatus.Off) continue;
+        <span class="dot" role="listitem" title="@($"{WarpSetupModel.StageName(WarpSession.DotStages[i])} · {WarpSetupTab.StatusWord(status)}")">
+            <StageStatusGlyph Status="status" Size="10" />
+        </span>
+    }
+</span>
+
+@code {
+    [Parameter, EditorRequired] public WarpMovie Movie { get; set; }
+}

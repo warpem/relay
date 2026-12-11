@@ -103,8 +103,6 @@ public sealed partial class WarpTomoSession
         return MovieCommands.UnreadableReference(gain.Length > 0, gain, defects.Length > 0, defects);
     }
 
-    /// <summary>The chromatic aberration commands that need one take: Warp's own.</summary>
-    private static readonly decimal WarpCc = new OptionsCTF().Cc;
     /// <summary>
     /// What a tilt's commands take of <paramref name="s"/>: the movie's commands, with the tilt's motion grid and the fixed
     /// CTF grid.
@@ -124,7 +122,7 @@ public sealed partial class WarpTomoSession
             SkipFirst = mc.SkipFirstGroups, SkipLast = mc.SkipLastGroups,
             CtfWindowPx = mc.CtfWindowPx, CtfMinAngstrom = mc.CtfLowResolutionAngstrom, CtfMaxAngstrom = mc.CtfHighResolutionAngstrom,
             DefocusMinMicrometer = mc.DefocusMinMicrometer, DefocusMaxMicrometer = mc.DefocusMaxMicrometer,
-            VoltageKv = m.VoltageKv, CsMillimeter = m.CsMillimeter, CcMillimeter = WarpCc, Amplitude = m.AmplitudeContrast,
+            VoltageKv = m.VoltageKv, CsMillimeter = m.CsMillimeter, Amplitude = m.AmplitudeContrast,
             FitPhase = m.PhasePlate, FitThickness = false, CtfGridX = CtfGrid, CtfGridY = CtfGrid
         };
     }

@@ -1,5 +1,7 @@
 @using Refund.Services.WarpTomo
 @using Icons = Microsoft.FluentUI.AspNetCore.Components.Icons
+@using Refund.Services.LiveSession
+@using Refund.Jobs.LiveSession
 @* The selected series: identity and where it is, its steps (each opens its sub-tab), its readings and the per-series
    actions, then the sub-tabs. *@
 
@@ -8,7 +10,7 @@
         <span class="series-number"><b>#@Series.Number</b></span>
         <span class="series-title" title="@Series.Name">@Series.Name</span>
         @{ var (whereStatus, whereText) = WarpTomoText.Where(Series); }
-        <span class="status-chip stage-chip"><i class="@(WarpTomoText.IsRing(whereStatus) ? "ring" : null)" style="--dot:@WarpTomoText.Color(whereStatus)"></i>@whereText</span>
+        <span class="status-chip stage-chip"><i class="@(StageStatusLook.IsRing(whereStatus) ? "ring" : null)" style="--dot:@StageStatusLook.Color(whereStatus)"></i>@whereText</span>
         <span class="spacer"></span>
         <WarpTomoStarRating Value="Series.Rating" ReadOnly="@(Busy || !WarpTomoText.CanRate(Series))" Title="@(WarpTomoText.CanRate(Series) ? null : "Rated once reconstructed")"
                             AriaLabel="@($"Rating of {Series.Name}")" ValueChanged="@(v => Run(() => Commands.Rate(Series, v)))" />
@@ -23,7 +25,7 @@
     <nav class="stage-steps" aria-label="@($"Steps of {Series.Name}")">
         @foreach (var step in WarpTomoSession.Steps)
         {
-            if (WarpTomoText.Status(Series, step.Key) == WarpTomoStageStatus.Off) continue;
+            if (WarpTomoText.Status(Series, step.Key) == StageStatus.Off) continue;
             string stepTab = WarpTomoSeriesDetailModel.TabFor(step.Key);
             <button type="button" class="stage-step @(stepTab == tab ? "current" : null)" title="@($"{step.Name} · {WarpTomoText.Word(Series, step.Key)}")" @onclick="@(() => SubTabChanged.InvokeAsync(stepTab))">
                 <WarpTomoStageDots Series="Series" Only="@step.Key" Size="12" /><span>@step.Name</span>
@@ -36,7 +38,7 @@
         <div><dt>@(of == null ? "Tilts in the mdoc" : "Tilts used")</dt><dd>@tilts@if (of is { } o) { <span> of @o</span> }</dd></div>
         @Reading("Axis", Series.AlignedAxisDegrees, "0.00;−0.00", "°", "align")
         @if (Series.AlignedResidualNanometer != null) { @Reading("Residual", Series.AlignedResidualNanometer, "0.00", " nm", "align") }
-        @if (WarpTomoText.Status(Series, "miss") != WarpTomoStageStatus.Off)
+        @if (WarpTomoText.Status(Series, "miss") != StageStatus.Off)
         {
             string stale = Series.Miss?.MedianCorrectionAngstrom == null ? null : WarpTomoText.StaleNote(WarpTomoText.Status(Series, "miss"));
             <div class="@(stale != null ? "stale-reading" : null)" title="@(stale ?? "Median correction of the tilts' axis offsets")"><dt>MissAlignment</dt>
@@ -44,11 +46,11 @@
         }
         @Reading("TS CTF fit", Series.CtfResolutionAngstrom, "0.0", " Å", "ctf")
         @Reading("Defocus", Series.DefocusMicrometer, "0.00", " µm", "ctf")
-        @if (WarpTomoText.Status(Series, "denoise") != WarpTomoStageStatus.Off)
+        @if (WarpTomoText.Status(Series, "denoise") != StageStatus.Off)
         {
             <div><dt>Denoiser</dt><dd>@(Series.DenoiseModel > 0 ? $"v{Series.DenoiseModel}" : "—")</dd></div>
         }
-        @if (WarpTomoText.Status(Series, "match") != WarpTomoStageStatus.Off)
+        @if (WarpTomoText.Status(Series, "match") != StageStatus.Off)
         {
             bool notCounted = Series.Excluded && Series.PicksWithinBounds != null;
             <div class="@(notCounted ? "not-counted" : null)" title="@(notCounted ? "Excluded: not counted in the session's particles" : "Picks within the applied score bounds")"><dt>Particles</dt><dd>@(Series.PicksWithinBounds?.ToString("N0") ?? "—")</dd></div>
@@ -79,7 +81,7 @@
                         {
                             <p class="popover-title">Redo @Series.Name from…</p>
                             <ul class="redo-list">
-                                @foreach (var step in WarpTomoSession.Steps.Where(x => x.Key != "tilts" && WarpTomoText.Status(Series, x.Key) != WarpTomoStageStatus.Off))
+                                @foreach (var step in WarpTomoSession.Steps.Where(x => x.Key != "tilts" && WarpTomoText.Status(Series, x.Key) != StageStatus.Off))
                                 {
                                     <li><button @onclick="@(() => ChooseRedo(step))">@step.Name</button></li>
                                 }
@@ -101,7 +103,7 @@
             </RelayPopover>
         }
         @{ var failure = CurrentStageFailure; }
-        @if (WarpTomoText.Status(Series, "miss") is WarpTomoStageStatus.DoneWithWarning or WarpTomoStageStatus.Failed && (failure?.Stage == "miss" || Series.Miss != null))
+        @if (WarpTomoText.Status(Series, "miss") is StageStatus.DoneWithWarning or StageStatus.Failed && (failure?.Stage == "miss" || Series.Miss != null))
         {
             @if (failure?.Stage == "miss")
             {
@@ -131,7 +133,7 @@
         {
             <FluentButton Disabled="Busy" OnClick="@(() => Run(() => Commands.RetryStage(Series)))">Retry @WarpTomoText.Name(WarpTomoSession.StepOf(failure.Stage))@(failure.RetryAt != null ? " now" : "")</FluentButton>
         }
-        @if (Series.ExportFailure != null && WarpTomoText.Status(Series, "export") == WarpTomoStageStatus.Failed)
+        @if (Series.ExportFailure != null && WarpTomoText.Status(Series, "export") == StageStatus.Failed)
         {
             <FluentButton Disabled="Busy" OnClick="@(() => Run(() => Commands.RetryExport(Series)))">Retry @WarpTomoText.Name("export")</FluentButton>
         }
@@ -271,16 +273,16 @@
     /// <summary>A sub-tab's mark: its unapplied tilt changes, a failed step, a step done with a warning, or a wait for the user.</summary>
     private string Mark(string tab)
     {
-        bool Is(string step, WarpTomoStageStatus status) => WarpTomoText.Status(Series, step) == status;
+        bool Is(string step, StageStatus status) => WarpTomoText.Status(Series, step) == status;
         return tab switch
         {
             "tilts" when Draft != null => "draft",
-            "tilts" when Is("tilts", WarpTomoStageStatus.Failed) || Is("import", WarpTomoStageStatus.Failed) => "error",
-            "alignment" when Is("align", WarpTomoStageStatus.Failed) || Is("miss", WarpTomoStageStatus.Failed) => "error",
-            "alignment" when Is("miss", WarpTomoStageStatus.DoneWithWarning) => "warning",
-            "tsctf" when Is("ctf", WarpTomoStageStatus.Failed) => "error",
-            "tomogram" when Is("reconstruct", WarpTomoStageStatus.Failed) || Is("denoise", WarpTomoStageStatus.Failed) => "error",
-            "picking" when Is("match", WarpTomoStageStatus.Failed) || Is("export", WarpTomoStageStatus.Failed) => "error",
+            "tilts" when Is("tilts", StageStatus.Failed) || Is("import", StageStatus.Failed) => "error",
+            "alignment" when Is("align", StageStatus.Failed) || Is("miss", StageStatus.Failed) => "error",
+            "alignment" when Is("miss", StageStatus.DoneWithWarning) => "warning",
+            "tsctf" when Is("ctf", StageStatus.Failed) => "error",
+            "tomogram" when Is("reconstruct", StageStatus.Failed) || Is("denoise", StageStatus.Failed) => "error",
+            "picking" when Is("match", StageStatus.Failed) || Is("export", StageStatus.Failed) => "error",
             "picking" when Series.MatchTablePath.Length > 0 && Session.Picking.Applied == null => "input",
             _ => null
         };
@@ -331,7 +333,7 @@
     }
 
     /// <summary>The stage failure while its step still shows it failed; a retry or a key change since makes it history.</summary>
-    private WarpTomoStageFailure CurrentStageFailure => Series.StageFailure is { } f && WarpTomoText.Status(Series, WarpTomoSession.StepOf(f.Stage)) == WarpTomoStageStatus.Failed ? f : null;
+    private WarpTomoStageFailure CurrentStageFailure => Series.StageFailure is { } f && WarpTomoText.Status(Series, WarpTomoSession.StepOf(f.Stage)) == StageStatus.Failed ? f : null;
 
     /// <summary>
     /// What needs a look, each while its step's status still shows it: the failures, the tilt axis or MissAlignment
@@ -342,14 +344,14 @@
         get
         {
             var list = new List<string>();
-            bool Is(string step, params WarpTomoStageStatus[] statuses) => statuses.Contains(WarpTomoText.Status(Series, step));
+            bool Is(string step, params StageStatus[] statuses) => statuses.Contains(WarpTomoText.Status(Series, step));
             // A failed write of the import's results retries on its own: it has an error but no failed key.
-            if (Series.Error.Length > 0 && (Is("import", WarpTomoStageStatus.Failed) || Series.FailedKey == null)) list.Add($"{WarpTomoText.Name("import")}: {Series.Error}");
+            if (Series.Error.Length > 0 && (Is("import", StageStatus.Failed) || Series.FailedKey == null)) list.Add($"{WarpTomoText.Name("import")}: {Series.Error}");
             if (CurrentStageFailure is { } f) list.Add($"{WarpTomoText.Name(WarpTomoSession.StepOf(f.Stage))}: {f.Error}" + (f.RetryAt is { } at ? $" · tried again at {WarpTomoText.Clock(at)}" : ""));
-            if (Series.MatchFailure is { } m && Is("match", WarpTomoStageStatus.Failed)) list.Add($"{WarpTomoText.Name("match")}: {m.Error}");
-            if (Series.ExportFailure is { } e && Is("export", WarpTomoStageStatus.Failed)) list.Add($"{WarpTomoText.Name("export")}: {e.Error}");
-            if (Series.AlignedAxisProblem.Length > 0 && Is("align", WarpTomoStageStatus.Done, WarpTomoStageStatus.DoneWithWarning, WarpTomoStageStatus.Held)) list.Add($"{WarpTomoText.Name("align")}: {Series.AlignedAxisProblem}");
-            if (Series.Miss is { Error.Length: > 0 } miss && Is("miss", WarpTomoStageStatus.DoneWithWarning, WarpTomoStageStatus.Failed)) list.Add($"{WarpTomoText.Name("miss")}: {miss.Error}");
+            if (Series.MatchFailure is { } m && Is("match", StageStatus.Failed)) list.Add($"{WarpTomoText.Name("match")}: {m.Error}");
+            if (Series.ExportFailure is { } e && Is("export", StageStatus.Failed)) list.Add($"{WarpTomoText.Name("export")}: {e.Error}");
+            if (Series.AlignedAxisProblem.Length > 0 && Is("align", StageStatus.Done, StageStatus.DoneWithWarning, StageStatus.Held)) list.Add($"{WarpTomoText.Name("align")}: {Series.AlignedAxisProblem}");
+            if (Series.Miss is { Error.Length: > 0 } miss && Is("miss", StageStatus.DoneWithWarning, StageStatus.Failed)) list.Add($"{WarpTomoText.Name("miss")}: {miss.Error}");
             int failed = Series.Completion.Dropped.Count(d => d.Reason == WarpTomoTiltExclusion.MovieFailed), missing = Series.Completion.Dropped.Count(d => d.Reason == WarpTomoTiltExclusion.MovieMissing);
             if (failed > 0) list.Add($"{failed} {(failed == 1 ? "tilt" : "tilts")} left out: movie failed Motion & CTF");
             if (missing > 0) list.Add($"{missing} {(missing == 1 ? "tilt" : "tilts")} left out: movie did not come");

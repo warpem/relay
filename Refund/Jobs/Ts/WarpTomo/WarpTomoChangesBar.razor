@@ -1,4 +1,5 @@
 @using Refund.Services.WarpTomo
+@using Refund.Services.LiveSession
 @using Microsoft.JSInterop
 @using static Refund.Jobs.Ts.WarpTomo.WarpTomoSetupModel
 @* Setup's changes bar, at the bottom of every page: the draft's changes and what applying them does, one consequence per
@@ -47,7 +48,7 @@
                     <li class="item conflict" data-setting="@c.Setting">
                         <button class="item-main" @onclick="@(() => OnOpen.InvokeAsync(WarpTomoSetupCatalog.PageOf(c.Setting)))">
                             <span class="item-path">@c.Name</span>
-                            <span class="item-change">yours <span class="new">@c.Mine</span> · applied <span class="old">@c.Applied</span> <WarpTomoAppliedBy Name="@c.By" /> @c.At</span>
+                            <span class="item-change">yours <span class="new">@c.Mine</span> · applied <span class="old">@c.Applied</span> <AppliedBy Name="@c.By" /> @c.At</span>
                         </button>
                         <button class="link" @onclick="@(() => OnKeepMine.InvokeAsync(c.Setting))">Keep mine</button>
                         <button class="link" @onclick="@(() => OnRevert.InvokeAsync(c.Setting))">Take theirs</button>
@@ -117,7 +118,7 @@ else
     var last = Setup.History.LastOrDefault();
     <div class="changes-bar" role="region" aria-label="Settings">
         <div class="row row1">
-            <span class="clean-line" id="changes-clean">@("All settings applied")@if (last != null) { @($" · last change {Refund.Jobs.LiveSession.SessionText.Age(last.At)} ")<WarpTomoAppliedBy Name="@last.By" /> }</span>
+            <span class="clean-line" id="changes-clean">@("All settings applied")@if (last != null) { @($" · last change {Refund.Jobs.LiveSession.SessionText.Age(last.At)} ")<AppliedBy Name="@last.By" /> }</span>
             @if (Setup.History.Count > 0) { <button class="link" @onclick="@(() => OnOpen.InvokeAsync(WarpTomoSetupPage.History))">Applied changes ›</button> }
             @if (primary != null)
             {
@@ -132,7 +133,7 @@ else
 @code {
     /// <summary>What a start leaves waiting: the settings it starts without, such as the tomogram size series wait for.</summary>
     private static IEnumerable<string> Waits(WarpTomoSetupStatus setup) =>
-        setup.Issues.Where(i => !i.Blocks && i.Kind == WarpTomoIssueKind.NeedsInput).Select(i => i.Message);
+        setup.Issues.Where(i => !i.Blocks && i.Kind == SettingIssueKind.NeedsInput).Select(i => i.Message);
     [Parameter, EditorRequired] public WarpTomoSetupStatus Setup { get; set; }
     [Parameter] public bool ExecutionActive { get; set; }
     [Parameter] public string StartBlocked { get; set; }

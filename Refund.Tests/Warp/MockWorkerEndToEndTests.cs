@@ -19,7 +19,7 @@ public sealed class MockWorkerEndToEndTests
     public async Task RealDiskWorkerProcessesExportsRestoresAndSelectivelyReprocesses()
     {
         await using var fixture=new Fixture();
-        fixture.WriteMovie("first/exposure.mrc");fixture.WriteMovie("second/exposure.mrc");
+        fixture.WriteMovie("first/exposure_1.mrc");fixture.WriteMovie("second/exposure_2.mrc");
         await fixture.StartAsync();
         await fixture.UntilAsync(()=>fixture.Session.Movies.Count==2&&fixture.Session.Complete==2&&fixture.Session.GetParticleHistogram().Total==fixture.Session.Movies.Sum(m=>(long)m.Picks)&&fixture.Session.GetParticleHistogram().Total>0);
         var initial=fixture.Session.Movies.ToArray();
@@ -167,7 +167,7 @@ public sealed class MockWorkerEndToEndTests
         {
             string input=Path.Combine(Root,"input"),job=Path.Combine(Root,"session");Directory.CreateDirectory(input);
             Identity=new(1,1,1,job,Path.Combine(job,"tasks"),Root);Session=Manager.GetOrCreate(Identity);
-            Session.Apply(new(){InputPath=input,InputPattern="*.mrc",Recursive=true,Pixel=1,TargetPixelSize=1.25m,TrainCount=2,TrainingEpochs=3,Diameter=20,Box=64});
+            Session.Apply(new WarpSettings { Pixel=1, TargetPixelSize=1.25m, TrainCount=2, TrainingEpochs=3, Diameter=20, Box=64 }.In(path: input, pattern: "*.mrc", subfolders: true));
             Session.FilterMetric("ctf-max",100);Session.FilterMetric("motion-max",100);
         }
         public void WriteMovie(string relative)

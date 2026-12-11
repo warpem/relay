@@ -1,18 +1,39 @@
 using System.Text.Json.Serialization;
+using Refund.Utils;
 namespace Refund.Services.Warp;
 
 [Flags] public enum WarpStage { None=0,Motion=1,Ctf=2,Enhance=4,Pick=8,Extract=16,All=31 }
 public enum WarpDisposition { Auto,Keep,Exclude }
+/// <summary>
+/// A folder movies are found in. Numbers are given when a folder is added and never reused, so a removed folder's movies
+/// keep theirs and optics groups named after it stay apart.
+/// </summary>
+public sealed record WarpInputFolder
+{
+    public int Number {get;init;}=1;
+    public string Path {get;init;}="";
+    /// <summary>Wildcard matched against movie file names, e.g. FoilHole*.eer.</summary>
+    public string Pattern {get;init;}="*.eer";
+    public bool Subfolders {get;init;}
+    /// <summary>This folder's gain reference, used with <see cref="WarpSettings.CorrectGain"/>; its orientation is the session's.</summary>
+    public string GainPath {get;init;}="";
+    /// <summary>Where EPU's per-exposure XMLs are when not beside the movies; searched recursively. "" looks beside them only.</summary>
+    public string EpuMetadataPath {get;init;}="";
+    /// <summary>
+    /// No longer looked in. Its movies stay with their results, and its gain reference and EPU metadata folder still serve
+    /// them; a folder without movies is dropped instead.
+    /// </summary>
+    public bool Removed {get;init;}
+}
 public sealed record WarpSettings
 {
     public decimal Pixel {get;init;}=1;
     public decimal TargetPixelSize {get;init;}=1;
     public decimal TotalDose {get;init;}=40;
-    public string InputPath {get;init;}="";
+    /// <summary>The folders movies are found in; a file name is in the session once, whichever folder holds it.</summary>
+    public ValueList<WarpInputFolder> Folders {get;init;}=[new()];
     public string OutputPath {get;init;}="";
-    public string InputPattern {get;init;}="*.eer";
     public decimal MinimumFileSizeMb {get;init;}
-    public string GainPath {get;init;}="";
     public string Preset {get;init;}="";
     public int EerGrouping {get;init;}=40;
     public int MotionGrid {get;init;}=5;
@@ -35,7 +56,6 @@ public sealed record WarpSettings
     [JsonIgnore] public decimal ParticlePixelSize=>ParticleBox>0?TargetPixelSize*Box/ParticleBox:TargetPixelSize;
     [JsonIgnore] public int TrainAfter {get;init;}=100;
     public bool FineTune {get;init;}
-    public bool Recursive { get; init; }
     [JsonIgnore] public decimal BinTimes { get; init; }
     public bool CorrectGain { get; init; }
     public string DefectsPath { get; init; } = "";
@@ -45,8 +65,6 @@ public sealed record WarpSettings
     public bool GainTranspose { get; init; }
     /// <summary>Exports put micrographs in optics groups by EPU's beam shift (<see cref="WarpEpu"/>); processing ignores it.</summary>
     public bool EpuOpticsGroups { get; init; } = true;
-    /// <summary>Where EPU's per-exposure XMLs are when not beside the movies; searched recursively. "" looks beside them only.</summary>
-    public string EpuMetadataPath { get; init; } = "";
     /// <summary>
     /// How far an exposure's beam shift may be from a group's mean to join it, in EPU's units. The default keeps each hole
     /// of a multi-hole pattern together (shots within a hole are ~0.025 apart, holes ~0.1); ~0.01 separates shots.
@@ -59,7 +77,6 @@ public sealed record WarpSettings
     public decimal MotionBfactor { get; init; } = -500;
     public int Voltage { get; init; } = 300;
     public decimal Cs { get; init; } = 2.7m;
-    public decimal Cc { get; init; } = 2.7m;
     public decimal Amplitude { get; init; } = .07m;
     public int CtfWindow { get; init; } = 512;
     public int CtfGridX { get; init; } = 5;
@@ -105,6 +122,10 @@ public sealed record WarpMovie
     public int Index {get;set;}
     public string Id {get;set;}="";
     public string Name {get;set;}="";
+    /// <summary>The number of the folder the movie was found in (<see cref="WarpInputFolder.Number"/>).</summary>
+    public int Folder {get;set;}=1;
+    /// <summary>Where each of <see cref="WarpSession.DotStages"/> stands for the movie, as the session last refreshed it; derived, not saved.</summary>
+    [JsonIgnore] public Refund.Services.LiveSession.StageStatus[] Stages {get;set;}
     public string InputPath {get;set;}="";
     public string ProcessingPath {get;set;}="";
     public string MetadataPath {get;set;}="";
@@ -192,7 +213,12 @@ public sealed record WarpParticleHistogram(int[] Bins,int Columns,int Rows,doubl
 /// <param name="Filters">The filter thresholds that decided which movies were accepted.</param>
 /// <param name="InputListPath">The exported movies, one path per line in <paramref name="DataDirectory"/>, for WarpTools' --input_data.</param>
 /// <param name="OpticsGroups">How the export's rows were put in optics groups.</param>
-public sealed record WarpExportManifest(string StarPath,bool Particles,int MovieCount,long ParticleCount,WarpSettings Settings,string SessionDirectory,DateTime Created,string ProcessedItemsJson,bool HasParticleData,string ProcessingDirectory,string DataDirectory,WarpFilters Filters,string InputListPath,WarpOpticsGroups OpticsGroups)
+/// <param name="MoviePattern">Matches the exported movies' links in <paramref name="DataDirectory"/>: their extension when they share one.</param>
+/// <param name="GainPath">The gain reference of the exported movies' folders; "" without gain correction or when they use different ones.</param>
+/// <param name="MixedGain">The exported movies come from folders with different gain references: no one gain reference
+/// serves jobs that read the raw movies again, so the export offers no movies.</param>
+public sealed record WarpExportManifest(string StarPath,bool Particles,int MovieCount,long ParticleCount,WarpSettings Settings,string SessionDirectory,DateTime Created,string ProcessedItemsJson,bool HasParticleData,string ProcessingDirectory,string DataDirectory,WarpFilters Filters,string InputListPath,WarpOpticsGroups OpticsGroups,
+    string MoviePattern,string GainPath,bool MixedGain)
 {
     /// <summary>The manifest with its files relative to <paramref name="root"/> (the space's), as export jobs save it.</summary>
     public WarpExportManifest RelativeTo(string root)=>MapPaths(path=>WarpPaths.Relative(root,path));

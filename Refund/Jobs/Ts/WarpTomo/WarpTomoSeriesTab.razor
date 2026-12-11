@@ -1,4 +1,6 @@
 @using Refund.Services.WarpTomo
+@using Refund.Services.LiveSession
+@using Refund.Jobs.LiveSession
 @* The Series tab: the stage selector, which brings one step's columns and status chips forward; search; the filter
    chips; the table beside the selected series' detail, or the detail alone below a 1100 px container. *@
 
@@ -22,7 +24,7 @@ else
                 @foreach (var step in WarpTomoSession.Steps)
                 {
                     bool on = State.Stage == step.Key;
-                    bool off = Session.Series.All(s => WarpTomoText.Status(s, step.Key) == WarpTomoStageStatus.Off);
+                    bool off = Session.Series.All(s => WarpTomoText.Status(s, step.Key) == StageStatus.Off);
                     <FluentButton Class="@(on ? "selected" : null)" Appearance="ButtonAppearance.Subtle" aria-pressed="@(on ? "true" : "false")"
                                   Disabled="off" Title="@(off ? "Off for this session" : step.Name)" OnClick="@(() => SelectStage(step.Key))">@step.Name</FluentButton>
                 }
@@ -127,15 +129,15 @@ else
     {
         if (State.Stage is not { } stage) return WarpTomoText.NamedChips(Session.Series, State.Filter);
         var list = new List<WarpTomoText.FilterChip> { new("All", null, Session.Series.Count) };
-        WarpTomoStageStatus[] order = [WarpTomoStageStatus.Done, WarpTomoStageStatus.DoneWithWarning, WarpTomoStageStatus.Running, WarpTomoStageStatus.Queued, WarpTomoStageStatus.Outdated,
-            WarpTomoStageStatus.Held, WarpTomoStageStatus.Waiting, WarpTomoStageStatus.Blocked, WarpTomoStageStatus.Failed, WarpTomoStageStatus.Off];
+        StageStatus[] order = [StageStatus.Done, StageStatus.DoneWithWarning, StageStatus.Running, StageStatus.Queued, StageStatus.Outdated,
+            StageStatus.Held, StageStatus.Waiting, StageStatus.Blocked, StageStatus.Failed, StageStatus.Off];
         foreach (var status in order)
         {
             string filter = $"stage:{stage}:{status}";
             var matching = Session.Series.Where(s => WarpTomoText.Matches(s, filter)).ToList();
             if (matching.Count == 0) continue;
             var words = matching.Select(s => WarpTomoText.Word(s, stage)).Distinct().ToList();
-            list.Add(new(words.Count == 1 ? words[0] : WarpTomoText.Label(status), filter, matching.Count, WarpTomoText.Color(status)));
+            list.Add(new(words.Count == 1 ? words[0] : WarpTomoText.Label(status), filter, matching.Count, StageStatusLook.Color(status)));
         }
         return list;
     }

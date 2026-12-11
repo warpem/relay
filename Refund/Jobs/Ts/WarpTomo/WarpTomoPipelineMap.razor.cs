@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Components;
+using Refund.Services.LiveSession;
 using Refund.DataModel.ReadOnly;
 using Refund.Services.Core.DataManager;
 using Refund.Services.Core.Session;
@@ -85,9 +86,9 @@ public partial class WarpTomoPipelineMap
         var entries = cell.Pages.Select(p => rail[p]).ToArray();
         if (cell.Kind == CellKind.Bounds) return new("plain", "set in Inspect picking", entries);
         if (entries.All(e => e.Off)) return new("off", entries[0].Summary.Length > 0 ? entries[0].Summary : "off", entries);
-        if (entries.Select(e => e.Issue).Where(i => i != null).OrderBy(i => i.Kind == WarpTomoIssueKind.Error ? 0 : i.Kind == WarpTomoIssueKind.NeedsInput ? 1 : 2).FirstOrDefault() is { } issue
-            && issue.Kind is WarpTomoIssueKind.Error or WarpTomoIssueKind.NeedsInput)
-            return new(issue.Kind == WarpTomoIssueKind.Error ? "error" : "needs", issue.Message, entries);
+        if (entries.Select(e => e.Issue).Where(i => i != null).OrderBy(i => i.Kind == SettingIssueKind.Error ? 0 : i.Kind == SettingIssueKind.NeedsInput ? 1 : 2).FirstOrDefault() is { } issue
+            && issue.Kind is SettingIssueKind.Error or SettingIssueKind.NeedsInput)
+            return new(issue.Kind == SettingIssueKind.Error ? "error" : "needs", issue.Message, entries);
         int changed = entries.Sum(e => e.Changed);
         string summary = string.Join(" · ", entries.Select(e => e.Summary).Where(s => s.Length > 0));
         return changed > 0 ? new("draft", $"{WarpTomoSetupModel.Count(changed, "change")} in the draft" + (summary.Length > 0 ? $" · {summary}" : ""), entries) : new("ready", summary.Length > 0 ? summary : "ready", entries);
@@ -95,7 +96,7 @@ public partial class WarpTomoPipelineMap
     private WarpTomoSetupPage FirstPage(Cell cell)
     {
         var setup = Session.Setup;
-        var issues = setup.Issues.Where(i => i.Kind is WarpTomoIssueKind.Error or WarpTomoIssueKind.NeedsInput).Select(i => WarpTomoSetupCatalog.PageOf(i.Setting)).ToHashSet();
+        var issues = setup.Issues.Where(i => i.Kind is SettingIssueKind.Error or SettingIssueKind.NeedsInput).Select(i => WarpTomoSetupCatalog.PageOf(i.Setting)).ToHashSet();
         return cell.Pages.FirstOrDefault(issues.Contains, cell.Pages[^1]);
     }
 

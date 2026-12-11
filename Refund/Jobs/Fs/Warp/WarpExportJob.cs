@@ -72,8 +72,6 @@ public abstract class WarpExportJob : LiveSessionExportJob
             WriteToLifecycleLog(line).GetAwaiter().GetResult();
     }
 
-    private const string NoEpuGroup = "noEpuMetadata";
-
     /// <summary>What the export holds and how it was selected, for the job's log.</summary>
     internal static IEnumerable<string> Describe(WarpExportManifest m, int sourceJobId, WarpExportCard card)
     {
@@ -105,7 +103,7 @@ public abstract class WarpExportJob : LiveSessionExportJob
         yield return !s.EpuOpticsGroups ? "Optics groups: one for all micrographs (EPU optics groups are off)."
             : !o.FromEpu ? "Optics groups: one for all micrographs; none had EPU metadata with a beam shift."
             : $"Optics groups: {o.Groups:N0} by EPU beam shift, each within {s.EpuGroupRadius:0.###} of its group's mean" +
-              (o.WithoutMetadata > 0 ? $"; {NoEpuGroup} holds the {o.WithoutMetadata:N0} micrographs without EPU metadata." : ".");
+              (o.WithoutMetadata > 0 ? $"; {WarpSession.NoEpuGroupName} holds the {o.WithoutMetadata:N0} micrographs without EPU metadata." : ".");
         yield return $"Data: {s.Pixel:0.####} Å/px movies at {s.TargetPixelSize:0.###} Å/px, {s.TotalDose:0.#} e⁻/Å², {s.Voltage} kV, Cs {s.Cs:0.##} mm.";
         var stats = new List<string>();
         if (card.MedianResolution is { } resolution) stats.Add($"median CTF fit {resolution:0.0} Å");
@@ -128,15 +126,15 @@ public abstract class WarpExportJob : LiveSessionExportJob
         {
             DataSetFs = new DataSetFs
             {
-                DataDirectory = manifest.DataDirectory, FileSearchPattern = s.InputPattern,
+                DataDirectory = manifest.DataDirectory, FileSearchPattern = manifest.MoviePattern,
                 DoRecursiveSearch = false, PixelSize = s.Pixel,
                 BinFactor = s.TargetPixelSize / s.Pixel, OverallExposure = s.TotalDose,
                 Voltage = s.Voltage, Cs = s.Cs, AmplitudeContrast = s.Amplitude,
-                EerFrames = s.EerGrouping, GainPath = s.CorrectGain ? s.GainPath : "",
+                EerFrames = s.EerGrouping, GainPath = manifest.GainPath,
                 DefectsPath = s.CorrectDefects ? s.DefectsPath : "",
                 GainFlipX = s.GainFlipX, GainFlipY = s.GainFlipY, GainTranspose = s.GainTranspose
             },
-            HasMovies = true, HasMotion = true, HasCtf = true, HasMetadata = true,
+            HasMovies = !manifest.MixedGain, HasMotion = true, HasCtf = true, HasMetadata = true,
             ItemCount = manifest.MovieCount, ProcessedItemsJson = manifest.ProcessedItemsJson, MetadataDirectory = root,
             // The data directory is the session's, holding every movie it received; the list holds the exported ones.
             InputListPath = manifest.InputListPath,

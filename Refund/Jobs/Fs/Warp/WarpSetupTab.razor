@@ -1,0 +1,339 @@
+@using Refund.Services.Warp
+@using Refund.Services.LiveSession
+@using Refund.Jobs.LiveSession
+@using Refund.UIFields
+@using Refund.Components
+@using static Refund.Jobs.Fs.Warp.WarpSetupModel
+@{
+    // Read once per render: the session publishes Setup and the folders' state as they change.
+    var setup = Session.Setup; var editing = setup.Draft ?? Session.Settings;
+    var context = new SummaryContext(Job.PoolQueueId >= 0 ? QueueName(Job.PoolQueueId) : null, Worker.Target, setup.History, DateTime.UtcNow);
+    var rail = Rail(editing, setup, p => Summary(p, editing, context), Job.PoolQueueId >= 0);
+    var entry = rail.First(e => e.Page == State.Page);
+    var changed = setup.Impact.Changes.Select(c => c.Setting).ToHashSet(StringComparer.Ordinal);
+    var issues = setup.Issues.GroupBy(i => i.Setting).ToDictionary(g => g.Key, g => g.First());
+    var conflicts = setup.Conflicts.ToDictionary(c => c.Setting, Conflict);
+    var page = State.Page;
+    var stageSwitch = WarpSetupCatalog.On(page).FirstOrDefault(f => f.Group.Length == 0 && f.Control == WarpSetupControl.Switch);
+}
+<div class="warp-setup">
+    <SetupRail TPage="WarpSetupPage" Entries="rail" Selected="page" OnOpen="Open" />
+
+    <section class="setup-page" aria-labelledby="setup-page-title">
+        <header class="setup-page-header">
+            <h2 id="setup-page-title">@entry.Title</h2>
+            @if (stageSwitch != null)
+            {
+                bool on = (bool)SettingPaths<WarpSettings>.Get(editing, stageSwitch.Setting);
+                <span class="stage-switch @(changed.Contains(stageSwitch.Setting) ? "drafted" : null)" data-setting="@stageSwitch.Setting">
+                    <FluentSwitch Value="on" ValueChanged="@(v => Edit(stageSwitch.Setting, v))" aria-label="@stageSwitch.Label" />
+                    <span class="switch-state">@(on ? "On" : "Off")</span>
+                    @if (changed.Contains(stageSwitch.Setting)) { <Refund.Components.ResetButton Class="revert" Title="@($"Revert to {(on ? "off" : "on")}")" Label="@($"Revert {stageSwitch.Label}")" OnClick="@(() => RevertSetting(stageSwitch.Setting))" /> }
+                </span>
+            }
+            <span class="spacer"></span>
+            @if (WarpSetupCatalog.On(page).Any(f => f.Advanced))
+            {
+                <FluentSwitch Class="advanced-switch" @bind-Value="State.Advanced" Label="Show advanced settings" />
+            }
+        </header>
+        @if (Now(page) is { } now) { <p class="setup-now"><b>Now</b> @now</p> }
+        @if (!string.IsNullOrEmpty(_editError)) { <div class="message-bar danger" role="alert"><span>@_editError</span></div> }
+
+        <div class="setup-page-body">
+            @switch (page)
+            {
+                case WarpSetupPage.Summary:
+                    <table class="summary-table">
+                        <tbody>
+                            @foreach (var e in rail.Where(e => e.Page != WarpSetupPage.Summary))
+                            {
+                                <tr class="@(e.Changed > 0 ? "drafted" : null)" @onclick="@(() => Open(e.Page))">
+                                    <th scope="row"><button class="link-plain" @onclick:stopPropagation="true" @onclick="@(() => Open(e.Page))">@e.Title</button></th>
+                                    <td class="@(e.Off ? "muted" : null)">@e.Summary</td>
+                                    <td class="marks">
+                                        @if (e.Changed > 0) { <span class="count-pill" title="Unapplied changes">@e.Changed</span> }
+                                        @if (e.Issue is { } issue && issue.Kind != SettingIssueKind.Note) { <span class="@IssueClass(issue)">@issue.Message</span> }
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                    break;
+
+                case WarpSetupPage.Workers:
+                    @WorkersPage()
+                    break;
+
+                case WarpSetupPage.History:
+                    @if (setup.History.Count == 0) { <p class="muted">No changes applied since the session found its first movie.</p> }
+                    else
+                    {
+                        <ol class="history">
+                            @foreach (var h in setup.History.Reverse())
+                            {
+                                <li>
+                                    <div class="history-head"><b>@When(h.At)</b><AppliedBy Name="@h.By" /></div>
+                                    <ul class="history-changes">@foreach (var c in h.Impact.Changes.Select(Item)) { <li><span class="item-path">@c.Path</span> @if (c.Before == null) { <span class="new">@c.After</span> } else { <span class="old">@c.Before</span> @(" → ") <span class="new">@c.After</span> }</li> }</ul>
+                                    <ul class="history-impact muted">@foreach (var line in ImpactLines(h.Impact, editing.Folders.Count)) { <li>@line</li> }</ul>
+                                </li>
+                            }
+                        </ol>
+                    }
+                    break;
+
+                default:
+                    @if (page == WarpSetupPage.Input) { @FolderRows(editing, setup, issues, changed) }
+                    @if (page == WarpSetupPage.Microscope) { @Presets(editing) }
+                    <div class="setup-groups">
+                        @foreach (var group in Groups(page))
+                        {
+                            var fields = group.Where(f => Visible(f, editing, changed, issues)).ToArray();
+                            if (fields.Length == 0) continue;
+                            <section class="settings-group">
+                                <header><h3>@group.Key</h3></header>
+                                <div class="field-grid">
+                                    @foreach (var f in fields) { @FieldRow(f, editing, setup, changed, issues, conflicts) }
+                                </div>
+                            </section>
+                        }
+                        @if (page == WarpSetupPage.Junk) { @JunkUses(editing) }
+                        @if (page == WarpSetupPage.Denoising) { @Training(editing) }
+                        @if (page == WarpSetupPage.Picking) { @Bounds(editing) }
+                    </div>
+                    break;
+            }
+        </div>
+
+        <SetupChangesBar View="@Bar(setup, editing.Folders.Count(f => !f.Removed), ExecutionActive, StartBlocked)" Busy="Busy" OnAct="Act" OnRevertAll="RevertAll"
+                         OnRevert="RevertSetting" OnKeepMine="KeepMine" OnOpen="@(setting => Open(WarpSetupCatalog.PageOf(setting)))" OnHistory="@(() => Open(WarpSetupPage.History))" />
+    </section>
+</div>
+
+@code {
+    private RenderFragment FieldRow(WarpSetupField f, WarpSettings editing, WarpSetupStatus setup, ISet<string> changed, IReadOnlyDictionary<string, SettingIssue> issues,
+        IReadOnlyDictionary<string, SetupConflictLine> conflicts)
+    {
+        bool isChanged = changed.Contains(f.Setting);
+        var conflict = conflicts.GetValueOrDefault(f.Setting);
+        var issue = issues.GetValueOrDefault(f.Setting);
+        string note = f.Note?.Invoke(editing);
+        string id = "setting-" + f.Setting.Replace('.', '-');
+        var kind = f.Control switch { WarpSetupControl.Switch => "boolean-setting", WarpSetupControl.File => "path-row", _ => null };
+        return @<div class="setting-row @kind @(isChanged ? "changed" : null) @(conflict != null ? "conflict" : null) @IssueClass(issue)" id="@(id + "-row")" data-setting="@f.Setting">
+            <label for="@id">@f.FullLabel</label>
+            <div class="setting-control" id="@id">
+                @if (f.Control == WarpSetupControl.Switch)
+                {
+                    <FluentSwitch Value="@((bool)SettingPaths<WarpSettings>.Get(editing, f.Setting))" ValueChanged="@(v => Edit(f.Setting, v))" aria-label="@f.Label" />
+                }
+                else
+                {
+                    <DynamicComponent @key="f.Setting" Type="Description(f).ViewType" Parameters="FieldParameters(f, editing)" />
+                }
+            </div>
+            <span class="setting-revert">
+                @if (isChanged)
+                {
+                    <Refund.Components.ResetButton Class="revert" Title="@($"Revert to {WarpSetupCatalog.Format(f, SettingJson.Text(setup.Impact.Changes.First(c => c.Setting == f.Setting).Before))}")" Label="@($"Revert {f.Label}")" OnClick="@(() => RevertSetting(f.Setting))" />
+                }
+            </span>
+            @if (conflict != null)
+            {
+                <span class="setting-note conflict-note">Applied meanwhile: @conflict.Applied <AppliedBy Name="@conflict.By" /> @conflict.At
+                    <button class="link" @onclick="@(() => KeepMine(f.Setting))">Keep mine</button>
+                    <button class="link" @onclick="@(() => RevertSetting(f.Setting))">Take theirs</button>
+                </span>
+            }
+            @if (issue != null) { <span class="setting-note @IssueClass(issue)">@issue.Message</span> }
+            @if (!string.IsNullOrEmpty(note)) { <span class="setting-note">@note</span> }
+            @if (!string.IsNullOrEmpty(f.Help)) { <FluentTooltip Anchor="@(id + "-row")" MaxWidth="300px" Positioning="Positioning.Before">@f.Help</FluentTooltip> }
+        </div>;
+    }
+
+    /// <summary>
+    /// The folders movies are found in, a row each: where, which files, the folder's gain reference and EPU metadata, and
+    /// what discovery found there. A folder with movies is removed rather than deleted: its movies keep its references.
+    /// </summary>
+    private RenderFragment FolderRows(WarpSettings editing, WarpSetupStatus setup, IReadOnlyDictionary<string, SettingIssue> issues, ISet<string> changed)
+    {
+        var status = Session.FolderStatus.ToDictionary(f => f.Number);
+        var applied = Session.Settings.Folders.ToDictionary(f => f.Number);
+        bool single = editing.Folders.Count == 1;
+        int columns = (single ? 0 : 1) + 3 + (editing.CorrectGain ? 1 : 0) + (editing.EpuOpticsGroups ? 1 : 0);
+        return @<section class="folders @(changed.Contains("Folders") ? "drafted" : null)" aria-label="Movie folders" data-setting="Folders">
+            <table class="folder-table">
+                <thead>
+                    <tr>
+                        @if (!single) { <th scope="col" class="num">#</th> }
+                        <th scope="col">Folder</th>
+                        <th scope="col" class="pattern-cell">Pattern</th>
+                        <th scope="col" class="switch-cell">Subfolders</th>
+                        @if (editing.CorrectGain) { <th scope="col">Gain reference</th> }
+                        @if (editing.EpuOpticsGroups) { <th scope="col">EPU metadata</th> }
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var folder in editing.Folders)
+                    {
+                        var s = status.GetValueOrDefault(folder.Number);
+                        var issue = issues.GetValueOrDefault(WarpSession.FolderSetting(folder.Number));
+                        bool edited = !applied.TryGetValue(folder.Number, out var was) || was != folder;
+                        var checks = _checks.GetValueOrDefault(folder.Number);
+                        <tr class="folder-row @(folder.Removed ? "removed" : null) @(edited ? "changed" : null) @IssueClass(issue)" data-folder="@folder.Number">
+                            @if (!single) { <td class="num">@folder.Number</td> }
+                            <td class="path-cell"><DynamicComponent @key='@($"folder{folder.Number}-path")' Type="typeof(UiPathView)" Parameters="FolderParameters(folder, nameof(WarpInputFolder.Path))" /></td>
+                            <td class="pattern-cell"><DynamicComponent @key='@($"folder{folder.Number}-pattern")' Type="typeof(UiStringView)" Parameters="FolderParameters(folder, nameof(WarpInputFolder.Pattern))" /></td>
+                            <td class="switch-cell"><FluentSwitch Value="folder.Subfolders" Disabled="folder.Removed" ValueChanged="@(v => EditFolder(folder.Number, f => f with { Subfolders = v }))" aria-label="@($"Include subfolders of {FolderName(folder, single)}")" /></td>
+                            @if (editing.CorrectGain) { <td class="path-cell"><DynamicComponent @key='@($"folder{folder.Number}-gain")' Type="typeof(UiPathView)" Parameters="FolderParameters(folder, nameof(WarpInputFolder.GainPath))" /></td> }
+                            @if (editing.EpuOpticsGroups) { <td class="path-cell"><DynamicComponent @key='@($"folder{folder.Number}-epu")' Type="typeof(UiPathView)" Parameters="FolderParameters(folder, nameof(WarpInputFolder.EpuMetadataPath))" /></td> }
+                        </tr>
+                        <tr class="folder-meta @(folder.Removed ? "removed" : null)" data-folder="@folder.Number"><td colspan="@columns"><div class="folder-meta-line">
+                            <div class="folder-status">
+                                @if (folder.Removed) { <span class="muted">Removed@(s?.Movies > 0 ? $" · {Count(s.Movies, "movie")} keep their results" : "")</span> }
+                                else if (s == null || !applied.ContainsKey(folder.Number)) { <span class="muted">Not applied yet</span> }
+                                else
+                                {
+                                    @if (s.Problem.Length > 0) { <span class="issue-error">@s.Problem</span> }
+                                    else { <span>@(Session.Running ? "Watching" : "Stopped") · @Count(s.Movies, "movie")@(s.LastInputAt is { } last ? $" · last {SessionText.Age(last)}" : "")</span> }
+                                    @if (s.Duplicates > 0) { <span class="issue-error duplicates">@($"{Count(s.Duplicates, "duplicate")} not added: {string.Join(", ", s.DuplicateNames)}{(s.Duplicates > s.DuplicateNames.Count ? ", …" : "")}")</span> }
+                                }
+                                @if (issue != null) { <span class="@IssueClass(issue)">@issue.Message</span> }
+                            </div>
+                            <div class="folder-actions">
+                                @if (folder.Removed)
+                                {
+                                    <button class="link" @onclick="@(() => EditFolder(folder.Number, f => f with { Removed = false }))">Watch again</button>
+                                    @if (s?.Movies > 0) { <button class="link" disabled="@Busy" @onclick="@(() => ExcludeFolder(folder.Number))">Exclude its movies</button> }
+                                }
+                                else
+                                {
+                                    <button class="link" disabled="@(_checking.Contains(folder.Number) || string.IsNullOrWhiteSpace(folder.Path))" @onclick="@(() => CheckFolder(editing, folder.Number))">@(_checking.Contains(folder.Number) ? "Checking…" : "Check")</button>
+                                    @if (editing.Folders.Count(f => !f.Removed) > 1 || s?.Movies > 0) { <button class="link" @onclick="@(() => RemoveFolder(folder.Number, s?.Movies ?? 0))">Remove</button> }
+                                }
+                            </div>
+                        </div></td></tr>
+                        @if (checks != null)
+                        {
+                            <tr class="folder-checks"><td colspan="@columns">
+                                <ul class="input-checks" role="status" aria-label="@($"Check of {FolderName(folder, single)}")">
+                                    @foreach (var check in checks) { <li class="input-check @(check.Passed == true ? "passed" : check.Passed == false ? "failed" : "unchecked")"><i aria-hidden="true">@(check.Passed == true ? "✓" : check.Passed == false ? "!" : "–")</i><b>@check.Item</b><span>@check.Detail</span></li> }
+                                </ul>
+                            </td></tr>
+                        }
+                    }
+                </tbody>
+            </table>
+            <div class="folder-foot">
+                <FluentButton Appearance="ButtonAppearance.Outline" OnClick="@(() => AddFolder(editing))">Add folder</FluentButton>
+                @if (changed.Contains("Folders")) { <Refund.Components.ResetButton Class="revert" Title="Revert the folders" Label="Revert the folders" OnClick="@(() => RevertSetting("Folders"))" /> }
+                @if (issues.GetValueOrDefault("Folders") is { } all) { <span class="@IssueClass(all)">@all.Message</span> }
+            </div>
+        </section>;
+    }
+
+    private RenderFragment Presets(WarpSettings editing) => @<section class="preset-bar" aria-label="Microscope presets">
+        <label for="warp-preset">Preset</label>
+        <FluentSelect Id="warp-preset" TOption="string" TValue="string" Items="PresetNames" Value="@_selectedPreset" ValueChanged="@(v => { _selectedPreset = v; _deletePending = false; })" Width="220px"
+                      Placeholder="@(PresetNames.Any() ? "Choose a preset" : "No saved presets")" Disabled="@(!PresetNames.Any())" />
+        <FluentButton Disabled="@string.IsNullOrEmpty(_selectedPreset)" OnClick="@(() => LoadPreset(editing))">Load</FluentButton>
+        <span class="bar-divider" aria-hidden="true"></span>
+        <FluentButton OnClick="@(() => { _saveAs = true; _deletePending = false; _presetName = editing.Preset; })">Save as…</FluentButton>
+        <FluentButton Disabled="@(!PresetNames.Contains(_selectedPreset))" OnClick="@(() => UpdatePreset(editing))" Title="Overwrite the selected preset with these microscope settings">Update</FluentButton>
+        <FluentButton Appearance="ButtonAppearance.Subtle" Disabled="@(!PresetNames.Contains(_selectedPreset))" OnClick="@(() => { _deletePending = !_deletePending; _saveAs = false; })">Delete</FluentButton>
+        @if (!string.IsNullOrEmpty(Session.CalibrationPresetError)) { <div class="preset-message issue-error" role="alert">@Session.CalibrationPresetError</div> }
+        @if (_saveAs)
+        {
+            <div class="preset-edit"><FluentTextInput @bind-Value="_presetName" Placeholder="Preset name" Style="width:280px" aria-label="Preset name" /><FluentButton Appearance="ButtonAppearance.Primary" OnClick="@(() => SavePreset(editing))">Save preset</FluentButton><FluentButton OnClick="@(() => _saveAs = false)">Cancel</FluentButton></div>
+        }
+        @if (_deletePending)
+        {
+            <div class="preset-edit"><span>Delete the preset “@_selectedPreset”? The settings stay as they are.</span><FluentButton OnClick="DeletePreset">Delete preset</FluentButton><FluentButton Appearance="ButtonAppearance.Subtle" OnClick="@(() => _deletePending = false)">Cancel</FluentButton></div>
+        }
+        @if (!string.IsNullOrEmpty(_presetMessage)) { <div class="preset-message" role="status">@_presetMessage</div> }
+    </section>;
+
+    /// <summary>What the junk masks feed, each a link to its setting.</summary>
+    private RenderFragment JunkUses(WarpSettings editing) => @<section class="settings-group wide">
+        <header><h3>Masks are used by</h3></header>
+        <ul class="uses">
+            <li><button class="link" @onclick="@(() => Open(WarpSetupPage.Denoising))">Denoising › Erase junk before deconvolution</button> <span class="muted">@(editing.Denoise && editing.EraseObjects ? "on" : "off")</span></li>
+            <li><button class="link" @onclick="@(() => Open(WarpSetupPage.Picking))">Picking › Distance from junk</button> <span class="muted">@(editing.PickingEnabled ? $"{editing.JunkDistance:0.##} Å" : "picking off")</span></li>
+        </ul>
+    </section>;
+
+    private RenderFragment Training(WarpSettings editing)
+    {
+        int older = Session.OlderModelMovies;
+        return @<section class="settings-group wide training-state @(Session.Training ? "active" : null)">
+            <header><h3>Model</h3><span class="spacer"></span>
+                <FluentButton Disabled="@(TrainBlocked != null || Busy)" Title="@TrainBlocked" OnClick="Train">@(Session.HasModel ? "Train new model" : "Train now")</FluentButton>
+            </header>
+            <p><b>@TrainingTitle</b> @TrainingDetail</p>
+            @if (Session.Training)
+            {
+                @if (Session.TrainingProgress is { } progress) { <progress aria-label="Training denoiser" max="100" value="@progress.Percent"></progress> }
+                else { <progress aria-label="Training denoiser"></progress> }
+            }
+            @if (older > 0)
+            {
+                <p class="redo-model">
+                    @if (_redoPending)
+                    {
+                        <span>Denoise, pick and extract @Count(older, "movie") again with model v@(Session.Model)? Particles are extracted from the raw movies, so all are read again.</span>
+                        <FluentButton Disabled="Busy" OnClick="RedoDenoising">@($"Redo {Count(older, "movie")}")</FluentButton>
+                        <FluentButton Appearance="ButtonAppearance.Subtle" OnClick="@(() => _redoPending = false)">Cancel</FluentButton>
+                    }
+                    else
+                    {
+                        <span>@(older == 1 ? "1 movie was" : $"{older:N0} movies were") denoised with an older model.</span>
+                        <FluentButton OnClick="@(() => _redoPending = true)">Redo with model v@(Session.Model)…</FluentButton>
+                    }
+                </p>
+            }
+        </section>;
+    }
+
+    private RenderFragment Bounds(WarpSettings editing)
+    {
+        var b = editing.ParticleBounds;
+        string text = $"correlation {b.MinCorrelation:0.###}–{b.MaxCorrelation:0.###} · power ≥ {b.MinPower:0.###}" + (b.MaxPower is { } max ? $", ≤ {max:0.###}" : "");
+        return @<section class="settings-group wide bounds">
+            <header><h3>Score bounds</h3></header>
+            <p>@text · <button class="link" @onclick="@(() => OpenView.InvokeAsync("Picking"))">Inspect picking ›</button></p>
+        </section>;
+    }
+
+    private RenderFragment WorkersPage()
+    {
+        var lane = Job.WorkerLanes[0];
+        var (waiting, running) = Session.MovieTasks;
+        return @<div class="workers-page">
+            @if (ExecutionActive) { <p class="setup-now locked">Stop processing to change the queue or the workers' resources; the worker count changes while it runs.</p> }
+            <div class="field-grid workers-grid">
+                <div class="setting-row @(Job.PoolQueueId < 0 ? "issue-needs" : null)" data-setting="Queue">
+                    <label>Cluster queue</label>
+                    <div class="setting-control"><DynamicComponent @key='@("queue")' Type="typeof(UiQueueView)" Parameters="QueueParameters()" /></div>
+                    <span class="setting-revert"></span>
+                    @if (Job.PoolQueueId < 0) { <span class="setting-note issue-needs">@NoQueue</span> }
+                </div>
+                <div class="setting-row">
+                    <label>GPU workers</label>
+                    <div class="setting-control"><LaneControl Lane="Worker" Swatched="false" Busy="Busy" OnResize="Resize" /></div>
+                    <span class="setting-revert"></span>
+                    <span class="setting-note">@Worker.Workers@(Session.Running ? $" · {running:N0} tasks running, {waiting:N0} waiting" : "")</span>
+                </div>
+                <div class="setting-row">
+                    <label for="warp-per-device">Processes per GPU</label>
+                    <div class="setting-control"><RobustFluentNumberField Id="warp-per-device" TValue="int" Value="lane.ProcessesPerWorker" Min="1" Max="32" Disabled="@(Busy || ExecutionActive)"
+                                                                       ValueChanged="@(v => Configure(lane.QueueId, v, lane.MemoryPerProcessGb))" /></div>
+                </div>
+                <div class="setting-row">
+                    <label for="warp-memory">Memory per process (GB)</label>
+                    <div class="setting-control"><RobustFluentNumberField Id="warp-memory" TValue="int" Value="lane.MemoryPerProcessGb" Min="1" Max="4096" Disabled="@(Busy || ExecutionActive)"
+                                                                       ValueChanged="@(v => Configure(lane.QueueId, lane.ProcessesPerWorker, v))" /></div>
+                </div>
+            </div>
+        </div>;
+    }
+}

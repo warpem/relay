@@ -1,0 +1,19 @@
+@using Refund.Services.Warp
+@using Refund.Jobs.LiveSession
+@* Under the pipeline: how many GPU workers run (the header resizes them), the movie tasks running and waiting, and what the
+   workers do first. *@
+@{ var (waiting, running) = Session.MovieTasks; }
+<section class="workers-line" aria-label="Workers">
+    <span><b>Workers</b> @(Worker.Running is { } r ? $"{r:N0} running of {Worker.Target:N0}" + (Worker.Starting > 0 ? $" · {Worker.Starting:N0} starting" : "") + (Worker.Stopping > 0 ? $" · {Worker.Stopping:N0} stopping" : "") : $"{Worker.Target:N0} when started")</span>
+    @if (Session.Running) { <span><b>Tasks</b> @($"{running:N0} running · {waiting:N0} waiting")</span> }
+    @if (Session.Running && Session.Training) { <span>Training the denoiser@(Session.TrainingProgress is { } p ? $": {p.Percent}%" : "")</span> }
+    @if (Session.Redoing > 0) { <span class="attention">@(Session.Running ? $"Redoing {Session.Redoing:N0} {(Session.Redoing == 1 ? "movie" : "movies")}; new movies follow" : $"{Session.Redoing:N0} {(Session.Redoing == 1 ? "movie waits" : "movies wait")} to be redone, before new movies")</span> }
+    <span class="spacer"></span>
+    <button class="link" @onclick="@(() => OpenSetup.InvokeAsync(WarpSetupPage.Workers))">Setup › Queue &amp; workers</button>
+</section>
+
+@code {
+    [Parameter, EditorRequired] public WarpSession Session { get; set; }
+    [Parameter, EditorRequired] public LaneControl.LaneView Worker { get; set; }
+    [Parameter] public EventCallback<WarpSetupPage> OpenSetup { get; set; }
+}

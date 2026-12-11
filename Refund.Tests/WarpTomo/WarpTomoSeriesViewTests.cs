@@ -3,6 +3,7 @@ using Refund.Jobs.Ts.WarpTomo;
 using Refund.Services.WarpTomo;
 using Warp;
 using Warp.Tools;
+using Refund.Services.LiveSession;
 
 namespace Refund.Tests.WarpTomo;
 
@@ -39,15 +40,15 @@ public sealed class WarpTomoSeriesViewTests
     {
         var waiting = new WarpTomoCompletionState(WarpTomoCompletionSignal.None, false, [new(WarpTomoWaitKind.Movies, 2)], []);
         var done = new WarpTomoCompletionState(WarpTomoCompletionSignal.AdaptiveQuiet, true, [], []);
-        WarpTomoStageStatus Tilts(WarpTomoSeries s) => WarpTomoSession.StepStatuses(s)["tilts"];
+        StageStatus Tilts(WarpTomoSeries s) => WarpTomoSession.StepStatuses(s)["tilts"];
 
-        Assert.Equal(WarpTomoStageStatus.Running, Tilts(Series(waiting, (3, 1, 0))));
-        Assert.Equal(WarpTomoStageStatus.Queued, Tilts(Series(waiting, (3, 0, 0))));
-        Assert.Equal(WarpTomoStageStatus.Waiting, Tilts(Series(waiting, (0, 0, 0))));
-        Assert.Equal(WarpTomoStageStatus.DoneWithWarning, Tilts(Series(done, (0, 0, 1))));
-        Assert.Equal(WarpTomoStageStatus.Done, Tilts(Series(done, (0, 0, 0))));
+        Assert.Equal(StageStatus.Running, Tilts(Series(waiting, (3, 1, 0))));
+        Assert.Equal(StageStatus.Queued, Tilts(Series(waiting, (3, 0, 0))));
+        Assert.Equal(StageStatus.Waiting, Tilts(Series(waiting, (0, 0, 0))));
+        Assert.Equal(StageStatus.DoneWithWarning, Tilts(Series(done, (0, 0, 1))));
+        Assert.Equal(StageStatus.Done, Tilts(Series(done, (0, 0, 0))));
         // Without any tilt there is nothing done.
-        Assert.Equal(WarpTomoStageStatus.Waiting, Tilts(Series(done, (0, 0, 0)) with { Tilts = [] }));
+        Assert.Equal(StageStatus.Waiting, Tilts(Series(done, (0, 0, 0)) with { Tilts = [] }));
     }
 
     [Fact]
@@ -55,22 +56,22 @@ public sealed class WarpTomoSeriesViewTests
     {
         var s = Series(WarpTomoCompletionState.Unknown, (0, 0, 0));
         s.State = WarpTomoSeriesState.Imported;
-        s.Stages = new Dictionary<string, WarpTomoStageStatus>
+        s.Stages = new Dictionary<string, StageStatus>
         {
-            ["stack"] = WarpTomoStageStatus.Done, ["align"] = WarpTomoStageStatus.Running, ["miss"] = WarpTomoStageStatus.Off,
-            ["ctf"] = WarpTomoStageStatus.Waiting, ["reconstruct"] = WarpTomoStageStatus.DoneWithWarning, ["thumbnail"] = WarpTomoStageStatus.Done
+            ["stack"] = StageStatus.Done, ["align"] = StageStatus.Running, ["miss"] = StageStatus.Off,
+            ["ctf"] = StageStatus.Waiting, ["reconstruct"] = StageStatus.DoneWithWarning, ["thumbnail"] = StageStatus.Done
         };
         var steps = WarpTomoSession.StepStatuses(s);
-        Assert.Equal((WarpTomoStageStatus.Done, WarpTomoStageStatus.Running, WarpTomoStageStatus.Off, WarpTomoStageStatus.DoneWithWarning),
+        Assert.Equal((StageStatus.Done, StageStatus.Running, StageStatus.Off, StageStatus.DoneWithWarning),
             (steps["import"], steps["align"], steps["miss"], steps["reconstruct"]));
-        Assert.Equal(WarpTomoStageStatus.Off, steps["match"]);
+        Assert.Equal(StageStatus.Off, steps["match"]);
 
         s.Steps = steps;
         Assert.Null(s.FailedStep);
-        s.Steps = new Dictionary<string, WarpTomoStageStatus>(steps) { ["ctf"] = WarpTomoStageStatus.Failed, ["export"] = WarpTomoStageStatus.Failed };
+        s.Steps = new Dictionary<string, StageStatus>(steps) { ["ctf"] = StageStatus.Failed, ["export"] = StageStatus.Failed };
         Assert.Equal("ctf", s.FailedStep);
         Assert.False(s.HeldAtCheckpoint);
-        s.Steps = new Dictionary<string, WarpTomoStageStatus>(steps) { ["reconstruct"] = WarpTomoStageStatus.Held };
+        s.Steps = new Dictionary<string, StageStatus>(steps) { ["reconstruct"] = StageStatus.Held };
         Assert.True(s.HeldAtCheckpoint);
     }
 

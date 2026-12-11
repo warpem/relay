@@ -4,6 +4,7 @@ using Warp;
 using Warp.Tools;
 using Warp.Workers;
 using Warp.Workers.Queue;
+using Refund.Services.LiveSession;
 
 namespace Refund.Tests.WarpTomo;
 
@@ -31,7 +32,7 @@ public sealed partial class WarpTomoMockWorkerTests
     /// </summary>
     static bool Finished(WarpTomoSeries s) => s.State == WarpTomoSeriesState.Imported && s.Stages.Count > 0 && s.ActiveStage.Length == 0 &&
         s.Stages.Where(x => x.Key != "denoise" && !(x.Key == "export" && s.ExportReason == "waiting for score bounds"))
-            .All(x => x.Value is WarpTomoStageStatus.Done or WarpTomoStageStatus.DoneWithWarning or WarpTomoStageStatus.Off);
+            .All(x => x.Value is StageStatus.Done or StageStatus.DoneWithWarning or StageStatus.Off);
     static TiltSeries Metadata(Fixture f, string name) => new(Path.Combine(f.Session.SeriesDirectory, name + ".tomostar"));
     static TiltSeries Snapshot(Fixture f, string name, string stage) => new(Path.Combine(f.Session.SeriesDirectory, "stages", $"{name}.{stage}.tomostar"));
 
@@ -55,9 +56,9 @@ public sealed partial class WarpTomoMockWorkerTests
         string claim = Path.Combine(layout.Running, "worker-0", Path.GetFileName(pending)), log = Path.Combine(f.Identity.LaneLogs("live"), id + ".log");
         Directory.CreateDirectory(Path.GetDirectoryName(claim)!); Directory.CreateDirectory(Path.GetDirectoryName(log)!);
         File.Move(pending, claim);
-        WarpTomoStageStatus[] Shown() { var a = Named(f, "A"); return [a.Stages["ctf"], a.Stages["reconstruct"], a.Stages["thumbnail"]]; }
+        StageStatus[] Shown() { var a = Named(f, "A"); return [a.Stages["ctf"], a.Stages["reconstruct"], a.Stages["thumbnail"]]; }
         await f.PassesAsync();
-        Assert.Equal([WarpTomoStageStatus.Running, WarpTomoStageStatus.Queued, WarpTomoStageStatus.Queued], Shown());
+        Assert.Equal([StageStatus.Running, StageStatus.Queued, StageStatus.Queued], Shown());
 
         // Past the CTF's commands (its fit, then the wait for its writes), with an init and an output line between.
         int ctfCommands = Array.IndexOf(commands, WorkerCommandNames.TomoProcessCTF) + 2;
@@ -65,14 +66,14 @@ public sealed partial class WarpTomoMockWorkerTests
         File.WriteAllLines(log, [
             "2026-12-06 11:00:00.000 [time] init:LoadStack 12 ms", "2026-12-06 11:00:00.100 Fitting 41 tilts",
             .. commands.Take(ctfCommands).Select((c, i) => $"2026-12-06 11:00:{i + 1:00}.000 [time] {c} 1500 ms")]);
-        await f.UntilAsync(() => Shown()[0] == WarpTomoStageStatus.Done);
-        Assert.Equal([WarpTomoStageStatus.Done, WarpTomoStageStatus.Running, WarpTomoStageStatus.Queued], Shown());
+        await f.UntilAsync(() => Shown()[0] == StageStatus.Done);
+        Assert.Equal([StageStatus.Done, StageStatus.Running, StageStatus.Queued], Shown());
         Assert.Equal($"A · {WarpTomoSession.StageName("reconstruct")}", Assert.Single(f.Session.Overview.Lanes.Single(l => l.Lane == WarpTomoSession.Live).Running));
 
         // A read while the worker writes the log anew finds it shorter: the stage shown stays.
         File.WriteAllText(log, "");
         await f.PassesAsync();
-        Assert.Equal([WarpTomoStageStatus.Done, WarpTomoStageStatus.Running, WarpTomoStageStatus.Queued], Shown());
+        Assert.Equal([StageStatus.Done, StageStatus.Running, StageStatus.Queued], Shown());
         await f.StopAsync();
     }
 
@@ -101,10 +102,10 @@ public sealed partial class WarpTomoMockWorkerTests
 
         foreach (var s in f.Session.Series)
         {
-            Assert.All(s.Stages.Where(x => x.Key is not ("denoise" or "match" or "export")), x => Assert.Equal(WarpTomoStageStatus.Done, x.Value));
-            Assert.Equal((WarpTomoStageStatus.Off, WarpTomoStageStatus.Off), (s.Stages["match"], s.Stages["export"]));
+            Assert.All(s.Stages.Where(x => x.Key is not ("denoise" or "match" or "export")), x => Assert.Equal(StageStatus.Done, x.Value));
+            Assert.Equal((StageStatus.Off, StageStatus.Off), (s.Stages["match"], s.Stages["export"]));
             // Two tomograms are fewer than the denoiser's first training needs.
-            Assert.Equal(WarpTomoStageStatus.Waiting, s.Stages["denoise"]);
+            Assert.Equal(StageStatus.Waiting, s.Stages["denoise"]);
             Assert.Null(s.StageFailure);
             // Aligned again with the consensus axis fixed, which the mock keeps exactly.
             var metadata = Metadata(f, s.Name);
@@ -190,10 +191,10 @@ public sealed partial class WarpTomoMockWorkerTests
         f.WriteSeries("flipped1");
         await f.StartAsync();
         await f.UntilAsync(() => f.Session.Checkpoint is { Phase: WarpTomoCheckpointPhase.Collecting, Collected: 1 }
-                                 && f.Session.Series.SingleOrDefault() is { ActiveStage: "" } s && s.Stages["align"] == WarpTomoStageStatus.Done);
+                                 && f.Session.Series.SingleOrDefault() is { ActiveStage: "" } s && s.Stages["align"] == StageStatus.Done);
         var first = f.Session.Series.Single();
-        Assert.Equal(WarpTomoStageStatus.Off, first.Stages["miss"]);
-        Assert.All(["ctf", "reconstruct", "thumbnail"], stage => Assert.Equal(WarpTomoStageStatus.Held, first.Stages[stage]));
+        Assert.Equal(StageStatus.Off, first.Stages["miss"]);
+        Assert.All(["ctf", "reconstruct", "thumbnail"], stage => Assert.Equal(StageStatus.Held, first.Stages[stage]));
         Assert.True(f.Session.Checkpoint.Holds);
         await f.StopAsync();
         f.Manager.Remove(f.Identity);
@@ -382,7 +383,7 @@ public sealed partial class WarpTomoMockWorkerTests
         await f.UntilAsync(() => f.Session.Checkpoint is { Phase: WarpTomoCheckpointPhase.Collecting, AxisPass: 2 });
         Assert.Equal((3, 0), (f.Session.Checkpoint.AxisPassCount, f.Session.Checkpoint.Collected));
         Assert.Single(f.Session.Checkpoint.State.AxisPasses);
-        Assert.All(f.Session.Series, s => Assert.Equal(WarpTomoStageStatus.Held, s.Stages["ctf"]));
+        Assert.All(f.Session.Series, s => Assert.Equal(StageStatus.Held, s.Stages["ctf"]));
         await f.UntilAsync(() => f.Session.Series.Count == 2 && f.Session.Series.All(Finished), 180);
 
         var settled = f.Session.Checkpoint;
@@ -405,7 +406,7 @@ public sealed partial class WarpTomoMockWorkerTests
         // The CTF is made from the alignment's snapshot.
         f.Session.Apply(f.Session.Settings with { SeriesCtf = f.Session.Settings.SeriesCtf with { HighResolutionAngstrom = 9 } });
         await f.StartAsync();
-        await f.UntilAsync(() => f.Session.Series.All(s => Finished(s) && s.Stages["ctf"] == WarpTomoStageStatus.Done) && f.Session.Series.Single(s => s.Name == "A").AlignedAt > aligned["A"], 120);
+        await f.UntilAsync(() => f.Session.Series.All(s => Finished(s) && s.Stages["ctf"] == StageStatus.Done) && f.Session.Series.Single(s => s.Name == "A").AlignedAt > aligned["A"], 120);
         Assert.Equal(aligned["B"], f.Session.Series.Single(s => s.Name == "B").AlignedAt);
         Assert.All(f.Session.Series, s => Assert.Null(s.StageFailure));
         new TiltSeries(Path.Combine(f.Session.SeriesDirectory, "stages", "A.align.tomostar")).ThrowIfMetaUnreadable();
@@ -421,15 +422,15 @@ public sealed partial class WarpTomoMockWorkerTests
         f.WriteSeries("good"); f.WriteSeries("broken"); f.WriteSeries("missfail"); f.WriteSeries("missnan");
         await f.StartAsync(failCommand: global::Warp.Workers.WorkerCommandNames.TomoEtomoPatchTrack, failPath: "broken", heavy: true);
         await f.UntilAsync(() => f.Session.Series.Count == 4 && f.Session.Series.Where(s => s.Name != "broken").All(Finished)
-                                 && f.Session.Series.Single(s => s.Name == "broken").Stages.GetValueOrDefault("align") == WarpTomoStageStatus.Failed, 120);
+                                 && f.Session.Series.Single(s => s.Name == "broken").Stages.GetValueOrDefault("align") == StageStatus.Failed, 120);
         Assert.Equal((WarpTomoCheckpointPhase.Manual, false, 84.0, true), (f.Session.Checkpoint.Phase, f.Session.Checkpoint.Holds, f.Session.Checkpoint.AxisDegrees, f.Session.Checkpoint.Flipped));
         var series = f.Session.Series.ToDictionary(s => s.Name);
 
         var broken = series["broken"];
         Assert.Equal("align", broken.StageFailure!.Stage);
         Assert.Contains("mock", broken.StageFailure.Error, StringComparison.OrdinalIgnoreCase);
-        Assert.Equal(WarpTomoStageStatus.Done, broken.Stages["stack"]);
-        Assert.All(["miss", "ctf", "reconstruct", "thumbnail"], stage => Assert.Equal(WarpTomoStageStatus.Blocked, broken.Stages[stage]));
+        Assert.Equal(StageStatus.Done, broken.Stages["stack"]);
+        Assert.All(["miss", "ctf", "reconstruct", "thumbnail"], stage => Assert.Equal(StageStatus.Blocked, broken.Stages[stage]));
         Assert.Equal(("", ""), (broken.TomogramPath, broken.ThumbnailPath));
 
         Assert.All(["good", "missfail", "missnan"], name =>
@@ -438,15 +439,15 @@ public sealed partial class WarpTomoMockWorkerTests
             Assert.True(metadata.AreAnglesInverted);
             Assert.All(metadata.TiltAxisAngles, a => Assert.Equal(84f, a, 1e-3f));
         });
-        Assert.Equal(WarpTomoStageStatus.Done, series["good"].Stages["miss"]);
+        Assert.Equal(StageStatus.Done, series["good"].Stages["miss"]);
         // MissAlignment ran with the defocus handedness in its metadata.
         Assert.True(Snapshot(f, "good", "miss").AreAnglesInverted);
         var missfail = series["missfail"];
-        Assert.Equal(WarpTomoStageStatus.DoneWithWarning, missfail.Stages["miss"]);
+        Assert.Equal(StageStatus.DoneWithWarning, missfail.Stages["miss"]);
         Assert.Contains("exited with code 1", missfail.Miss!.Error);
         Assert.Equal(Snapshot(f, "missfail", "align").TiltAxisOffsetX, Metadata(f, "missfail").TiltAxisOffsetX);
         var missnan = series["missnan"];
-        Assert.Equal(WarpTomoStageStatus.DoneWithWarning, missnan.Stages["miss"]);
+        Assert.Equal(StageStatus.DoneWithWarning, missnan.Stages["miss"]);
         Assert.Equal((8, 2, ""), (missnan.Miss!.StepsTotal, missnan.Miss.StepsFailed, missnan.Miss.Error));
         Assert.Equal([3, 6], missnan.Miss.FailedSteps);
         Assert.Equal(Snapshot(f, "missnan", "miss").TiltAxisOffsetX, Metadata(f, "missnan").TiltAxisOffsetX);
@@ -454,12 +455,12 @@ public sealed partial class WarpTomoMockWorkerTests
         Assert.All(["good", "missfail", "missnan"], name => Assert.DoesNotContain(series[name].Runs, r => r.Outcome == WarpTomoRunOutcome.Failed));
         Assert.All(["missfail", "missnan"], name => Assert.Contains(series[name].Runs, r => r.Stages.Contains("miss") && r.Outcome == WarpTomoRunOutcome.Done));
         Assert.Equal(WarpTomoRunOutcome.Failed, broken.Runs.Last(r => r.Stages.Contains("align")).Outcome);
-        Assert.Equal(WarpTomoStageStatus.Failed, broken.Steps["align"]);
+        Assert.Equal(StageStatus.Failed, broken.Steps["align"]);
 
         // Reverting on failed steps makes the CTF of the series whose steps failed anew from its alignment; the others keep theirs.
         await f.StopAsync();
         f.Session.Apply(f.Session.Settings with { MissAlignment = f.Session.Settings.MissAlignment with { OnFailedStep = WarpTomoFailedStep.RevertToGlobalAlignment } });
-        Assert.All(["ctf", "reconstruct", "thumbnail"], stage => Assert.Equal(WarpTomoStageStatus.Outdated, f.Session.Series.Single(s => s.Name == "missnan").Stages[stage]));
+        Assert.All(["ctf", "reconstruct", "thumbnail"], stage => Assert.Equal(StageStatus.Outdated, f.Session.Series.Single(s => s.Name == "missnan").Stages[stage]));
         Assert.All(f.Session.Series.Where(s => s.Name is "good" or "missfail"), s => Assert.True(Finished(s)));
         await f.StartAsync(heavy: true);
         await f.UntilAsync(() => Finished(f.Session.Series.Single(s => s.Name == "missnan")), 60);
@@ -469,7 +470,7 @@ public sealed partial class WarpTomoMockWorkerTests
         Assert.Equal(series["missnan"].Completed["miss"], f.Session.Series.Single(s => s.Name == "missnan").Completed["miss"]);
 
         // The failed alignment holds until it is retried; with the same inputs, it is made again and completes.
-        Assert.Equal(WarpTomoStageStatus.Failed, f.Session.Series.Single(s => s.Name == "broken").Stages["align"]);
+        Assert.Equal(StageStatus.Failed, f.Session.Series.Single(s => s.Name == "broken").Stages["align"]);
         ulong alignKey = broken.StageFailure.Key;
         f.Session.RetrySeriesStage("broken");
         await f.UntilAsync(() => Finished(f.Session.Series.Single(s => s.Name == "broken")), 60);

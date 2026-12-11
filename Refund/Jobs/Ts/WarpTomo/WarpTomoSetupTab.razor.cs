@@ -1,4 +1,5 @@
 using System.Globalization;
+using Refund.Services.LiveSession;
 using Microsoft.AspNetCore.Components;
 using Refund.Components.FileBrowser;
 using Refund.DataModel;
@@ -41,7 +42,7 @@ public partial class WarpTomoSetupTab
     /// <summary>Starts processing, applying the draft of the given version first where the start gate says so.</summary>
     [Parameter, EditorRequired] public Func<int, Task> Start { get; set; }
     /// <summary>The queues (lanes) the applied settings or the draft give work, and any that still has a worker group.</summary>
-    [Parameter] public IReadOnlyList<WarpTomoLaneControl.LaneView> Lanes { get; set; } = [];
+    [Parameter] public IReadOnlyList<LaneControl.LaneView> Lanes { get; set; } = [];
     [Parameter] public Func<string, int, Task> Resize { get; set; }
     [Parameter] public Func<int, string> QueueName { get; set; }
     [Parameter] public EventCallback<string> OpenView { get; set; }
@@ -62,8 +63,8 @@ public partial class WarpTomoSetupTab
     /// Sets settings of the draft, each on its own: another viewer's edits of other settings stay. Edits run one at a time
     /// in the order they were made; the session measures the references and projects the impact off the render thread.
     /// </summary>
-    private Task Edit(string setting, object value) => EditDraft(new WarpTomoDraftPatch(setting, value));
-    private async Task EditDraft(params WarpTomoDraftPatch[] patches)
+    private Task Edit(string setting, object value) => EditDraft(new DraftPatch(setting, value));
+    private async Task EditDraft(params DraftPatch[] patches)
     {
         await _edits.WaitAsync();
         try
@@ -75,9 +76,9 @@ public partial class WarpTomoSetupTab
         finally { _edits.Release(); }
         await InvokeAsync(StateHasChanged);
     }
-    private Task RevertSetting(string setting) => EditDraft(WarpTomoDraftPatch.Revert(setting));
+    private Task RevertSetting(string setting) => EditDraft(DraftPatch.Revert(setting));
     /// <summary>Keeps the draft's value of a conflicting setting over the one applied meanwhile.</summary>
-    private Task KeepMine(string setting) => Edit(setting, WarpTomoSettingPaths.Get(Session.Setup.Draft ?? Session.Settings, setting));
+    private Task KeepMine(string setting) => Edit(setting, SettingPaths<WarpTomoSettings>.Get(Session.Setup.Draft ?? Session.Settings, setting));
     private Task RevertAll() => Run(() => DataManager.UpdateLiveSession<WarpTomoSession, int>(User, Job, s => s.RevertDraft()));
 
     /// <summary>Applies the draft of the version the user was shown; a draft changed since is refused with what changed.</summary>
@@ -85,7 +86,7 @@ public partial class WarpTomoSetupTab
     internal static async Task ApplyDraft(DataManager dataManager, ReadOnlyUser user, ReadOnlyWarpTomoJob job, int version, bool reestimate = false)
     {
         try { await dataManager.ApplyWarpTomoDraft(user, job, version, reestimate); }
-        catch (WarpTomoDraftChangedException changed) { throw new InvalidOperationException(DraftChangedText(changed), changed); }
+        catch (DraftChangedException changed) { throw new InvalidOperationException(DraftChangedText(changed), changed); }
     }
     private Task Act((SetupAction Action, int Version) act) => act.Action.Kind switch
     {
@@ -116,7 +117,7 @@ public partial class WarpTomoSetupTab
         WarpTomoSetupControl.OptionalInt => new UiIntNullable(f.Setting, f.FullLabel, (int)f.Min, (int)f.Max, Math.Max(1, (int)f.Step), f.Unit, f.Help) { Placeholder = Placeholder(f) },
         WarpTomoSetupControl.Folder => new UiPath(f.Setting, f.FullLabel, SelectionMode.SingleFolder, helpText: f.Help) { Placeholder = Placeholder(f) },
         WarpTomoSetupControl.File => new UiPath(f.Setting, f.FullLabel, SelectionMode.SingleFile, helpText: f.Help) { Placeholder = Placeholder(f) },
-        WarpTomoSetupControl.Choice => new UiEnum(f.Setting, f.FullLabel, Nullable.GetUnderlyingType(WarpTomoSettingPaths.TypeOf(f.Setting)) ?? WarpTomoSettingPaths.TypeOf(f.Setting), f.Help),
+        WarpTomoSetupControl.Choice => new UiEnum(f.Setting, f.FullLabel, Nullable.GetUnderlyingType(SettingPaths<WarpTomoSettings>.TypeOf(f.Setting)) ?? SettingPaths<WarpTomoSettings>.TypeOf(f.Setting), f.Help),
         WarpTomoSetupControl.Symmetry => new UiSymmetry(f.Setting, f.FullLabel, f.Help),
         WarpTomoSetupControl.Healpix => new UiHealpix(f.Setting, f.FullLabel, f.Help) { MaxOrder = WarpTomoSession.MaxHealpixOrder },
         _ => new UiString(f.Setting, f.FullLabel, f.Help)
@@ -136,7 +137,7 @@ public partial class WarpTomoSetupTab
     private Dictionary<string, object> FieldParameters(WarpTomoSetupField f, WarpTomoSettings editing) => new()
     {
         ["FieldDescription"] = Description(f),
-        ["Value"] = ViewValue(f, WarpTomoSettingPaths.Get(editing, f.Setting)),
+        ["Value"] = ViewValue(f, SettingPaths<WarpTomoSettings>.Get(editing, f.Setting)),
         ["ValueChanged"] = EventCallback.Factory.Create<object>(this, v => Edit(f.Setting, SettingValue(f, v)))
     };
 
@@ -146,20 +147,20 @@ public partial class WarpTomoSetupTab
     private static WarpTomoSetupField StageSwitch(WarpTomoSetupPage page) => WarpTomoSetupCatalog.On(page).FirstOrDefault(f => f.Group.Length == 0);
 
     /// <summary>Whether a field shows: advanced ones while advanced settings show, or while they are changed or have an issue.</summary>
-    private bool Visible(WarpTomoSetupField f, WarpTomoSettings editing, ISet<string> changed, IReadOnlyDictionary<string, WarpTomoSettingIssue> issues) =>
+    private bool Visible(WarpTomoSetupField f, WarpTomoSettings editing, ISet<string> changed, IReadOnlyDictionary<string, SettingIssue> issues) =>
         f.ShownFor(editing) && (!f.Advanced || State.Advanced || changed.Contains(f.Setting) || issues.ContainsKey(f.Setting));
 
-    private static string IssueClass(WarpTomoSettingIssue issue) => issue?.Kind switch
+    private static string IssueClass(SettingIssue issue) => issue?.Kind switch
     {
-        WarpTomoIssueKind.Error => "issue-error",
-        WarpTomoIssueKind.NeedsInput => "issue-needs",
-        WarpTomoIssueKind.Note => "issue-note",
+        SettingIssueKind.Error => "issue-error",
+        SettingIssueKind.NeedsInput => "issue-needs",
+        SettingIssueKind.Note => "issue-note",
         _ => null
     };
     private static string NodeClass(RailEntry e) => e.Issue?.Kind switch
     {
-        WarpTomoIssueKind.Error => "error",
-        WarpTomoIssueKind.NeedsInput => "needs",
+        SettingIssueKind.Error => "error",
+        SettingIssueKind.NeedsInput => "needs",
         _ => e.Off ? "off" : "plain"
     };
 
@@ -168,12 +169,12 @@ public partial class WarpTomoSetupTab
     {
         string step = Describe(page).Step;
         if (step.Length == 0 || step == "tilts") return page == WarpTomoSetupPage.MotionAndCtf && summary.Tilts > 0 ? $"{summary.Tilts:N0} tilt movies · {summary.Running:N0} running · {summary.Pending:N0} waiting" : null;
-        var counts = Session.Series.Select(r => r.Steps.GetValueOrDefault(step, WarpTomoStageStatus.Off)).Where(s => s != WarpTomoStageStatus.Off)
+        var counts = Session.Series.Select(r => r.Steps.GetValueOrDefault(step, StageStatus.Off)).Where(s => s != StageStatus.Off)
             .GroupBy(s => s).ToDictionary(g => g.Key, g => g.Count());
         if (counts.Count == 0) return null;
-        int done = counts.GetValueOrDefault(WarpTomoStageStatus.Done) + counts.GetValueOrDefault(WarpTomoStageStatus.DoneWithWarning);
+        int done = counts.GetValueOrDefault(StageStatus.Done) + counts.GetValueOrDefault(StageStatus.DoneWithWarning);
         var parts = new List<string> { $"{done:N0} done" };
-        foreach (var status in new[] { WarpTomoStageStatus.Running, WarpTomoStageStatus.Queued, WarpTomoStageStatus.Waiting, WarpTomoStageStatus.Held, WarpTomoStageStatus.Outdated, WarpTomoStageStatus.Failed })
+        foreach (var status in new[] { StageStatus.Running, StageStatus.Queued, StageStatus.Waiting, StageStatus.Held, StageStatus.Outdated, StageStatus.Failed })
             if (counts.GetValueOrDefault(status) is > 0 and var n) parts.Add($"{n:N0} {WarpTomoText.Label(status)}");
         return string.Join(" · ", parts);
     }

@@ -1,4 +1,5 @@
 @using Refund.Services.WarpTomo
+@using Refund.Services.LiveSession
 @* Series › Alignment: the alignment's residual and axis offsets per tilt, and MissAlignment's failed steps and per-tilt
    changes. *@
 
@@ -20,7 +21,7 @@
             <div><dt>Residual</dt><dd>@WarpTomoSeriesDetailModel.Reading(Series.AlignedResidualNanometer, "0.00", " nm")</dd></div>
             @if (tilts != null) { <div><dt>Tilts kept</dt><dd>@tilts.Count(t => t.Used)<span> of @tilts.Count</span></dd></div> }
         </dl>
-        @if (align == WarpTomoStageStatus.Failed && WarpTomoText.Failure(Series, "align") is { Length: > 0 } error) { <p class="stage-error" role="alert">@error</p> }
+        @if (align == StageStatus.Failed && WarpTomoText.Failure(Series, "align") is { Length: > 0 } error) { <p class="stage-error" role="alert">@error</p> }
         @if (Series.AlignedAxisProblem.Length > 0) { <p class="stage-warning">@Series.AlignedAxisProblem</p> }
         @if (Evidence.ResidualError is { } residualError) { <p class="stage-warning" role="status">@residualError</p> }
         @{ var residuals = tilts == null ? [] : WarpTomoSeriesDetailModel.ResidualSets(tilts); var shifts = tilts == null ? [] : WarpTomoSeriesDetailModel.ShiftSets(tilts); }
@@ -32,9 +33,9 @@
 
     <section class="block" aria-label="MissAlignment">
         <WarpTomoSubTabHead Title="MissAlignment" Pages="@([WarpTomoSetupPage.MissAlignment])" OpenSetup="OpenSetup">
-            @(miss == WarpTomoStageStatus.Off ? "Off for this session" : WarpTomoText.Word(Series, "miss"))@if (miss != WarpTomoStageStatus.Off && WarpTomoText.StaleNote(miss) is { } stale && Evidence.Miss != null) { <span class="stale-note"> · @stale</span> }
+            @(miss == StageStatus.Off ? "Off for this session" : WarpTomoText.Word(Series, "miss"))@if (miss != StageStatus.Off && WarpTomoText.StaleNote(miss) is { } stale && Evidence.Miss != null) { <span class="stale-note"> · @stale</span> }
         </WarpTomoSubTabHead>
-        @if (miss != WarpTomoStageStatus.Off)
+        @if (miss != StageStatus.Off)
         {
             var result = Evidence.Miss;
             var largest = result?.Tilts.Where(t => t.Used).MaxBy(t => t.WarpDisplacementAngstrom);
@@ -45,7 +46,7 @@
                 <div><dt>Warp grid</dt><dd>@(Series.Miss?.MadeWith is { } madeWith ? $"{madeWith.WarpGridX} × {madeWith.WarpGridY}" : "—")</dd></div>
             </dl>
             @if (Series.Miss is { Error.Length: > 0 } failedRun) { <p class="stage-error" role="alert">@failedRun.Error</p> }
-            else if (miss == WarpTomoStageStatus.Failed && WarpTomoText.Failure(Series, "miss") is { Length: > 0 } missError) { <p class="stage-error" role="alert">@missError</p> }
+            else if (miss == StageStatus.Failed && WarpTomoText.Failure(Series, "miss") is { Length: > 0 } missError) { <p class="stage-error" role="alert">@missError</p> }
             var corrections = result is { Error.Length: 0 } ? WarpTomoSeriesDetailModel.CorrectionSets(result) : []; var warps = result is { Error.Length: 0 } ? WarpTomoSeriesDetailModel.WarpSets(result) : [];
             <WarpTomoTiltPlot Label="Axis offset correction per tilt" Unit="Å" Sets="corrections" Keys="WarpTomoSeriesDetailModel.XyKeys" Include="0" Height="110" XMin="-range" XMax="range" Selected="_missSelected" OnSelect="@(i => _missSelected = i)"
                               Reading="@(corrections.Count == 0 ? null : WarpTomoSeriesDetailModel.XyReading(corrections, _missSelected))" Empty="@WarpTomoSeriesDetailModel.Waiting(miss, "MissAlignment")" Class="xy-plot" />

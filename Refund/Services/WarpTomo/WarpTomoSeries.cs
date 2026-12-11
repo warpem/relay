@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using Refund.Services.LiveSession;
 
 namespace Refund.Services.WarpTomo;
 
@@ -250,20 +251,20 @@ public sealed record WarpTomoSeries
     /// <summary>Waiting for tilt movies its mdoc names that are not there.</summary>
     [JsonIgnore] public bool AwaitsMovies => Completion.Waits.Any(w => w.Kind == WarpTomoWaitKind.MissingMovies);
     /// <summary>Held at the tilt axis &amp; defocus handedness checkpoint: its alignment, or a stage after it.</summary>
-    [JsonIgnore] public bool HeldAtCheckpoint => Steps.Where(x => x.Key is "align" or "miss" or "ctf" or "reconstruct").Any(x => x.Value == WarpTomoStageStatus.Held);
+    [JsonIgnore] public bool HeldAtCheckpoint => Steps.Where(x => x.Key is "align" or "miss" or "ctf" or "reconstruct").Any(x => x.Value == StageStatus.Held);
     /// <summary>The first of <see cref="WarpTomoSession.Steps"/> that failed, by key; null when none did.</summary>
-    [JsonIgnore] public string FailedStep => WarpTomoSession.Steps.FirstOrDefault(step => Steps.GetValueOrDefault(step.Key) == WarpTomoStageStatus.Failed)?.Key;
+    [JsonIgnore] public string FailedStep => WarpTomoSession.Steps.FirstOrDefault(step => Steps.GetValueOrDefault(step.Key) == StageStatus.Failed)?.Key;
     /// <summary>The import's key for the current inputs; null while they are not all there.</summary>
     [JsonIgnore] public ulong? ImportKey { get; set; }
     /// <summary>What the checkpoint's defocus handedness takes of the series as a member; null while its import's inputs are not all there.</summary>
     [JsonIgnore] public ulong? HandKey { get; set; }
     /// <summary>Each series stage's status, from the stack to the particle export; each waits before the series is imported.</summary>
-    [JsonIgnore] public IReadOnlyDictionary<string, WarpTomoStageStatus> Stages { get; set; } = new Dictionary<string, WarpTomoStageStatus>();
+    [JsonIgnore] public IReadOnlyDictionary<string, StageStatus> Stages { get; set; } = new Dictionary<string, StageStatus>();
     /// <summary>
     /// The status of each of <see cref="WarpTomoSession.Steps"/>, the series' progress as shown: the Motion &amp; CTF of its
     /// tilts, its import, and its stages, the stack counted with the alignment and the slab thumbnail with the reconstruction.
     /// </summary>
-    [JsonIgnore] public IReadOnlyDictionary<string, WarpTomoStageStatus> Steps { get; set; } = new Dictionary<string, WarpTomoStageStatus>();
+    [JsonIgnore] public IReadOnlyDictionary<string, StageStatus> Steps { get; set; } = new Dictionary<string, StageStatus>();
     /// <summary>The stages a worker task is making now, e.g. "stack → align"; "" when none.</summary>
     [JsonIgnore] public string ActiveStage { get; set; } = "";
     /// <summary>The series stages' keys under the current settings and checkpoint; a stage without one is held.</summary>
@@ -283,33 +284,6 @@ public sealed record WarpTomoSeries
 /// statuses it shows, in pipeline order; "tilts" and "import" are the series' Motion &amp; CTF and import.
 /// </summary>
 public sealed record WarpTomoStep(string Key, string Name, IReadOnlyList<string> Stages);
-
-[JsonConverter(typeof(JsonStringEnumConverter<WarpTomoStageStatus>))]
-public enum WarpTomoStageStatus
-{
-    /// <summary>Turned off in the settings; particle export also for an excluded series.</summary>
-    Off,
-    /// <summary>Waiting for the stages before it; particle export also for applied score bounds.</summary>
-    Waiting,
-    /// <summary>Held at the tilt axis &amp; defocus handedness checkpoint; template matching also until its template is prepared.</summary>
-    Held,
-    /// <summary>Issued to a worker task that no worker has claimed yet.</summary>
-    Queued,
-    /// <summary>A worker is making it now.</summary>
-    Running,
-    Done,
-    /// <summary>Done, with something to look at: MissAlignment steps that failed, or a run that failed and was skipped.</summary>
-    DoneWithWarning,
-    /// <summary>Made under inputs that changed since; it is made anew.</summary>
-    Outdated,
-    /// <summary>
-    /// Failed with its current inputs; see <see cref="WarpTomoSeries.StageFailure"/> (<see cref="WarpTomoSeries.MatchFailure"/>
-    /// for template matching, <see cref="WarpTomoSeries.ExportFailure"/> for particle export).
-    /// </summary>
-    Failed,
-    /// <summary>Made from a stage that failed.</summary>
-    Blocked
-}
 
 /// <summary>
 /// A series stage that failed under <see cref="Key"/>. A file-system error is tried again from <see cref="RetryAt"/>, on

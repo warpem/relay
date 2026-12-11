@@ -1,4 +1,4 @@
-/* The movie session's pool size group (− count +), the count opening the lane's popover. */
+/* A queue's worker count group (− count +), the count opening the queue's popover. */
 .lane-control {
     display: inline-flex; align-items: center; border: 1px solid var(--colorNeutralStroke1); border-radius: var(--borderRadiusMedium);
     background: var(--w-surface); white-space: nowrap;
@@ -10,7 +10,7 @@
 .lane-figure b { font-weight: 600; color: var(--colorNeutralForeground1); }
 .lane-control.short .lane-figure b { color: var(--w-warn); }
 
-/* Lane colours, the same wherever a lane is drawn. */
+/* Warp Tomo's queue colours, the same wherever a queue is drawn. */
 .lane-swatch { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 2px; flex: none; align-self: center; }
 .lane-swatch.lane-live { background: #1a9b8f; }
 .lane-swatch.lane-heavy { background: #8661c5; }

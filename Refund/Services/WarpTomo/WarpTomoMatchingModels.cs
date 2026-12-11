@@ -178,7 +178,7 @@ public sealed record WarpTomoBoundsImpact(int Redo, int Start, int Unread)
 /// status, and its slab thumbnail ("" before one).
 /// </summary>
 public sealed record WarpTomoTomogramPicking(string Series, int Number, ulong MatchKey, int Picks, int? WithinDraft, int? WithinReference, double? OwnMinimum,
-    double? ReferenceOwnMinimum, bool Excluded, WarpTomoStageStatus Export, string Thumbnail);
+    double? ReferenceOwnMinimum, bool Excluded, StageStatus Export, string Thumbnail);
 
 /// <summary>
 /// The picking as published: the histograms over every tomogram with current matching that is not excluded, their count

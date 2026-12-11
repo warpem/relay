@@ -96,7 +96,7 @@ internal sealed record WarpTomoState(int Schema, WarpTomoSettings Settings, IRea
     IReadOnlyList<WarpTomoMdoc> Mdocs, ReferenceRevision GainRevision, ReferenceRevision DefectsRevision,
     DateTime? LastInputAt, DateTime? LastResultAt, string ModelPath, int Model, int ModelRedoFloor, PendingTraining PendingTraining,
     ulong ModelKey, int LastTrainingCount, int ModelDroppedBelow, IReadOnlyList<WarpTomoSeries> Series, WarpTomoCheckpointState Checkpoint,
-    WarpTomoTemplate Template, WarpTomoPickingState Picking, IReadOnlyList<WarpTomoAppliedChange> History, IReadOnlyList<WarpTomoDraftEdit> DraftEdits,
+    WarpTomoTemplate Template, WarpTomoPickingState Picking, IReadOnlyList<WarpTomoAppliedChange> History, IReadOnlyList<DraftEdit> DraftEdits,
     IReadOnlyList<WarpTomoSessionEvent> Events);
 
 /// <summary>

@@ -1,6 +1,7 @@
 using Refund.Components.ThumbnailPanel;
 using Refund.Jobs.Ts.WarpTomo;
 using Refund.Services.WarpTomo;
+using Refund.Services.LiveSession;
 
 namespace Refund.Tests.WarpTomo;
 
@@ -8,7 +9,7 @@ public sealed class WarpTomoPickingModelTests
 {
     static readonly WarpTomoScoreBounds Applied = new() { MinScore = 7.5 };
     static WarpTomoTomogramPicking Row(string series, int picks = 2842, int? withinDraft = 601, int? withinReference = 651, double? own = null, bool excluded = false,
-        WarpTomoStageStatus export = WarpTomoStageStatus.Done) => new(series, 1, 7, picks, withinDraft, withinReference, own, null, excluded, export, "");
+        StageStatus export = StageStatus.Done) => new(series, 1, 7, picks, withinDraft, withinReference, own, null, excluded, export, "");
 
     [Fact]
     public void CountsReadTheDraftAgainstTheBoundsInEffect()
@@ -67,7 +68,7 @@ public sealed class WarpTomoPickingModelTests
         Assert.Equal("1 pick", WarpTomoPickingModel.StripCount(Row("TS_05", picks: 1), WarpTomoPickingStatus.Empty));
         Assert.Equal((ProcessingStatus.Deselected, "excluded"), (WarpTomoPickingModel.StripStatus(Row("TS_02", excluded: true)), WarpTomoPickingModel.StripNote(Row("TS_02", excluded: true))));
         Assert.Equal((ProcessingStatus.Processed, "own ≥ 8.5"), (WarpTomoPickingModel.StripStatus(Row("TS_03", own: 8.5)), WarpTomoPickingModel.StripNote(Row("TS_03", own: 8.5))));
-        Assert.Equal(ProcessingStatus.Outdated, WarpTomoPickingModel.StripStatus(Row("TS_04", export: WarpTomoStageStatus.Outdated)));
+        Assert.Equal(ProcessingStatus.Outdated, WarpTomoPickingModel.StripStatus(Row("TS_04", export: StageStatus.Outdated)));
     }
 
     [Fact]
@@ -112,9 +113,9 @@ public sealed class WarpTomoPickingModelTests
     [Fact]
     public void TheMatchLineCountsMatchedSeriesAndLeavesExcludedOutOfTheTotals()
     {
-        static WarpTomoSeries Series(string name, WarpTomoStageStatus match) =>
-            new() { Name = name, State = WarpTomoSeriesState.Imported, Stages = new Dictionary<string, WarpTomoStageStatus> { ["match"] = match } };
-        var series = new[] { Series("A", WarpTomoStageStatus.Done), Series("B", WarpTomoStageStatus.Done), Series("C", WarpTomoStageStatus.Running), Series("D", WarpTomoStageStatus.Failed) };
+        static WarpTomoSeries Series(string name, StageStatus match) =>
+            new() { Name = name, State = WarpTomoSeriesState.Imported, Stages = new Dictionary<string, StageStatus> { ["match"] = match } };
+        var series = new[] { Series("A", StageStatus.Done), Series("B", StageStatus.Done), Series("C", StageStatus.Running), Series("D", StageStatus.Failed) };
         var p = WarpTomoPickingStatus.Empty with { TomogramRows = [Row("A"), Row("B", excluded: true, own: 8)] };
         Assert.Equal("2 of 4 matched · 1 running · 1 failed, won't be matched · 1 excluded, not counted · 1 with its own bound", WarpTomoPickingModel.MatchLine(series, p));
     }

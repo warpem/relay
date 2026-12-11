@@ -1,6 +1,8 @@
 @using Refund.Services.WarpTomo
+@using Refund.Services.LiveSession
 @using Refund.UIFields
 @using static Refund.Jobs.Ts.WarpTomo.WarpTomoSetupModel
+@using Refund.Jobs.LiveSession
 @{
     // Read once per render: the session publishes Setup, the checkpoint and the template as they change.
     var setup = Session.Setup; var editing = setup.Draft ?? Session.Settings; var checkpoint = Session.Checkpoint; var template = Session.Template;
@@ -42,7 +44,7 @@
                             <span class="entry-label">@e.Title</span>
                             @if (e.Redo > 0) { <span class="redo-count" title="@($"Apply redoes {Count(e.Redo, e.RedoTilts ? "tilt" : "series", e.RedoTilts ? "tilts" : "series")}")">↻ @e.Redo.ToString("N0")</span> }
                             @if (e.Changed > 0) { <span class="count-pill">@e.Changed</span> }
-                            else if (e.Issue is { Kind: WarpTomoIssueKind.Error }) { <span class="error-word">error</span> }
+                            else if (e.Issue is { Kind: SettingIssueKind.Error }) { <span class="error-word">error</span> }
                             else if (e.Off) { <span class="off-word">off</span> }
                         </span>
                         @if (!string.IsNullOrEmpty(e.Summary)) { <span class="entry-summary">@e.Summary</span> }
@@ -57,7 +59,7 @@
             <h2 id="setup-page-title">@(page == WarpTomoSetupPage.Checkpoint ? "Tilt axis & defocus handedness" : entry.Title)</h2>
             @if (StageSwitch(page) is { } stage)
             {
-                bool on = (bool)WarpTomoSettingPaths.Get(editing, stage.Setting);
+                bool on = (bool)SettingPaths<WarpTomoSettings>.Get(editing, stage.Setting);
                 <span class="stage-switch @(changed.Contains(stage.Setting) ? "drafted" : null) @(setup.RefusedSettings.Contains(stage.Setting) ? "refused" : null)" data-setting="@stage.Setting">
                     <FluentSwitch Value="on" ValueChanged="@(v => Edit(stage.Setting, v))" aria-label="@stage.Label" />
                     <span class="switch-state">@(on ? "On" : "Off")</span>
@@ -104,7 +106,7 @@
                                     <td class="@(e.Off ? "muted" : null)">@e.Summary</td>
                                     <td class="marks">
                                         @if (e.Changed > 0) { <span class="count-pill" title="Unapplied changes">@e.Changed</span> }
-                                        @if (e.Issue is { } issue && issue.Kind != WarpTomoIssueKind.Note) { <span class="@IssueClass(issue)">@issue.Message</span> }
+                                        @if (e.Issue is { } issue && issue.Kind != SettingIssueKind.Note) { <span class="@IssueClass(issue)">@issue.Message</span> }
                                     </td>
                                 </tr>
                             }
@@ -128,7 +130,7 @@
                                 </tr>
                                 <tr>
                                     <th scope="row">Workers</th>
-                                    @foreach (var lane in Lanes) { <td><WarpTomoLaneControl Lane="lane" Busy="Busy" OnResize="@(size => Resize(lane.Name, size))" /><div class="lane-detail">@lane.Workers @(lane.Minimum > 0 ? $"· at least {lane.Minimum}" : "")</div></td> }
+                                    @foreach (var lane in Lanes) { <td><LaneControl Lane="lane" Busy="Busy" OnResize="@(size => Resize(lane.Name, size))" /><div class="lane-detail">@lane.Workers @(lane.Minimum > 0 ? $"· at least {lane.Minimum}" : "")</div></td> }
                                 </tr>
                                 <tr>
                                     <th scope="row">GPU memory (GB)</th>
@@ -178,7 +180,7 @@
                             @foreach (var h in setup.History.Reverse())
                             {
                                 <li>
-                                    <div class="history-head"><b>@When(h.At)</b><WarpTomoAppliedBy Name="@h.By" />@if (h.Reestimated) { <span class="tag neutral">re-estimated</span> }</div>
+                                    <div class="history-head"><b>@When(h.At)</b><AppliedBy Name="@h.By" />@if (h.Reestimated) { <span class="tag neutral">re-estimated</span> }</div>
                                     @if (!string.IsNullOrEmpty(h.SeriesAction)) { <div>@h.SeriesAction</div> }
                                     @if (h.Impact.Changes.Count > 0)
                                     {
@@ -228,7 +230,7 @@
         return string.Join(" · ", parts);
     }
 
-    private RenderFragment FieldRow(WarpTomoSetupField f, WarpTomoSettings editing, WarpTomoSetupStatus setup, ISet<string> changed, IReadOnlyDictionary<string, WarpTomoSettingIssue> issues,
+    private RenderFragment FieldRow(WarpTomoSetupField f, WarpTomoSettings editing, WarpTomoSetupStatus setup, ISet<string> changed, IReadOnlyDictionary<string, SettingIssue> issues,
         IReadOnlyDictionary<string, ConflictLine> conflicts)
     {
         bool isChanged = changed.Contains(f.Setting), refused = setup.RefusedSettings.Contains(f.Setting);
@@ -248,7 +250,7 @@
             <div class="setting-control" id="@id">
                 @if (f.Control == WarpTomoSetupControl.Switch)
                 {
-                    <FluentSwitch Value="@((bool)WarpTomoSettingPaths.Get(editing, f.Setting))" ValueChanged="@(v => Edit(f.Setting, v))" aria-label="@f.Label" />
+                    <FluentSwitch Value="@((bool)SettingPaths<WarpTomoSettings>.Get(editing, f.Setting))" ValueChanged="@(v => Edit(f.Setting, v))" aria-label="@f.Label" />
                 }
                 else
                 {
@@ -258,12 +260,12 @@
             <span class="setting-revert">
                 @if (isChanged)
                 {
-                    <Refund.Components.ResetButton Class="revert" Title="@($"Revert to {WarpTomoSetupCatalog.Format(f, WarpTomoSettingPaths.Text(setup.Impact.Changes.First(c => c.Setting == f.Setting).Before))}")" Label="@($"Revert {f.Label}")" OnClick="@(() => RevertSetting(f.Setting))" />
+                    <Refund.Components.ResetButton Class="revert" Title="@($"Revert to {WarpTomoSetupCatalog.Format(f, SettingJson.Text(setup.Impact.Changes.First(c => c.Setting == f.Setting).Before))}")" Label="@($"Revert {f.Label}")" OnClick="@(() => RevertSetting(f.Setting))" />
                 }
             </span>
             @if (conflict != null)
             {
-                <span class="setting-note conflict-note">Applied meanwhile: @conflict.Applied <WarpTomoAppliedBy Name="@conflict.By" /> @conflict.At
+                <span class="setting-note conflict-note">Applied meanwhile: @conflict.Applied <AppliedBy Name="@conflict.By" /> @conflict.At
                     <button class="link" @onclick="@(() => KeepMine(f.Setting))">Keep mine</button>
                     <button class="link" @onclick="@(() => RevertSetting(f.Setting))">Take theirs</button>
                 </span>
@@ -337,7 +339,7 @@
         </section>;
     }
 
-    private RenderFragment TemplateCard(WarpTomoSettings editing, WarpTomoTemplateStatus status, ISet<string> changed, IReadOnlyDictionary<string, WarpTomoSettingIssue> issues,
+    private RenderFragment TemplateCard(WarpTomoSettings editing, WarpTomoTemplateStatus status, ISet<string> changed, IReadOnlyDictionary<string, SettingIssue> issues,
         IReadOnlyDictionary<string, ConflictLine> conflicts)
     {
         var tm = editing.TemplateMatching;
@@ -365,7 +367,7 @@
                 @if (issue != null) { <span class="@IssueClass(issue)">@issue.Message</span> }
                 @if (conflict != null)
                 {
-                    <span class="conflict-note">@conflict.Name applied meanwhile: @conflict.Applied <WarpTomoAppliedBy Name="@conflict.By" /> @conflict.At
+                    <span class="conflict-note">@conflict.Name applied meanwhile: @conflict.Applied <AppliedBy Name="@conflict.By" /> @conflict.At
                         <button class="link" @onclick="@(() => KeepMine(conflict.Setting))">Keep mine</button>
                         <button class="link" @onclick="@(() => RevertSetting(conflict.Setting))">Take theirs</button>
                     </span>

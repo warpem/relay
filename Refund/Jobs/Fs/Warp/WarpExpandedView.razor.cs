@@ -13,21 +13,19 @@ namespace Refund.Jobs.Fs.Warp;
 
 public partial class WarpExpandedView
 {
-    private static readonly string[] ViewIds = ["Setup", "Monitor", "Picking", "Movies", "Exports"];
+    private static readonly string[] ViewIds = ["Setup", "Overview", "Movies", "Picking", "Exports"];
     protected override IReadOnlyList<string> Views => ViewIds;
     protected override string ViewStorageName => "warp";
+    /// <summary>A session with movies opens on its overview; one without, on Setup.</summary>
+    protected override string DefaultView => Session.Movies.Count > 0 ? "Overview" : "Setup";
     private static string ViewLabel(string view) => view == "Picking" ? "Inspect picking" : view;
-    private string _parameterError, _actionError;
+    private string _actionError;
     private readonly string _layoutId = "warp-" + Guid.NewGuid().ToString("N");
     private IJSObjectReference _layoutModule;
     private DotNetObjectReference<WarpExpandedView> _layoutSelf;
     private bool _wideScreen, _follow = true, _busy;
-    private bool _resourcesOpen;
-    private int _perDevice, _memoryPerWorker;
-    private string _resourceError;
-    private bool ResourceDirty => _perDevice != Job.PerDevice || _memoryPerWorker != Job.MemoryPerWorker;
-    private int _selected, _queueId = -1, _poolSize = 1;
-    private WarpSettings _draft, _lastSettings;
+    private int _selected;
+    private readonly WarpSetupTab.ViewState _setupState = new();
     // Particle score bounds tried in the Inspect picking tab; like the Setup draft, they follow the applied ones until edited.
     private WarpParticleBounds _bounds = new(), _lastBounds = new();
     private string _boundsError;
@@ -35,7 +33,6 @@ public partial class WarpExpandedView
     private WarpTrends _trends;
     private WarpTrends.ViewState _trendState = new();
     private WarpTrends.IndexRange _window;
-    private bool Dirty => _draft != Session.Settings;
     private bool BoundsDirty => _bounds != Session.Settings.ParticleBounds;
     private bool InputLate => Session.Running && InputReference.HasValue && DateTime.UtcNow - InputReference.Value > TimeSpan.FromMinutes(3);
     private DateTime? InputReference => Session.LastInputAt > Session.StartedAt ? Session.LastInputAt : Session.StartedAt ?? Session.LastInputAt;
@@ -52,19 +49,27 @@ public partial class WarpExpandedView
     private string ParticleSummary => Session.ParticleCount.ToString("N0");
     private string ParticleTitle => "Particles extracted from accepted micrographs (picks within the particle score bounds)";
     // Also what disables Start, so the button and its tooltip agree.
-    private string StartBlockedReason => ExecutionActive ? null : _queueId < 0 ? "Configure a GPU worker queue first" : Dirty ? "Apply or revert the settings changes first" : BoundsDirty ? "Apply or revert the particle score bounds in Inspect picking first" :
-        _resourcesOpen && ResourceDirty ? "Apply or revert the worker resources first" : null;
-    private bool HasWorkerQueues => DataManager.GetWarpWorkerQueues().Count > 0;
-    private IEnumerable<SelectOption<string>> QueueOptions => SessionText.QueueOptions(DataManager.GetWarpWorkerQueues(), _queueId);
+    private string StartBlockedReason => ExecutionActive ? null : Job.PoolQueueId < 0 ? WarpSetupModel.NoQueue
+        : Session.Setup.Start is { Enabled: false } gate ? (gate.Reason is { Length: > 0 } reason ? reason : "Start needs a setting first") : null;
+    /// <summary>The GPU workers as the header's control shows them: the running attempt's target and workers, or the next start's.</summary>
+    private LaneControl.LaneView Worker()
+    {
+        var lane = Job.WorkerLanes[0];
+        bool active = SessionText.Workers(Job) != null;
+        (int Waiting, int Running)? tasks = Session.Running ? Session.MovieTasks : null;
+        string shape = $"{QueueName(lane.QueueId)} · {lane.ProcessesPerWorker} {(lane.ProcessesPerWorker == 1 ? "process" : "processes")} per GPU · {lane.MemoryPerProcessGb} GB per process";
+        return new("Workers", active ? Job.PoolDesiredSize ?? lane.Workers : lane.Workers, Math.Max(1, lane.MinimumWorkers), active ? Job.PoolWorkersRunning : null,
+            active ? $"{SessionText.Workers(Job)} · {SessionText.WorkerDetail(Job)}" : "not running", tasks, "Every stage, and the denoiser's training", shape,
+            active && SessionText.WorkersShort(Job), active ? Job.PoolWorkersPending + Job.PoolWorkersUnknown : 0, active ? Job.PoolWorkersStopping : 0);
+    }
+    private string QueueName(int id) => DataManager.GetWarpWorkerQueues().FirstOrDefault(q => q.Id == id) is { } q
+        ? string.IsNullOrWhiteSpace(q.Alias) ? $"Queue {q.Id}" : q.Alias : "no queue";
     protected override ILiveSessionLease<WarpSession> AcquireSession(ReadOnlyWarpJob job) => DataManager.WarpSessions.Acquire(job.Identity, job.Settings);
     protected override bool IsCurrent(WarpSession session) => DataManager.WarpSessions.IsCurrent(session);
 
-    protected override void JobChanged() { if (ExecutionActive) _resourcesOpen = false; _poolSize = Math.Max(1, Job.PoolDesiredSize ?? Job.PoolSize); }
     protected override void SessionLeased(bool opening)
     {
-        _draft = _lastSettings = Session.Settings; _bounds = _lastBounds = Session.Settings.ParticleBounds;
-        _queueId = Job.PoolQueueId;
-        if (_queueId < 0) _queueId = DataManager.GetWarpWorkerQueues().FirstOrDefault()?.Id ?? -1;
+        _bounds = _lastBounds = Session.Settings.ParticleBounds;
         // Opening, the view shows the latest result and the last 1000 movies; a session leased later starts over at its first.
         if (opening) { _selected = LatestIndex; _window = new(Math.Max(0, Session.Movies.Count - 1000), Session.Movies.Count); }
         else { _selected = 0; _movieState = new(); _trendState = new(); _window = new(0, Session.Movies.Count); }
@@ -76,12 +81,9 @@ public partial class WarpExpandedView
         _layoutModule = module; _layoutSelf = DotNetObjectReference.Create(this);
         await module.InvokeVoidAsync("observe", _layoutId, _layoutSelf);
     }
-    // The Setup draft and the particle score bounds follow the applied ones until edited, and the selection the latest
-    // result while following.
+    // The particle score bounds follow the applied ones until edited, and the selection the latest result while following.
     protected override void SessionChanged()
     {
-        if (_draft == _lastSettings) _draft = Session.Settings;
-        _lastSettings = Session.Settings;
         if (_bounds == _lastBounds) _bounds = Session.Settings.ParticleBounds;
         _lastBounds = Session.Settings.ParticleBounds;
         if (_follow) _selected = LatestIndex;
@@ -89,18 +91,17 @@ public partial class WarpExpandedView
     }
     protected override void ViewChanged() { if (_follow) _selected = LatestIndex; }
     private Task SelectMovie(int index) { _selected = Math.Clamp(index, 0, Math.Max(0, Session.Movies.Count - 1)); _follow = false; return Task.CompletedTask; }
-    private Task OpenMovie(int index) { _selected = index; _follow = false; if (index < _window.Start || index >= _window.End) _trendState.CenterIndex = index; return ChangeView("Monitor"); }
+    private Task OpenMovie(int index) { _selected = index; _follow = false; if (index < _window.Start || index >= _window.End) _trendState.CenterIndex = index; return ChangeView("Overview"); }
+    private Task OpenSetup(WarpSetupPage page) { _setupState.Page = page; return ChangeView("Setup"); }
+    /// <summary>The movies not done at a stage.</summary>
+    private Task OpenStage(string stage) { _movieState.Query = ""; _movieState.Status = ""; _movieState.Stage = stage; _movieState.PageIndex = 0; _movieState.Selected.Clear(); return ChangeView("Movies"); }
     private void FollowLatest() { _follow = true; _selected = LatestIndex; _trendState.CenterIndex = null; }
     private void SetFollow(bool follow) { if (follow) FollowLatest(); else _follow = false; }
-    // Applying derives TrainAfter and BinTimes; the draft derives them too, so once applied it equals the settings.
-    private void DraftChanged(WarpSettings value) { _draft = WarpSession.NormalizeSettings(value); _parameterError = null; }
-    private void RevertSettings() { _draft = _lastSettings = Session.Settings; _parameterError = null; }
-    private async Task ApplySettings() { _parameterError = WarpSession.ValidateSettings(_draft); if (_parameterError != null) return; await Action(() => DataManager.ApplyWarpSettings(RelaySession.User, Job, _draft)); }
     private void RevertBounds() { _bounds = _lastBounds = Session.Settings.ParticleBounds; _boundsError = null; }
-    // Applies the bounds alone: other unapplied Setup changes stay in the draft, which takes the new bounds.
+    // Applies the bounds alone, also while processing runs: unapplied Setup changes stay in the draft.
     private async Task ApplyBounds()
     {
-        if (ExecutionActive || _busy) return;
+        if (_busy) return;
         var next = Session.Settings with { ParticleBounds = _bounds };
         // Saved settings that checks reject block Apply too; say so rather than blame the bounds. No other check reads the
         // bounds, so an error the saved settings also give with valid bounds is theirs.
@@ -110,7 +111,6 @@ public partial class WarpExpandedView
         try
         {
             await DataManager.ApplyWarpSettings(RelaySession.User, Job, next);
-            _draft = _draft with { ParticleBounds = Session.Settings.ParticleBounds };
             _bounds = _lastBounds = Session.Settings.ParticleBounds;
         }
         catch (Exception ex) { _boundsError = ex.Message; }
@@ -118,19 +118,32 @@ public partial class WarpExpandedView
     }
     private async Task Action(Func<Task> action) { _actionError = null; try { await action(); } catch (Exception ex) { _actionError = ex.Message; } }
     // Every shared mutation passes Relay's authenticated job authorization boundary.
-    private Task UpdateSetupSession(Action<WarpSession> update) => DataManager.UpdateLiveSession(RelaySession.User, Job, update);
     private Task UpdateSession(Action<WarpSession> update) => Action(() => DataManager.UpdateLiveSession(RelaySession.User, Job, update));
-    private void OpenResources() { _perDevice = Job.PerDevice; _memoryPerWorker = Job.MemoryPerWorker; _resourceError = null; _resourcesOpen = !_resourcesOpen; }
-    private void RevertResources() { _perDevice = Job.PerDevice; _memoryPerWorker = Job.MemoryPerWorker; _resourceError = null; }
-    private async Task SaveResources() {
-        if (ExecutionActive || _busy) return;
-        _busy = true; _resourceError = null;
-        try { await DataManager.ConfigureLiveSessionWorkers(RelaySession.User, Job, _queueId, _poolSize, _perDevice, _memoryPerWorker); _resourcesOpen = false; }
-        catch (Exception ex) { _resourceError = ex.Message; }
-        finally { _busy = false; }
+    /// <summary>Runs a command, one at a time, showing its error under the tabs.</summary>
+    private async Task Run(Func<Task> action)
+    {
+        if (_busy) return;
+        _busy = true; _actionError = null;
+        try { await action(); }
+        catch (Exception ex) { _actionError = ex.Message; }
+        finally { _busy = false; StateHasChanged(); }
     }
-    private async Task ToggleProcessing() { if (_busy) return; _busy = true; try { await Action(() => ExecutionActive ? DataManager.StopLiveSession(RelaySession.User, Job) : DataManager.StartLiveSession(RelaySession.User, Job, _queueId, _poolSize)); } finally { _busy = false; } }
-    private async Task Resize(int size) { if (size < 1 || _busy) return; _busy = true; try { await Action(async () => { await DataManager.ResizeLiveSession(RelaySession.User, Job, size); _poolSize = size; }); } finally { _busy = false; } }
+    private Task ToggleProcessing() => ExecutionActive ? Run(() => DataManager.StopLiveSession(RelaySession.User, Job)) : StartProcessing(Session.Setup.DraftVersion);
+    /// <summary>Starts processing; a session without movies starts with the draft of the version shown, which is applied first.</summary>
+    private Task StartProcessing(int draftVersion) => Run(async () =>
+    {
+        if (Session.Setup is { Draft: not null, Start.AppliesDraft: true }) await WarpSetupTab.ApplyDraft(DataManager, RelaySession.User, Job, draftVersion);
+        await DataManager.StartLiveSession(RelaySession.User, Job);
+    });
+    private Task Resize(int size) => size < 1 ? Task.CompletedTask : Run(() => DataManager.ResizeLiveSession(RelaySession.User, Job, size));
+    protected override IEnumerable<(string Key, string Value)> LocationState() => CurrentView == "Setup" ? [("page", _setupState.Page.ToString())] : [];
+    protected override void RestoreLocation(IReadOnlyDictionary<string, string> query)
+    {
+        if (CurrentView == "Setup")
+            _setupState.Page = Enum.TryParse(query.GetValueOrDefault("page"), out WarpSetupPage page) && Enum.IsDefined(page) ? page : WarpSetupPage.Summary;
+    }
+    // Setup's navigation (another page) redraws the view, which writes it into the URL.
+    private static void Navigated() { }
     private static LiveSessionExportsTab.Entry DescribeExport(ReadOnlyLiveSessionExportJob job)
     {
         var export = (ReadOnlyWarpExportJob)job; var m = export.Manifest;

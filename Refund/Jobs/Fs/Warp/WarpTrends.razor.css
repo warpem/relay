@@ -33,6 +33,13 @@
 .pending-window > span { background: var(--w-surface); padding: 2px 6px; border-radius: 2px; }
 .pending-window ::deep fluent-button { pointer-events: auto; }
 
+/* The folder each stretch of movies came from, under the plots and aligned with them. */
+.folder-band { display: grid; grid-template-columns: var(--axis-width) minmax(0, 1fr); align-items: center; margin-top: var(--w-space-xs); font-size: var(--w-text-s); }
+.folder-label { color: var(--w-muted); text-align: right; padding-right: 5px; white-space: nowrap; }
+.folder-runs { display: flex; height: 14px; overflow: hidden; border-radius: 2px; }
+.folder-run { flex-basis: 0; min-width: 1px; overflow: hidden; line-height: 14px; padding-left: 3px; color: var(--colorNeutralForeground1); background: color-mix(in srgb, var(--folder-hue) 35%, var(--colorNeutralBackground1)); }
+.folder-run + .folder-run { border-left: 1px solid var(--colorNeutralBackground1); }
+
 .shared-axis { display: flex; justify-content: space-between; gap: var(--w-space-m); text-align: center; margin: var(--w-space-xs) 0 0 var(--axis-width); font-size: var(--w-text-s); color: var(--w-muted); }
 /* Points sit half a step in from each edge; the end numbers centre under the first and last point. */
 .shared-axis > span:first-child { position: relative; left: var(--half-step, 0); transform: translateX(-50%); }

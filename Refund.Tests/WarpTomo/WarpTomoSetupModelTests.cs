@@ -1,4 +1,5 @@
 using System.Reflection;
+using Refund.Services.LiveSession;
 using System.Text.Json.Serialization;
 using Refund.Jobs.Ts.WarpTomo;
 using Refund.Services.WarpTomo;
@@ -19,13 +20,13 @@ public sealed class WarpTomoSetupModelTests
         TemplateMatching = new() { Enabled = true, TemplateSource = WarpTomoTemplateSource.Emdb, EmdbEntry = 1234, DiameterAngstrom = 300 }
     };
 
-    static WarpTomoImpact Impact(IReadOnlyList<WarpTomoStageImpact> redo = null, IReadOnlyList<WarpTomoSettingChange> changes = null, IReadOnlyList<WarpTomoDiscard> discards = null,
+    static WarpTomoImpact Impact(IReadOnlyList<WarpTomoStageImpact> redo = null, IReadOnlyList<SettingChange> changes = null, IReadOnlyList<WarpTomoDiscard> discards = null,
         int series = 0, int exported = 0, int tilts = 0, WarpTomoCheckpointEffect checkpoint = WarpTomoCheckpointEffect.None, bool keepsBounds = false,
         bool retrains = false, bool asks = false) =>
         new(changes ?? [new("ParticleExport.BoxPx", "240", "256")], redo ?? [], discards ?? [], series, exported, tilts, 0, 0, checkpoint, keepsBounds, retrains, asks);
 
-    static WarpTomoSetupStatus Setup(WarpTomoImpact impact, WarpTomoSettings draft = null, string problem = "", string refusal = "", string startLabel = "Start",
-        IReadOnlyList<WarpTomoSettingIssue> issues = null, IReadOnlyList<WarpTomoDraftConflict> conflicts = null) =>
+    static WarpTomoSetupStatus Setup(WarpTomoImpact impact, WarpTomoSettings draft = null, string problem = "", string refusal = "", string startLabel = StartGate.StartProcessing,
+        IReadOnlyList<SettingIssue> issues = null, IReadOnlyList<DraftConflict> conflicts = null) =>
         new(draft, 1, conflicts ?? [], problem, refusal, [], impact, issues ?? [], [], new(true, startLabel, ""));
 
     // Every setting is on exactly one page. Each is set by its path to a value other than its default without touching the
@@ -40,15 +41,15 @@ public sealed class WarpTomoSetupModelTests
 
         foreach (var field in WarpTomoSetupCatalog.Fields)
         {
-            object before = WarpTomoSettingPaths.Get(Base, field.Setting), value = Other(WarpTomoSettingPaths.TypeOf(field.Setting), before);
-            var changed = WarpTomoSettingPaths.Set(Base, field.Setting, value);
-            Assert.Equal(value, WarpTomoSettingPaths.Get(changed, field.Setting));
-            Assert.Equal(before, WarpTomoSettingPaths.Get(Base, field.Setting));
-            Assert.Equal([field.Setting], WarpTomoSession.SettingChanges(Base, changed).Select(c => c.Setting));
-            string json = WarpTomoSettingPaths.Json(changed, field.Setting);
-            Assert.Equal(json, WarpTomoSettingPaths.Json(field.Setting, WarpTomoSettingPaths.FromJson(field.Setting, json)));
-            Assert.NotEqual(WarpTomoSettingPaths.Json(Base, field.Setting), json);
-            Assert.False(string.IsNullOrWhiteSpace(WarpTomoSetupCatalog.Format(field, WarpTomoSettingPaths.Text(json))), field.Setting);
+            object before = SettingPaths<WarpTomoSettings>.Get(Base, field.Setting), value = Other(SettingPaths<WarpTomoSettings>.TypeOf(field.Setting), before);
+            var changed = SettingPaths<WarpTomoSettings>.Set(Base, field.Setting, value);
+            Assert.Equal(value, SettingPaths<WarpTomoSettings>.Get(changed, field.Setting));
+            Assert.Equal(before, SettingPaths<WarpTomoSettings>.Get(Base, field.Setting));
+            Assert.Equal([field.Setting], SettingPaths<WarpTomoSettings>.Changes(Base, changed).Select(c => c.Setting));
+            string json = SettingPaths<WarpTomoSettings>.Json(changed, field.Setting);
+            Assert.Equal(json, SettingPaths<WarpTomoSettings>.Json(field.Setting, SettingPaths<WarpTomoSettings>.FromJson(field.Setting, json)));
+            Assert.NotEqual(SettingPaths<WarpTomoSettings>.Json(Base, field.Setting), json);
+            Assert.False(string.IsNullOrWhiteSpace(WarpTomoSetupCatalog.Format(field, SettingJson.Text(json))), field.Setting);
         }
     }
     /// <summary>A value of <paramref name="type"/> other than <paramref name="value"/>.</summary>
@@ -80,7 +81,7 @@ public sealed class WarpTomoSetupModelTests
         var setup = Setup(Impact([], []), Base);
         Assert.Null(Rail(Base, setup, _ => "", LanesIssue(true)).Single(e => e.Page == WarpTomoSetupPage.Lanes).Issue);
         var issue = Rail(Base, setup, _ => "", LanesIssue(false)).Single(e => e.Page == WarpTomoSetupPage.Lanes).Issue;
-        Assert.Equal((WarpTomoIssueKind.NeedsInput, NoLiveQueue), (issue.Kind, issue.Message));
+        Assert.Equal((SettingIssueKind.NeedsInput, NoLiveQueue), (issue.Kind, issue.Message));
     }
 
     // Only AreTomo reads the expected sample thickness and the local patches; Etomo's settings leave them out.
@@ -105,16 +106,16 @@ public sealed class WarpTomoSetupModelTests
             [new("tilts", true, "Live", 40), new("ctf", false, "Heavy", 6), new("reconstruct", false, "Heavy", 6), new("stack", false, "Heavy", 2)],
             [new("SeriesCtf.HighResolutionAngstrom", "7", "5"), new("SeriesCtf.LowResolutionAngstrom", "40", "30"), new("MotionAndCtf.CtfHighResolutionAngstrom", "5", "4")],
             series: 6, tilts: 40);
-        var setup = Setup(impact, s, issues: [new("ParticleExport.BoxPx", WarpTomoIssueKind.Note, "slow", false), new("ParticleExport.BoxPx", WarpTomoIssueKind.Error, "odd"),
-            new("Input.MovieFolder", WarpTomoIssueKind.NeedsInput, "missing")]);
+        var setup = Setup(impact, s, issues: [new("ParticleExport.BoxPx", SettingIssueKind.Note, "slow", false), new("ParticleExport.BoxPx", SettingIssueKind.Error, "odd"),
+            new("Input.MovieFolder", SettingIssueKind.NeedsInput, "missing")]);
         var rail = Rail(s, setup, _ => "").ToDictionary(e => e.Page);
 
         Assert.Equal(Pages, rail.Keys);
         Assert.Equal(2, rail[WarpTomoSetupPage.SeriesCtf].Changed);
         Assert.Equal(1, rail[WarpTomoSetupPage.MotionAndCtf].Changed);
         Assert.Equal(0, rail[WarpTomoSetupPage.Import].Changed);
-        Assert.Equal(WarpTomoIssueKind.Error, rail[WarpTomoSetupPage.ParticleExport].Issue.Kind);
-        Assert.Equal(WarpTomoIssueKind.NeedsInput, rail[WarpTomoSetupPage.Input].Issue.Kind);
+        Assert.Equal(SettingIssueKind.Error, rail[WarpTomoSetupPage.ParticleExport].Issue.Kind);
+        Assert.Equal(SettingIssueKind.NeedsInput, rail[WarpTomoSetupPage.Input].Issue.Kind);
         Assert.Null(rail[WarpTomoSetupPage.Microscope].Issue);
         Assert.True(rail[WarpTomoSetupPage.TemplateMatching].Off);
         Assert.True(rail[WarpTomoSetupPage.ParticleExport].Off);
@@ -132,7 +133,7 @@ public sealed class WarpTomoSetupModelTests
     [Fact]
     public void TheBarListsFourChangesAndCountsTheRestPerPage()
     {
-        WarpTomoSettingChange[] changes =
+        SettingChange[] changes =
         [
             new("ParticleExport.BoxPx", "240", "256"), new("SeriesCtf.HighResolutionAngstrom", "7", "5"), new("Denoising.Enabled", "false", "true"),
             new("Input.MovieFolder", "\"/data/a/frames\"", "\"/data/b/frames\""), new("SeriesCtf.LowResolutionAngstrom", "40", "30"), new("Import.TomogramZPx", "1500", "1800"),
@@ -195,7 +196,7 @@ public sealed class WarpTomoSetupModelTests
     public void ConflictsAndRefusedAppliesSayWhatChanged()
     {
         var at = new DateTime(2026, 12, 4, 9, 30, 0, DateTimeKind.Utc);
-        var conflict = new WarpTomoDraftConflict("ParticleExport.BoxPx", "256", "200", "ana", at);
+        var conflict = new DraftConflict("ParticleExport.BoxPx", "256", "200", "ana", at);
         var line = Conflict(conflict);
         Assert.Equal(("Particle export · Box size", "256 px", "200 px", "ana", $"at {at.ToLocalTime():HH:mm}"), (line.Name, line.Mine, line.Applied, line.By, line.At));
         var setup = Setup(Impact(), Base, conflicts: [conflict]);
@@ -214,8 +215,8 @@ public sealed class WarpTomoSetupModelTests
     {
         var clean = Setup(WarpTomoImpact.None);
         Assert.Null(Primary(clean, executionActive: true, null));
-        Assert.Equal(new SetupAction(ActionKind.Start, "Start", null), Primary(clean, false, null));
-        Assert.Equal(new SetupAction(ActionKind.Start, "Start", "Select a queue."), Primary(clean, false, "Select a queue."));
+        Assert.Equal(new SetupAction(ActionKind.Start, StartGate.StartProcessing, null), Primary(clean, false, null));
+        Assert.Equal(new SetupAction(ActionKind.Start, StartGate.StartProcessing, "Select a queue."), Primary(clean, false, "Select a queue."));
 
         var exports = Impact([new("export", false, "Heavy", 12)], series: 12);
         Assert.Equal(new SetupAction(ActionKind.Apply, "Apply", null), Primary(Setup(exports, Base), true, null));
@@ -224,7 +225,7 @@ public sealed class WarpTomoSetupModelTests
         // A problem wins over a refusal.
         Assert.Equal("Invalid.", Primary(Setup(exports, Base, problem: "Invalid.", refusal: "Stop processing first."), true, null).Blocked);
 
-        var fresh = Setup(Impact(), Base, startLabel: WarpTomoStartGate.ApplyAndStart);
+        var fresh = Setup(Impact(), Base, startLabel: StartGate.ApplyAndStart);
         Assert.Equal(new SetupAction(ActionKind.ApplyAndStart, "Apply and start", null), Primary(fresh, false, null));
         Assert.Equal("Select a queue.", Primary(fresh, false, "Select a queue.").Blocked);
         Assert.Equal(ActionKind.Apply, Primary(fresh, true, null).Kind);
@@ -251,9 +252,9 @@ public sealed class WarpTomoSetupModelTests
     {
         Assert.DoesNotContain(WarpTomoSession.SettingIssues(Base), i => i.Setting == "ParticleExport.BoxPx");
         var odd = Assert.Single(WarpTomoSession.SettingIssues(Base with { ParticleExport = Base.ParticleExport with { BoxPx = 241 } }), i => i.Setting == "ParticleExport.BoxPx");
-        Assert.Equal((WarpTomoIssueKind.Error, true), (odd.Kind, odd.Blocks));
+        Assert.Equal((SettingIssueKind.Error, true), (odd.Kind, odd.Blocks));
         var slow = Assert.Single(WarpTomoSession.SettingIssues(Base with { ParticleExport = Base.ParticleExport with { BoxPx = 242 } }), i => i.Setting == "ParticleExport.BoxPx");
-        Assert.Equal((WarpTomoIssueKind.Note, false, "A box of 242 px is slow to Fourier transform; 250 px is not."), (slow.Kind, slow.Blocks, slow.Message));
+        Assert.Equal((SettingIssueKind.Note, false, "A box of 242 px is slow to Fourier transform; 250 px is not."), (slow.Kind, slow.Blocks, slow.Message));
         Assert.All(WarpTomoSession.SettingIssues(Base with { Input = new() }), i => Assert.NotNull(WarpTomoSetupCatalog.Field(i.Setting)));
     }
 

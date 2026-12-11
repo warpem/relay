@@ -9,34 +9,23 @@
 
 /* ---------- Header ---------- */
 
-/* The worker detail can be the longest figure by far; past the usual "2 pending · 6 submitted" it is cut (the tooltip has
-   it all) rather than squeezing every other figure into its neighbours. */
-.stat.workers dd.stat-rate { max-width: 12em; overflow: hidden; text-overflow: ellipsis; }
 .training-link { border: 0; padding: 0; background: none; color: inherit; font-weight: inherit; cursor: pointer; text-align: left; }
 .training-link:hover { text-decoration: underline; }
-
-.pool-size { display: inline-flex; align-items: center; border: 1px solid var(--colorNeutralStroke1); border-radius: var(--borderRadiusMedium); background: var(--w-surface); }
-.pool-size ::deep fluent-button { min-width: 32px; border-radius: 0; }
-.pool-size ::deep fluent-button[title="Worker resources"] { min-width: 112px; border-inline: 1px solid var(--w-rule); }
-
-.worker-resources { display: flex; flex-direction: column; gap: var(--w-space-m); padding: var(--w-space); }
-.worker-resources > strong { font-size: var(--w-text-l); font-weight: 600; }
-.worker-resources > label { display: grid; grid-template-columns: 1fr 96px; gap: var(--w-space-m); align-items: center; }
-.worker-resources ::deep fluent-number-input, .worker-resources ::deep fluent-field { width: 96px; }
-.worker-resources .hint { font-size: var(--w-text-s); color: var(--w-muted); }
-.worker-resources .resource-error { font-size: var(--w-text-s); color: var(--w-bad); }
-.resource-actions { display: flex; justify-content: flex-end; gap: var(--w-space-s); }
 
 /* ---------- Workspace tabs ---------- */
 
 .unsaved-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--w-warn); }
+.tab-draft { min-width: 16px; height: 16px; margin-left: 4px; padding: 0 4px; box-sizing: border-box; border-radius: 8px; background: var(--w-warn-bg); color: var(--w-warn); box-shadow: inset 0 0 0 1px var(--w-warn-line); font-size: var(--w-text-s); font-weight: 600; line-height: 16px; }
 
 /* ---------- Workspace ---------- */
 
 main.workspace { flex: 1; min-height: 0; min-width: 0; }
-/* Setup fills the workspace so its apply bar sits at the bottom on tall screens. */
-main.workspace.setup { display: flex; flex-direction: column; }
+/* Setup fills the workspace so its changes bar sits at the bottom on tall screens. */
+main.workspace.setup { display: flex; flex-direction: column; padding: var(--w-space-s) var(--w-space) 0; }
 main.workspace.setup ::deep .warp-setup { flex: 1; }
+
+/* Overview: the pipeline and the workers above the collection's quality and the latest micrograph. */
+.overview-top { display: flex; flex-direction: column; gap: var(--w-space-s); padding: var(--w-space); border-bottom: 1px solid var(--w-rule); }
 
 .monitor-grid { display: grid; grid-template-columns: minmax(420px, 2fr) minmax(0, 3fr); }
 .trends-column { min-width: 0; padding: var(--w-space); border-right: 1px solid var(--w-rule); }

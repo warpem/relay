@@ -149,7 +149,7 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
                 _template = saved.Template is { } template ? MapPaths(template, Restore) : null;
                 RestoreTemplateStatus();
                 RestorePicking(saved.Picking);
-                _history.AddRange(saved.History); RestoreDraft(saved.DraftEdits);
+                _history.AddRange(saved.History); _draft.Restore(saved.DraftEdits, Settings);
                 RecomputeStageKeys();
                 RefreshStates();
                 DateTime savedAt = File.GetLastWriteTimeUtc(_stateFile.Path);
@@ -196,14 +196,14 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
         Publish();
         return impact;
     }
-    /// <summary>Under the lock: applies the settings; the draft is taken onto them (see <see cref="RebaseDraft"/>).</summary>
+    /// <summary>Under the lock: applies the settings; the draft is taken onto them (see <see cref="SettingsDraft{TSettings}.Rebase"/>).</summary>
     private WarpTomoImpact ApplyLocked(WarpTomoSettings settings, string appliedBy, bool reestimate)
     {
         var impact = WarpTomoImpact.None;
         if (Validate(settings) is { } error) throw new ArgumentException(error);
         if (RunningRefusal(settings) is { } refusal) throw new InvalidOperationException(refusal.Reason);
         reestimate &= HasEstimates(_checkpoint);
-        if (SettingChanges(Settings, settings).Count > 0 || reestimate)
+        if (SettingPaths<WarpTomoSettings>.Changes(Settings, settings).Count > 0 || reestimate)
         {
             impact = Project(settings, reestimate);
             IReadOnlyList<string> staleBy = reestimate ? [] : StaleSettings(settings, impact);
@@ -228,7 +228,7 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
             if (Running && WithdrawOutdated()) DecideSeries(Clock());
             if (_models.Pending is { } pending && !_models.Continues(pending, ModelKey(Settings), StartingModel(Settings))) _models.Pending = null;
             ReconcilePicks();
-            RebaseDraft(appliedBy, at);
+            _draft.Rebase(Settings, appliedBy, at);
             PublishSetup(); Save();
         }
         return impact;
@@ -308,7 +308,7 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
             CountChangedRows(); PublishRows();
             return new WarpTomoState(1, Settings, _view, _mdocView, _gainRevision, _defectsRevision, LastInputAt, LastResultAt,
                 _models.CurrentFile, _models.Version, _models.RedoFloor, _models.Pending, _models.Key, _models.LastTrainingCount, _models.DroppedBelow, _seriesView, _checkpoint with { },
-                _template, _picking with { Members = _picking.Members.Select(m => m with { }).ToList() }, _history.ToArray(), DraftEdits: _edits.ToArray(), Events: _events.ToArray());
+                _template, _picking with { Members = _picking.Members.Select(m => m with { }).ToList() }, _history.ToArray(), DraftEdits: _draft.Edits.ToArray(), Events: _events.ToArray());
         }, saved =>
         {
             // The session's own files are saved relative to its folder, so the state holds when the space moves.
@@ -338,10 +338,10 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
     /// What these settings lack or get wrong, each on the setting it concerns, in pipeline order: the first that blocks is
     /// what keeps processing from starting (<see cref="Validate"/>). Rules that need the movies' pixel size wait for it.
     /// </summary>
-    internal static IEnumerable<WarpTomoSettingIssue> SettingIssues(WarpTomoSettings s)
+    internal static IEnumerable<SettingIssue> SettingIssues(WarpTomoSettings s)
     {
-        static WarpTomoSettingIssue Missing(string setting, string message, bool blocks = true) => new(setting, WarpTomoIssueKind.NeedsInput, message, blocks);
-        static WarpTomoSettingIssue Error(string setting, string message) => new(setting, WarpTomoIssueKind.Error, message);
+        static SettingIssue Missing(string setting, string message, bool blocks = true) => new(setting, SettingIssueKind.NeedsInput, message, blocks);
+        static SettingIssue Error(string setting, string message) => new(setting, SettingIssueKind.Error, message);
         var input = s.Input; var m = s.Microscope; var mc = s.MotionAndCtf;
         if (string.IsNullOrWhiteSpace(input.MovieFolder)) yield return Missing("Input.MovieFolder", "Select the folder the tilt movies are written to.");
         if (string.IsNullOrWhiteSpace(input.MoviePattern)) yield return Missing("Input.MoviePattern", "Set the tilt movies' file pattern.");
@@ -460,7 +460,7 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
             yield return Error("TemplateMatching.PoseRefinementPixelSizeAngstrom", $"The pose refinement pixel size must be from the binned pixel size, {t5:0.###} Å, to the global search's, {MatchPixel(s):0.###} Å.");
         if (target == null) yield break;
         foreach (var issue in ParticleExportIssues(s)) yield return issue;
-        if (ParticleExportHint(s) is { } hint) yield return new("ParticleExport.BoxPx", WarpTomoIssueKind.Note, hint, false);
+        if (ParticleExportHint(s) is { } hint) yield return new("ParticleExport.BoxPx", SettingIssueKind.Note, hint, false);
     }
     private static bool IsPointGroup(string symmetry)
     {

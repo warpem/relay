@@ -15,7 +15,9 @@ public class RazorEmailLiteralTests
         var root = new DirectoryInfo(AppContext.BaseDirectory);
         while (root != null && !Directory.Exists(Path.Combine(root.FullName, "Refund", "Jobs")))
             root = root.Parent;
-        var glued = new Regex(@"[A-Za-z0-9]@[A-Za-z_][A-Za-z0-9_]*\.[A-Za-z]");
+        // "applied@Model.Name" and "applied@if (...)" both read as an e-mail address and render as text. After an expression
+        // ("@count@if (...)") the second @ starts code, so only a word of text before the block counts.
+        var glued = new Regex(@"[A-Za-z0-9]@[A-Za-z_][A-Za-z0-9_]*\.[A-Za-z]|(^|[\s>(])[A-Za-z0-9]+@(if|foreach|for|while|switch|using)\s*\(");
         var offenders = new[] { "Refund", "Relay", "ComponentDev" }
             .Select(folder => Path.Combine(root!.FullName, folder))
             .Where(Directory.Exists)

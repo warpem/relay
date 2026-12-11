@@ -1,5 +1,7 @@
 @using Refund.Services.WarpTomo
 @using Refund.DataModel.ReadOnly
+@using Refund.Services.LiveSession
+@using Refund.Jobs.LiveSession
 @* The landing tab once processing started: the pipeline map, tilt trends beside series trends, the lanes and the
    acquisition & processing timeline, all from one projection per publish. Before the first start: the map's readiness
    and the lanes. *@
@@ -69,7 +71,7 @@
     [Parameter, EditorRequired] public ReadOnlyWarpTomoJob Job { get; set; }
     [Parameter] public bool Busy { get; set; }
     [Parameter, EditorRequired] public Func<Func<Task>, Task> Run { get; set; }
-    [Parameter, EditorRequired] public IReadOnlyList<WarpTomoLaneControl.LaneView> Lanes { get; set; }
+    [Parameter, EditorRequired] public IReadOnlyList<LaneControl.LaneView> Lanes { get; set; }
     [Parameter, EditorRequired] public Func<string, int, Task> Resize { get; set; }
     /// <summary>Opens the Series tab on a step with a filter.</summary>
     [Parameter] public EventCallback<(string Step, string Filter)> OpenStep { get; set; }
@@ -144,7 +146,7 @@
             {
                 "particles" when !boundsApplied => "Waiting for score bounds",
                 "rating" => "No series rated yet",
-                _ when track.Points.Any(p => p.Status is WarpTomoStageStatus.Done or WarpTomoStageStatus.DoneWithWarning) => "Not reported for the series done",
+                _ when track.Points.Any(p => p.Status is StageStatus.Done or StageStatus.DoneWithWarning) => "Not reported for the series done",
                 _ => "No results yet"
             };
             plots.Add(new(track, metric, series: true, empty));

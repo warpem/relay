@@ -2,6 +2,7 @@
 @using Refund.Components.TomogramViewer
 @using Refund.Components.TomogramViewerJs
 @using Refund.Components.Histogram
+@using Refund.Services.LiveSession
 @* Series › Picking: the tomogram's score histogram with the picks within the bounds over it, then the picks within the
    score bounds in effect on the tomogram, drawn at the template's diameter with the template map; before bounds are
    applied, the histogram alone. *@
@@ -16,8 +17,8 @@
 <WarpTomoSubTabHead Title="Picking" Pages="@([WarpTomoSetupPage.TemplateMatching, WarpTomoSetupPage.ParticleExport])" OpenSetup="OpenSetup">
     Template matching @WarpTomoText.Word(Series, "match")@if (Series.Picks is { } picks) { <text> · @picks.ToString("N0") picks</text> }@if (Series.PicksWithinBounds is { } within) { <text> · @within.ToString("N0") within the bounds</text> } · Particle export @WarpTomoText.Word(Series, "export")
 </WarpTomoSubTabHead>
-@if (match == WarpTomoStageStatus.Failed && WarpTomoText.Failure(Series, "match") is { Length: > 0 } error) { <p class="stage-error" role="alert">@error</p> }
-@if (WarpTomoText.Status(Series, "export") == WarpTomoStageStatus.Failed && WarpTomoText.Failure(Series, "export") is { Length: > 0 } exportError) { <p class="stage-error" role="alert">@exportError</p> }
+@if (match == StageStatus.Failed && WarpTomoText.Failure(Series, "match") is { Length: > 0 } error) { <p class="stage-error" role="alert">@error</p> }
+@if (WarpTomoText.Status(Series, "export") == StageStatus.Failed && WarpTomoText.Failure(Series, "export") is { Length: > 0 } exportError) { <p class="stage-error" role="alert">@exportError</p> }
 
 <figure class="score">
     <h4>Score <span class="unit">(σ)</span></h4>

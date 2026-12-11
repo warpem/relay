@@ -230,8 +230,8 @@ public sealed partial class WarpTomoSession
             if (s.State != WarpTomoSeriesState.Imported)
             {
                 _keyInputs.Remove(s); s.StageKeys = new Dictionary<string, ulong>(); s.PendingStages = []; s.MatchDue = s.ExportDue = false; s.ExportReason = "";
-                s.Stages = SeriesStageNames.ToDictionary(stage => stage, stage => StageOff(settings, stage) ? WarpTomoStageStatus.Off
-                    : s.Completed.ContainsKey(stage) ? WarpTomoStageStatus.Outdated : WarpTomoStageStatus.Waiting);
+                s.Stages = SeriesStageNames.ToDictionary(stage => stage, stage => StageOff(settings, stage) ? StageStatus.Off
+                    : s.Completed.ContainsKey(stage) ? StageStatus.Outdated : StageStatus.Waiting);
                 continue;
             }
             bool axisMember = axisSeries.Contains(s);
@@ -255,20 +255,20 @@ public sealed partial class WarpTomoSession
                 && KeyCurrent(s, "match") && CurrentStage(s, "ctf") && active?.Contains("export") != true;
             s.ExportReason = StageOff(settings, "export") ? "" : s.Excluded ? "excluded" : !exportCurrent && _picking.Applied == null ? "waiting for score bounds" : "";
             s.Stages = SeriesStageNames.ToDictionary(stage => stage, stage =>
-                StageOff(settings, stage) || stage == "export" && s.Excluded ? WarpTomoStageStatus.Off
-                : active?.Contains(stage) == true ? (running.Contains((s.Name, stage)) ? WarpTomoStageStatus.Running
-                    : made.Contains((s.Name, stage)) ? WarpTomoStageStatus.Done : WarpTomoStageStatus.Queued)
+                StageOff(settings, stage) || stage == "export" && s.Excluded ? StageStatus.Off
+                : active?.Contains(stage) == true ? (running.Contains((s.Name, stage)) ? StageStatus.Running
+                    : made.Contains((s.Name, stage)) ? StageStatus.Done : StageStatus.Queued)
                 // Results after the alignment are decided once the checkpoint's values are in.
-                : AfterAlign(stage) && holds ? WarpTomoStageStatus.Held
-                : stage == "export" && exportCurrent ? WarpTomoStageStatus.Done
-                : stage == "export" && !FailedStage(s, stage) && !blocked.Contains(stage) && !Held("match") && _picking.Applied == null ? WarpTomoStageStatus.Waiting
-                : CurrentStage(s, stage) ? (stage == "miss" && s.Miss is { } m && (m.Error.Length > 0 || m.StepsFailed > 0) ? WarpTomoStageStatus.DoneWithWarning : WarpTomoStageStatus.Done)
-                : FailedStage(s, stage) ? WarpTomoStageStatus.Failed
-                : blocked.Contains(stage) ? WarpTomoStageStatus.Blocked
+                : AfterAlign(stage) && holds ? StageStatus.Held
+                : stage == "export" && exportCurrent ? StageStatus.Done
+                : stage == "export" && !FailedStage(s, stage) && !blocked.Contains(stage) && !Held("match") && _picking.Applied == null ? StageStatus.Waiting
+                : CurrentStage(s, stage) ? (stage == "miss" && s.Miss is { } m && (m.Error.Length > 0 || m.StepsFailed > 0) ? StageStatus.DoneWithWarning : StageStatus.Done)
+                : FailedStage(s, stage) ? StageStatus.Failed
+                : blocked.Contains(stage) ? StageStatus.Blocked
                 // Particle export waits for its matching and its picks within the bounds; it is held only with its matching.
-                : (stage == "export" ? Held("match") : Held(stage)) ? WarpTomoStageStatus.Held
-                : s.Completed.ContainsKey(stage) ? WarpTomoStageStatus.Outdated
-                : WarpTomoStageStatus.Waiting);
+                : (stage == "export" ? Held("match") : Held(stage)) ? StageStatus.Held
+                : s.Completed.ContainsKey(stage) ? StageStatus.Outdated
+                : StageStatus.Waiting);
         }
 
         foreach (var s in _series)

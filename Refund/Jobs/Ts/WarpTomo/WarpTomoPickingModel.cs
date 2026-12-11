@@ -1,6 +1,7 @@
 using System.Globalization;
 using Refund.Components.ThumbnailPanel;
 using Refund.Services.WarpTomo;
+using Refund.Services.LiveSession;
 
 namespace Refund.Jobs.Ts.WarpTomo;
 
@@ -40,11 +41,11 @@ public static class WarpTomoPickingModel
     /// <summary>The strip's status bar: the tomogram's particle export; grey for an excluded series.</summary>
     public static ProcessingStatus StripStatus(WarpTomoTomogramPicking t) => t.Excluded ? ProcessingStatus.Deselected : t.Export switch
     {
-        WarpTomoStageStatus.Done or WarpTomoStageStatus.DoneWithWarning => ProcessingStatus.Processed,
-        WarpTomoStageStatus.Queued or WarpTomoStageStatus.Running => ProcessingStatus.Partial,
-        WarpTomoStageStatus.Outdated => ProcessingStatus.Outdated,
-        WarpTomoStageStatus.Failed or WarpTomoStageStatus.Blocked => ProcessingStatus.Failed,
-        WarpTomoStageStatus.Off => ProcessingStatus.Deselected,
+        StageStatus.Done or StageStatus.DoneWithWarning => ProcessingStatus.Processed,
+        StageStatus.Queued or StageStatus.Running => ProcessingStatus.Partial,
+        StageStatus.Outdated => ProcessingStatus.Outdated,
+        StageStatus.Failed or StageStatus.Blocked => ProcessingStatus.Failed,
+        StageStatus.Off => ProcessingStatus.Deselected,
         _ => ProcessingStatus.Unprocessed
     };
     /// <summary>"2,842 picks" before any bounds; "651 → 601" from the bounds in effect to the draft; "601" while they keep the same.</summary>
@@ -60,13 +61,13 @@ public static class WarpTomoPickingModel
     public static string MatchLine(IEnumerable<WarpTomoSeries> series, WarpTomoPickingStatus p)
     {
         var imported = series.Where(s => s.State == WarpTomoSeriesState.Imported).ToArray();
-        int Count(params WarpTomoStageStatus[] states) => imported.Count(s => !p.TomogramRows.Any(r => r.Series == s.Name) && s.Stages.TryGetValue("match", out var m) && states.Contains(m));
+        int Count(params StageStatus[] states) => imported.Count(s => !p.TomogramRows.Any(r => r.Series == s.Name) && s.Stages.TryGetValue("match", out var m) && states.Contains(m));
         var parts = new List<string> { $"{p.TomogramRows.Count:N0} of {imported.Length:N0} matched" };
         void Add(int n, string text) { if (n > 0) parts.Add($"{n:N0} {text}"); }
-        Add(Count(WarpTomoStageStatus.Running), "running");
-        Add(Count(WarpTomoStageStatus.Queued, WarpTomoStageStatus.Outdated), "queued");
-        Add(Count(WarpTomoStageStatus.Waiting, WarpTomoStageStatus.Held), "waiting for reconstruction");
-        Add(Count(WarpTomoStageStatus.Failed, WarpTomoStageStatus.Blocked), "failed, won't be matched");
+        Add(Count(StageStatus.Running), "running");
+        Add(Count(StageStatus.Queued, StageStatus.Outdated), "queued");
+        Add(Count(StageStatus.Waiting, StageStatus.Held), "waiting for reconstruction");
+        Add(Count(StageStatus.Failed, StageStatus.Blocked), "failed, won't be matched");
         Add(p.TomogramRows.Count(r => r.Excluded), "excluded, not counted");
         int own = p.TomogramRows.Count(r => r.OwnMinimum != null);
         Add(own, own == 1 ? "with its own bound" : "with their own bound");

@@ -1,4 +1,5 @@
 using System.Reflection;
+using Refund.Services.LiveSession;
 using System.Text.Json;
 using Refund.Jobs.Ts.Extraction;
 using Refund.Services.Warp;
@@ -17,7 +18,7 @@ public enum WarpTomoSetupPage
 public enum WarpTomoSetupControl { Decimal, OptionalDecimal, Int, OptionalInt, Switch, Text, Folder, File, Choice, Symmetry, Healpix, List, Template }
 
 /// <summary>
-/// One setting as Setup shows it: its path in the settings (as <see cref="WarpTomoSettingChange.Setting"/>), the group it
+/// One setting as Setup shows it: its path in the settings (as <see cref="SettingChange.Setting"/>), the group it
 /// sits in on its page, its label and unit, how it is edited, its range, and when it shows. <see cref="Note"/> is a
 /// line under the field that depends on the other settings, e.g. the Nyquist limit. Template settings are edited on the
 /// template card.
@@ -292,7 +293,7 @@ public static class WarpTomoSetupCatalog
     /// <summary>The page a setting is on, by its section.</summary>
     public static WarpTomoSetupPage PageOf(string setting) => Enum.Parse<WarpTomoSetupPage>(setting[..setting.IndexOf('.')]);
 
-    /// <summary>A value as Setup shows it, from its text in a <see cref="WarpTomoSettingChange"/>, with the unit.</summary>
+    /// <summary>A value as Setup shows it, from its text in a <see cref="SettingChange"/>, with the unit.</summary>
     public static string Format(WarpTomoSetupField field, string text)
     {
         if (field == null) return text;
@@ -300,8 +301,8 @@ public static class WarpTomoSetupCatalog
         string value = field.Control switch
         {
             WarpTomoSetupControl.Switch => text == "true" ? "on" : "off",
-            WarpTomoSetupControl.Choice => ChoiceLabel(WarpTomoSettingPaths.TypeOf(field.Setting), text),
-            WarpTomoSetupControl.Template when field.Setting == "TemplateMatching.TemplateSource" => ChoiceLabel(WarpTomoSettingPaths.TypeOf(field.Setting), text),
+            WarpTomoSetupControl.Choice => ChoiceLabel(SettingPaths<WarpTomoSettings>.TypeOf(field.Setting), text),
+            WarpTomoSetupControl.Template when field.Setting == "TemplateMatching.TemplateSource" => ChoiceLabel(SettingPaths<WarpTomoSettings>.TypeOf(field.Setting), text),
             WarpTomoSetupControl.List => text.StartsWith('[') ? string.Join(", ", JsonSerializer.Deserialize<string[]>(text) ?? []) : text,
             WarpTomoSetupControl.Healpix => int.TryParse(text, out int order) && order is >= 0 and <= 20 ? Refund.UIFields.UiHealpix.Angle(order) : text,
             WarpTomoSetupControl.Folder or WarpTomoSetupControl.File => Path.GetFileName(text.TrimEnd('/')) is { Length: > 0 } name ? name : text,

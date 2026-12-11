@@ -1,5 +1,6 @@
 @using Refund.Services.WarpTomo
 @using Refund.Components.TomogramViewerJs
+@using Refund.Services.LiveSession
 @* Series › Tomogram: the reconstruction's readings and the denoiser version the denoised tomogram was made with beside
    the version the session has, then Relay's tomogram viewer on the raw or denoised tomogram across the tab's width. *@
 
@@ -13,22 +14,22 @@
 }
 
 <WarpTomoSubTabHead Title="Tomogram" Pages="@([WarpTomoSetupPage.Reconstruction, WarpTomoSetupPage.Denoising])" OpenSetup="OpenSetup">
-    Reconstruction @WarpTomoText.Word(Series, "reconstruct")@if (denoise != WarpTomoStageStatus.Off) { <text> · Denoising @WarpTomoText.Word(Series, "denoise")</text> }
+    Reconstruction @WarpTomoText.Word(Series, "reconstruct")@if (denoise != StageStatus.Off) { <text> · Denoising @WarpTomoText.Word(Series, "denoise")</text> }
 </WarpTomoSubTabHead>
 
 <dl class="readings">
     <div><dt>Size</dt><dd>@(_volume is { } v ? $"{v.X} × {v.Y} × {v.Z}" : "—")@if (_volume != null) { <span> voxels</span> }</dd></div>
     <div><dt>Reconstructed</dt><dd>@(Series.ReconstructedAt is { } at ? WarpTomoText.Day(at) : "—")</dd></div>
     @if (Series.Halves is { } halves) { <div><dt>Half-tomograms</dt><dd>@WarpTomoSetupCatalog.ChoiceLabel(halves)</dd></div> }
-    @if (denoise != WarpTomoStageStatus.Off || hasDenoised)
+    @if (denoise != StageStatus.Off || hasDenoised)
     {
         <div title="@(hasDenoised && denoiser.Version > Series.DenoiseModel ? $"Denoised again with v{denoiser.Version}" : null)"><dt>Denoised with</dt>
             <dd class="@(hasDenoised && Series.DenoiseModel < denoiser.Version ? "older" : null)">@(hasDenoised ? $"v{Series.DenoiseModel}" : "—")</dd></div>
         <div><dt>Session's denoiser</dt><dd>@(denoiser.HasModel ? $"v{denoiser.Version}" : "none yet")@if (WarpTomoExpandedView.DenoiserLine(denoiser) is var line && !string.IsNullOrWhiteSpace(line)) { <span> · @line</span> }</dd></div>
     }
 </dl>
-@if (recon == WarpTomoStageStatus.Failed && WarpTomoText.Failure(Series, "reconstruct") is { Length: > 0 } error) { <p class="stage-error" role="alert">@error</p> }
-@if (denoise == WarpTomoStageStatus.Failed && WarpTomoText.Failure(Series, "denoise") is { Length: > 0 } denoiseError) { <p class="stage-error" role="alert">@denoiseError</p> }
+@if (recon == StageStatus.Failed && WarpTomoText.Failure(Series, "reconstruct") is { Length: > 0 } error) { <p class="stage-error" role="alert">@error</p> }
+@if (denoise == StageStatus.Failed && WarpTomoText.Failure(Series, "denoise") is { Length: > 0 } denoiseError) { <p class="stage-error" role="alert">@denoiseError</p> }
 @if (_volumeError != null) { <p class="stage-error" role="alert">@_volumeError</p> }
 
 <figure class="slab">

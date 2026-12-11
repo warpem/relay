@@ -1,0 +1,2 @@
+.stage-dots { display: inline-flex; align-items: center; gap: 3px; line-height: 0; vertical-align: middle; }
+.dot { display: inline-flex; width: 10px; height: 10px; flex: none; }

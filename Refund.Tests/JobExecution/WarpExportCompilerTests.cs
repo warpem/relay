@@ -19,7 +19,7 @@ public sealed class WarpExportCompilerTests
         string root = Path.Combine(Path.GetTempPath(), "warp session export " + Guid.NewGuid());
         Directory.CreateDirectory(root);
         using var manager = new LiveSessionManager<WarpSession, WarpSettings, WarpSessionSummary>(Log.Logger);
-        var session = Session(manager, root, new() { InputPath = root, OutputPath = root, Pixel = 1, TargetPixelSize = 2, ParticleBounds = new(.5, 1, 0, 10) });
+        var session = Session(manager, root, new WarpSettings { OutputPath = root, Pixel = 1, TargetPixelSize = 2, ParticleBounds = new(.5, 1, 0, 10) }.In(path: root));
         string processing = Path.Combine(root, "unique_movie name.eer");
         var metadata = new Movie(processing, root, [])
         {
@@ -44,7 +44,7 @@ public sealed class WarpExportCompilerTests
             Index = 0, Id = "unique", Name = "movie name.eer", InputPath = processing, ProcessingPath = processing,
             MetadataPath = metadata.XMLPath, AveragePath = metadata.AveragePath, ParticleStarPath = picked, ParticleStackPath = stack,
             EnhancedPixelSize = 5, EnhancedPixelSizeY = 5, PixelSize = 2, Ctf = 3, Motion = 1, Astigmatism = .2, Ice = 100, Picks = 3, Particles = 1, Done = WarpStage.All,
-            Completed = new(Field<Dictionary<string, ulong>>(session, "_stageKeys"))
+            Completed = new(WarpTestSettings.StageKeysOf(session))
         };
         Field<List<WarpMovie>>(session, "_movies").Add(row);
         session.SetDisposition([0], WarpDisposition.Auto);
@@ -117,7 +117,7 @@ public sealed class WarpExportCompilerTests
         string root = Path.Combine(Path.GetTempPath(), "warp-local-defocus-" + Guid.NewGuid());
         Directory.CreateDirectory(root);
         using var manager = new LiveSessionManager<WarpSession, WarpSettings, WarpSessionSummary>(Log.Logger);
-        var session = Session(manager, root, new() { InputPath = root, OutputPath = root, Pixel = 1, TargetPixelSize = 2, ParticleBounds = new(.5, 1, 0, 10) });
+        var session = Session(manager, root, new WarpSettings { OutputPath = root, Pixel = 1, TargetPixelSize = 2, ParticleBounds = new(.5, 1, 0, 10) }.In(path: root));
         string processing = Path.Combine(root, "tilted.eer");
         // A 2×2 local defocus grid over a 1000 × 800 Å micrograph: the spline through two nodes per axis is bilinear.
         float[] nodes = [1.40f, 1.70f, 1.55f, 2.05f];
@@ -144,7 +144,7 @@ public sealed class WarpExportCompilerTests
             Index = 0, Id = "tilted", Name = "tilted.eer", InputPath = processing, ProcessingPath = processing,
             MetadataPath = metadata.XMLPath, AveragePath = metadata.AveragePath, ParticleStarPath = picked, ParticleStackPath = stack,
             EnhancedPixelSize = 5, EnhancedPixelSizeY = 4, PixelSize = 2, Ctf = 3, Motion = 1, Astigmatism = .2, Ice = 100, Picks = 2, Particles = 2, Done = WarpStage.All,
-            Completed = new(Field<Dictionary<string, ulong>>(session, "_stageKeys"))
+            Completed = new(WarpTestSettings.StageKeysOf(session))
         };
         Field<List<WarpMovie>>(session, "_movies").Add(row);
         session.SetDisposition([0], WarpDisposition.Auto);
@@ -173,7 +173,7 @@ public sealed class WarpExportCompilerTests
         string data = Path.Combine(root, "epu", "Images-Disc1", "GridSquare_1", "Data");
         Directory.CreateDirectory(data);
         using var manager = new LiveSessionManager<WarpSession, WarpSettings, WarpSessionSummary>(Log.Logger);
-        var session = Session(manager, root, new() { InputPath = data, OutputPath = root, Pixel = 1, TargetPixelSize = 2 });
+        var session = Session(manager, root, new WarpSettings { OutputPath = root, Pixel = 1, TargetPixelSize = 2 }.In(path: data));
         // Two shots of one hole, one of another hole, and one movie whose EPU XML is missing.
         (double X, double Y)?[] shifts = [(0, 0), (.1, 0), (.02, 0), null];
         var xmls = AddEpuMovies(session, root, data, shifts.Length);
@@ -199,11 +199,51 @@ public sealed class WarpExportCompilerTests
             Assert.Equal(["1", "2"], new Star(part.StarPath, "micrographs").GetColumn("rlnOpticsGroup"));
 
             // Changing only the grouping keeps every result; with grouping off there is one group.
-            Assert.Equal("Retain current results; exports from now on use the new optics groups.", session.GetSettingsImpact(session.Settings with { EpuOpticsGroups = false }));
+            Assert.Empty(WarpTestSettings.ImpactOf(session, session.Settings with { EpuOpticsGroups = false }).Redo);
             session.Apply(session.Settings with { EpuOpticsGroups = false });
             var single = await session.ExportAsync(false, Path.Combine(root, "single"), root);
             Assert.Equal(["opticsGroup1"], new Star(single.StarPath, "optics").GetColumn("rlnOpticsGroupName"));
             Assert.Equal(new WarpOpticsGroups(false, 1, 0), single.OpticsGroups);
+        }
+        finally { manager.Dispose(); Directory.Delete(root, true); }
+    }
+
+    [Fact]
+    public async Task EachFolderHasOpticsGroupsOfItsOwn()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "warp-epu-folders-" + Guid.NewGuid());
+        string[] data = [Path.Combine(root, "epu1", "Images-Disc1", "GridSquare_1", "Data"), Path.Combine(root, "epu2", "Images-Disc1", "GridSquare_1", "Data")];
+        foreach (string d in data) Directory.CreateDirectory(d);
+        using var manager = new LiveSessionManager<WarpSession, WarpSettings, WarpSessionSummary>(Log.Logger);
+        var settings = new WarpSettings { OutputPath = root, Pixel = 1, TargetPixelSize = 2 }.In(path: data[0]);
+        var session = Session(manager, root, settings with { Folders = [settings.Folders[0], settings.Folders[0] with { Number = 2, Path = data[1] }] });
+        // Both folders have the same two beam shifts; folder 2's second movie has no EPU XML.
+        (int Folder, (double X, double Y)? Shift)[] movies = [(1, (0, 0)), (1, (.1, 0)), (2, (0, 0)), (2, null)];
+        for (int i = 0; i < movies.Length; i++)
+        {
+            var (folder, shift) = movies[i];
+            string stem = $"FoilHole_{folder}_Data_2_{i}_20250101_12000{i}";
+            var row = AddMovie(session, root, i, Path.Combine(data[folder - 1], stem + "_EER.eer"));
+            row.Folder = folder; row.Completed = new(WarpTestSettings.StageKeysOf(session, row.Name, folder));
+            if (shift is { } s) WriteXml(Path.Combine(data[folder - 1], stem + ".xml"), s);
+        }
+        session.SetDisposition([0, 1, 2, 3], WarpDisposition.Keep);
+        try
+        {
+            var export = await session.ExportAsync(false, Path.Combine(root, "export"), root);
+            Assert.Equal(["folder1_beamShift1", "folder1_beamShift2", "folder2_beamShift1", "folder2_noEpuMetadata"], new Star(export.StarPath, "optics").GetColumn("rlnOpticsGroupName"));
+            Assert.Equal(["1", "2", "3", "4"], new Star(export.StarPath, "micrographs").GetColumn("rlnOpticsGroup"));
+
+            // An export of one folder names its groups as the whole session does.
+            session.SetDisposition([0, 1], WarpDisposition.Exclude);
+            var part = await session.ExportAsync(false, Path.Combine(root, "part"), root);
+            Assert.Equal(["folder2_beamShift1", "folder2_noEpuMetadata"], GroupNames(part.StarPath));
+
+            // Without EPU grouping, one group per folder.
+            session.SetDisposition([0, 1], WarpDisposition.Keep);
+            session.Apply(session.Settings with { EpuOpticsGroups = false });
+            var single = await session.ExportAsync(false, Path.Combine(root, "single"), root);
+            Assert.Equal(["folder1", "folder1", "folder2", "folder2"], GroupNames(single.StarPath));
         }
         finally { manager.Dispose(); Directory.Delete(root, true); }
     }
@@ -220,7 +260,7 @@ public sealed class WarpExportCompilerTests
         {
             using (var manager = new LiveSessionManager<WarpSession, WarpSettings, WarpSessionSummary>(Log.Logger))
             {
-                var session = Session(manager, root, new() { InputPath = data, OutputPath = root, Pixel = 1, TargetPixelSize = 2 });
+                var session = Session(manager, root, new WarpSettings { OutputPath = root, Pixel = 1, TargetPixelSize = 2 }.In(path: data));
                 var xmls = AddEpuMovies(session, root, data, shifts.Length);
                 session.SetDisposition([0, 1, 2, 3], WarpDisposition.Keep);
                 // The first movie's EPU XML is not there yet (still being copied, say).
@@ -474,7 +514,7 @@ public sealed class WarpExportCompilerTests
                     writer.Write(Row(1, 2, 1, names[2]) + Row(3, 4, 2, names[2]) + Row(5, 6, 1, names[3]) + Row(7, 5.5, 2, names[3]));
                 }
                 var manifest = new WarpExportManifest(star, true, 4, many + 4, new(), root, DateTime.UtcNow, Path.Combine(root, "processed_items.json"), true, root,
-                    Path.Combine(root, "input"), new(), Path.Combine(root, "movies.txt"), new(false, 1, 0));
+                    Path.Combine(root, "input"), new(), Path.Combine(root, "movies.txt"), new(false, 1, 0), "*.eer", "", false);
                 long before = GC.GetAllocatedBytesForCurrentThread();
                 var card = WarpExportCard.Create(manifest, items, star);
                 return (card, GC.GetAllocatedBytesForCurrentThread() - before);
@@ -498,7 +538,7 @@ public sealed class WarpExportCompilerTests
     private static WarpSession Session(LiveSessionManager<WarpSession, WarpSettings, WarpSessionSummary> manager, string root, WarpSettings? settings = null)
     {
         var session = manager.GetOrCreate(new LiveSessionIdentity(1, 1, 1, root, Path.Combine(root, "tasks")));
-        session.Apply(settings ?? new() { InputPath = root, OutputPath = root, Pixel = 1, TargetPixelSize = 2 });
+        session.Apply(settings ?? new WarpSettings { OutputPath = root, Pixel = 1, TargetPixelSize = 2 }.In(path: root));
         return session;
     }
 
@@ -531,7 +571,7 @@ public sealed class WarpExportCompilerTests
         {
             Index = index, Id = $"m{index}", Name = name, InputPath = input, ProcessingPath = processing, MetadataPath = metadata.XMLPath, AveragePath = metadata.AveragePath,
             ParticleStackPath = stack, EnhancedPixelSize = 2, EnhancedPixelSizeY = 2, PixelSize = 2, Ctf = (double)resolution, Motion = 1, Particles = particles, Done = WarpStage.All,
-            Completed = new(Field<Dictionary<string, ulong>>(session, "_stageKeys"))
+            Completed = new(WarpTestSettings.StageKeysOf(session))
         };
         Field<List<WarpMovie>>(session, "_movies").Add(row);
         return row;

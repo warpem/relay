@@ -1,0 +1,62 @@
+@typeparam TPage
+@using Refund.Services.LiveSession
+@* Setup's rail: one entry per page in pipeline order. The pages of stages sit on the pipeline's line: a hollow amber node
+   marks a missing value, a red one an error, a hollow muted one a stage that is off; the line through a stage is dashed
+   amber while applying redoes its results. Each entry shows its key values, its unapplied changes and the results applying
+   redoes. *@
+
+<nav class="setup-rail" aria-label="Setup pages">
+    <div class="rail-entries" role="tablist" aria-orientation="vertical">
+        @for (int i = 0; i < Entries.Count; i++)
+        {
+            var e = Entries[i];
+            bool above = i > 0 && Entries[i - 1].Track && !e.DividerBefore, below = i + 1 < Entries.Count && Entries[i + 1].Track && !Entries[i + 1].DividerBefore;
+            bool selected = EqualityComparer<TPage>.Default.Equals(e.Page, Selected);
+            @if (e.DividerBefore) { <div class="rail-divider" role="separator"></div> }
+            <button class="rail-entry @(selected ? "selected" : null) @(e.Changed > 0 ? "drafted" : null) @(e.Off ? "off" : null) @(e.Track ? null : "track-off")"
+                    id="@($"rail-{e.Page}")" role="tab" aria-selected="@(selected ? "true" : "false")" title="@Tooltip(e)" @onclick="@(() => OnOpen.InvokeAsync(e.Page))">
+                <span class="gutter" aria-hidden="true">
+                    @if (e.Track)
+                    {
+                        @if (above) { <i class="@Segment(e) above"></i> }
+                        @if (below) { <i class="@Segment(e) below"></i> }
+                        <i class="node @Node(e)"></i>
+                    }
+                </span>
+                <span class="entry-text">
+                    <span class="entry-head">
+                        <span class="entry-label">@e.Title</span>
+                        @if (e.Redo > 0) { <span class="redo-count" title="@e.RedoText">↻ @e.Redo.ToString("N0")</span> }
+                        @if (e.Changed > 0) { <span class="count-pill">@e.Changed</span> }
+                        else if (e.Issue is { Kind: SettingIssueKind.Error }) { <span class="error-word">error</span> }
+                        else if (e.Off) { <span class="off-word">off</span> }
+                    </span>
+                    @if (!string.IsNullOrEmpty(e.Summary)) { <span class="entry-summary">@e.Summary</span> }
+                </span>
+            </button>
+        }
+    </div>
+</nav>
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<SetupRailEntry<TPage>> Entries { get; set; }
+    [Parameter] public TPage Selected { get; set; }
+    [Parameter] public EventCallback<TPage> OnOpen { get; set; }
+
+    private static string Segment(SetupRailEntry<TPage> e) => e.Off ? "seg off" : e.Redo > 0 ? "seg redo" : "seg";
+    private static string Node(SetupRailEntry<TPage> e) => e.Issue?.Kind switch
+    {
+        SettingIssueKind.Error => "error",
+        SettingIssueKind.NeedsInput => "needs",
+        _ => e.Off ? "off" : "plain"
+    };
+    private static string Tooltip(SetupRailEntry<TPage> e)
+    {
+        var parts = new List<string> { e.Title };
+        if (!string.IsNullOrEmpty(e.Summary)) parts.Add(e.Summary);
+        if (e.Changed > 0) parts.Add(e.Changed == 1 ? "1 unapplied change" : $"{e.Changed:N0} unapplied changes");
+        if (e.Issue is { } issue) parts.Add(issue.Message);
+        if (e.Redo > 0 && !string.IsNullOrEmpty(e.RedoText)) parts.Add(e.RedoText);
+        return string.Join(" · ", parts);
+    }
+}

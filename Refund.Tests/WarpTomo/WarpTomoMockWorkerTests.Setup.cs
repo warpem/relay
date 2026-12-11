@@ -18,8 +18,8 @@ public sealed partial class WarpTomoMockWorkerTests
     static WarpTomoSetupStatus Drafted(Fixture f, WarpTomoSettings draft)
     {
         f.Session.RevertDraft();
-        var changes = WarpTomoSession.SettingChanges(f.Session.Settings, draft);
-        if (changes.Count > 0) f.Session.EditDraft([.. changes.Select(c => new WarpTomoDraftPatch(c.Setting, WarpTomoSettingPaths.Get(draft, c.Setting)))]);
+        var changes = SettingPaths<WarpTomoSettings>.Changes(f.Session.Settings, draft);
+        if (changes.Count > 0) f.Session.EditDraft([.. changes.Select(c => new DraftPatch(c.Setting, SettingPaths<WarpTomoSettings>.Get(draft, c.Setting)))]);
         return f.Session.Setup;
     }
 
@@ -36,11 +36,11 @@ public sealed partial class WarpTomoMockWorkerTests
         f.Session.SetScoreBounds(new() { MinScore = .5 }); f.Session.ApplyScoreBounds(f.Session.Picking.DraftVersion);
         await f.UntilAsync(() => f.Session.Series.All(Exported) && f.Session.Series.All(Finished), 120);
         var settings = f.Session.Settings;
-        Assert.Equal(new WarpTomoStartGate(false, "Start", "Processing is running."), f.Session.Setup.Start);
+        Assert.Equal(new StartGate(false, StartGate.StartProcessing, "Processing is running."), f.Session.Setup.Start);
 
         // Another box redoes only the exports, without asking.
         var setup = Drafted(f, settings with { ParticleExport = settings.ParticleExport with { BoxPx = 48 } });
-        Assert.Equal([new WarpTomoSettingChange("ParticleExport.BoxPx", "null", "48")], setup.Impact.Changes);
+        Assert.Equal([new SettingChange("ParticleExport.BoxPx", "null", "48")], setup.Impact.Changes);
         Assert.Equal([new WarpTomoStageImpact("export", false, "Live", 2)], setup.Impact.Redo);
         Assert.Equal((0, 2, 0, false, false, WarpTomoCheckpointEffect.None),
             (setup.Impact.ReplacedSeries, setup.Impact.ReexportedSeries, setup.Impact.RedoneTilts, setup.Impact.AsksFirst, setup.Impact.KeepsScoreBounds, setup.Impact.Checkpoint));
@@ -137,8 +137,8 @@ public sealed partial class WarpTomoMockWorkerTests
 
         var noGain = Drafted(f, s with { Microscope = m with { CorrectGain = true } });
         var noDefects = Drafted(f, s with { Microscope = m with { CorrectDefects = true } });
-        Assert.Contains(new WarpTomoSettingIssue("Microscope.GainPath", WarpTomoIssueKind.NeedsInput, "Select the gain reference."), noGain.Issues);
-        Assert.Contains(new WarpTomoSettingIssue("Microscope.DefectsPath", WarpTomoIssueKind.NeedsInput, "Select the defect map."), noDefects.Issues);
+        Assert.Contains(new SettingIssue("Microscope.GainPath", SettingIssueKind.NeedsInput, "Select the gain reference."), noGain.Issues);
+        Assert.Contains(new SettingIssue("Microscope.DefectsPath", SettingIssueKind.NeedsInput, "Select the defect map."), noDefects.Issues);
         Assert.Equal(("Select the gain reference.", "Select the defect map."), (noGain.DraftProblem, noDefects.DraftProblem));
     }
 
@@ -158,7 +158,7 @@ public sealed partial class WarpTomoMockWorkerTests
         var draft = f.Session.Setup.Draft!;
         Assert.Equal((9m, 400m), (draft.SeriesCtf.HighResolutionAngstrom, draft.Alignment.PatchSizeAngstrom));
         // An Apply of the version before them is refused, naming what was edited.
-        var changed = Assert.Throws<WarpTomoDraftChangedException>(() => f.Session.ApplyDraft(seen));
+        var changed = Assert.Throws<DraftChangedException>(() => f.Session.ApplyDraft(seen));
         Assert.Equal([Patch, Ctf], changed.Settings.Order());
         Assert.Null(changed.AppliedBy);
 
@@ -171,7 +171,7 @@ public sealed partial class WarpTomoMockWorkerTests
         var conflict = Assert.Single(setup.Conflicts);
         Assert.Equal((Patch, "400", "300", "other"), (conflict.Setting, conflict.Mine, conflict.Applied, conflict.By));
         Assert.Equal((400m, 20m), (setup.Draft!.Alignment.PatchSizeAngstrom, setup.Draft.Completion.MissingMovieTimeoutMinutes));
-        Assert.Equal("other", Assert.Throws<WarpTomoDraftChangedException>(() => f.Session.ApplyDraft(version)).AppliedBy);
+        Assert.Equal("other", Assert.Throws<DraftChangedException>(() => f.Session.ApplyDraft(version)).AppliedBy);
         Assert.Throws<InvalidOperationException>(() => f.Session.ApplyDraft(setup.DraftVersion));
 
         // Keep mine clears the conflict; the draft then applies.
@@ -185,7 +185,7 @@ public sealed partial class WarpTomoMockWorkerTests
         f.Session.EditDraft([new(Patch, 450m)]);
         f.Session.Apply(f.Session.Settings with { Alignment = f.Session.Settings.Alignment with { PatchSizeAngstrom = 350 } }, appliedBy: "other");
         Assert.Single(f.Session.Setup.Conflicts);
-        f.Session.EditDraft([WarpTomoDraftPatch.Revert(Patch)]);
+        f.Session.EditDraft([DraftPatch.Revert(Patch)]);
         Assert.Equal((null, 0), (f.Session.Setup.Draft, f.Session.Setup.Conflicts.Count));
 
         // The conflict and its edit reload with the session.
@@ -196,7 +196,7 @@ public sealed partial class WarpTomoMockWorkerTests
         f.Reload();
         Assert.Equal((Patch, "450", "320", "other"), Assert.Single(f.Session.Setup.Conflicts) is var c ? (c.Setting, c.Mine, c.Applied, c.By) : default);
     }
-    static string[] SettingChanges(Fixture f, WarpTomoSettings draft) => [.. WarpTomoSession.SettingChanges(f.Session.Settings, draft).Select(c => c.Setting)];
+    static string[] SettingChanges(Fixture f, WarpTomoSettings draft) => [.. SettingPaths<WarpTomoSettings>.Changes(f.Session.Settings, draft).Select(c => c.Setting)];
 
     // With no worker to claim them, an alignment applied while running issues the series' tasks anew; applied again, the
     // waiting ones are taken back. A worker then makes the series with the last settings. The checkpoint counts the
@@ -219,7 +219,7 @@ public sealed partial class WarpTomoMockWorkerTests
         Assert.Equal(WarpTomoCheckpointEffect.OffersReestimate, setup.Impact.Checkpoint);
         Assert.Equal(["align", "ctf", "reconstruct", "thumbnail"], Stages(setup.Impact));
         Assert.True(setup.Impact.AsksFirst);
-        Assert.Equal(new WarpTomoStartGate(false, "Start", "Processing is running."), setup.Start);
+        Assert.Equal(new StartGate(false, StartGate.StartProcessing, "Processing is running."), setup.Start);
 
         f.Session.Apply(first, appliedBy: "tester");
         Assert.Null(f.Session.Setup.Draft);
@@ -309,7 +309,7 @@ public sealed partial class WarpTomoMockWorkerTests
         Assert.Empty(f.Session.Checkpoint.SinceEstimate);
         Assert.Null(WarpTomoSetupModel.EstimatedBefore(f.Session.Checkpoint));
         WarpTomoSettings Patch(decimal size) => f.Session.Settings with { Alignment = f.Session.Settings.Alignment with { PatchSizeAngstrom = size } };
-        string Text(decimal size) => WarpTomoSettingPaths.Json(Setting, size);
+        string Text(decimal size) => SettingPaths<WarpTomoSettings>.Json(Setting, size);
 
         Assert.Equal(WarpTomoCheckpointEffect.OffersReestimate, f.Session.Apply(Patch(patch + 100), appliedBy: "tester").Checkpoint);
         Assert.Equal(new WarpTomoNetChange(Setting, Text(patch), Text(patch + 100), f.Session.Setup.History[^1].At), Assert.Single(f.Session.Checkpoint.SinceEstimate));
@@ -532,7 +532,7 @@ public sealed partial class WarpTomoMockWorkerTests
         var before = f.Session.Series.ToDictionary(s => s.Name, s => (s.Completed, Tomogram: File.GetLastWriteTimeUtc(s.TomogramPath)));
         f.Session.Apply(estimate);
         Assert.True(f.Session.Checkpoint.Holds);
-        Assert.All(f.Session.Series, s => Assert.Equal(WarpTomoStageStatus.Held, s.Stages["reconstruct"]));
+        Assert.All(f.Session.Series, s => Assert.Equal(StageStatus.Held, s.Stages["reconstruct"]));
         // A series that comes while the estimate is made is held too, and made once it agrees.
         f.WriteSeries("C");
         await f.UntilAsync(() => f.Session.Checkpoint.Phase == WarpTomoCheckpointPhase.Settled && f.Session.Series.Count == 3 && f.Session.Series.All(Finished), 120);
@@ -559,7 +559,7 @@ public sealed partial class WarpTomoMockWorkerTests
         f.AddWorker("heavy", "--mock-hold-file", holdMatch);
         await f.UntilAsync(() => Claimed(f, "heavy"), 120);
         // The claimed matching runs: its lane counts it as running, not waiting, and so does the series' step.
-        await f.UntilAsync(() => f.Session.LaneTasks.GetValueOrDefault(WarpTomoSession.Heavy) == (0, 1) && Named(f, "A").Steps["match"] == WarpTomoStageStatus.Running, 30);
+        await f.UntilAsync(() => f.Session.LaneTasks.GetValueOrDefault(WarpTomoSession.Heavy) == (0, 1) && Named(f, "A").Steps["match"] == StageStatus.Running, 30);
         var a = Named(f, "A");
         ulong matchKey = a.StageKeys["match"];
         var settings = f.Session.Settings;
