@@ -631,6 +631,70 @@ public partial class MenuActionService
 
         #endregion
 
+        #region Copy to another space
+
+        if (_session.Space is { } sourceSpace)
+        {
+            var actionCopy = new MenuAction()
+            {
+                Name = isSingle ? "Copy definition to" : $"Copy {defList.Count} definitions to",
+                NeedsConfirmation = false,
+                Appearance = null,
+                TextColor = null,
+                BorderColor = null,
+                IconSmall = new Icons.Regular.Size16.DocumentCopy(),
+                IconLarge = new Icons.Regular.Size20.DocumentCopy()
+            };
+
+            // Project → space, for every space the user can reach other than this one.
+            foreach (var project in _dataManager.GetUserProjects(_session.User).OrderBy(p => p.Id))
+            {
+                var targets = project.Spaces.Where(s => s.Id != sourceSpace.Id || project.Id != sourceSpace.Project.Id).ToList();
+                if (targets.Count == 0)
+                    continue;
+
+                var projectAction = new MenuAction()
+                {
+                    Name = project.Id == sourceSpace.Project.Id ? $"{project.Alias} (current)" : project.Alias
+                };
+
+                foreach (var target in targets)
+                    projectAction.SubActions.Add(new MenuAction()
+                    {
+                        Name = target.Alias,
+                        Action = async () =>
+                        {
+                            Task.Run(async () =>
+                            {
+                                try
+                                {
+                                    await _dataManager.CopyFactoryDefinitions(_session.User, sourceSpace, defList, target);
+                                    _ = _toastService.ShowSuccessToastAsync(isSingle
+                                        ? $"{first.QualifiedName} copied to {project.Alias} / {target.Alias}"
+                                        : $"{defList.Count} definitions copied to {project.Alias} / {target.Alias}");
+                                }
+                                catch (Exception exc)
+                                {
+                                    _ = _toastService.ShowErrorToastAsync($"Couldn't copy: {exc.Message}");
+                                }
+                            });
+                        }
+                    });
+
+                actionCopy.SubActions.Add(projectAction);
+            }
+
+            if (actionCopy.SubActions.Count == 0)
+            {
+                actionCopy.IsDisabled = true;
+                actionCopy.DisabledBecause = "There is no other space you can copy to";
+            }
+
+            result.Add(actionCopy);
+        }
+
+        #endregion
+
         #region Delete
 
         {
