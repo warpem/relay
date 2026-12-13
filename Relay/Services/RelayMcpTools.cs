@@ -562,6 +562,34 @@ public class RelayMcpTools(IHttpContextAccessor contextAccessor, DataManager dat
         return new OkDto(true);
     }
 
+    [McpServerTool(Name = "select_3d_classes"), Description("Select classes of a finished 3D classification or initial-model job (Class3D, Initial reference, Beam 3D classification, Beam initial model), as the 'export classes' button does in the UI. Creates and runs a '3D class selection' job next to it; when that finishes, use list_job_results / get_job_result_link on it to download the selected maps (half-maps, average map) and use its Particles output downstream for the selected particles.")]
+    public async Task<CreatedDto> Select3DClasses(
+        [Description("The project id.")] int projectId,
+        [Description("The space id.")] int spaceId,
+        [Description("The id of the 3D classification or initial-model job.")] int jobId,
+        [Description("1-based class numbers to select, as numbered in the job's results (list_job_results shows 'Class N: ...'), as a comma-separated list and/or ranges: \"2\", \"1,3\" or \"2-4\". An initial model with a single class is \"1\".")] string classes,
+        [Description("Optional iteration to select from; omit for the latest iteration with results. Initial-model Beam jobs only allow their final iteration.")] int? iteration = null,
+        [Description("Optional view id (from list_views); omit for the first view that shows the job.")] int? viewId = null)
+    {
+        var user = CurrentUser();
+        Require(PermTier.Job, AccessLevel.EditRun);
+        var space = dataManager.GetUserProjects(user).FirstOrDefault(p => p.Id == projectId)?.FindSpace(spaceId);
+        if (space == null) throw new McpException($"Space {spaceId} not found.");
+        var job = space.FindJob(jobId);
+        if (job == null) throw new McpException($"Job {jobId} not found.");
+        ReadOnlyView? view = null;
+        if (viewId.HasValue)
+        {
+            view = space.FindView(viewId.Value);
+            if (view == null) throw new McpException($"View {viewId} not found in space {spaceId}.");
+        }
+        int[] parsed;
+        try { parsed = RelayMcpProjections.ParseClassList(classes); }
+        catch (ArgumentException ex) { throw new McpException(ex.Message); }
+        var created = await Invoke(() => dataManager.CreateClass3DSelection(user, job, parsed, iteration, view));
+        return new CreatedDto(created.Id, created.AliasOrId);
+    }
+
     [McpServerTool(Name = "queue_job"), Description("Queue a job to run. Omit queueId for the local queue; pass a cluster queue id from list_queues. A Warp session takes no queueId: it starts or resumes processing on its GPU worker queue, so first set PoolQueueId (an external GPU scheduler queue from list_queues) and NGpus with configure_job.")]
     public async Task<OkDto> QueueJob(
         [Description("The project id.")] int projectId,
