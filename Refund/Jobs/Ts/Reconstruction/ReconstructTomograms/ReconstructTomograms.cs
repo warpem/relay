@@ -15,7 +15,7 @@ namespace Refund.Jobs.Ts.Reconstruction.ReconstructTomograms;
 /// This is based on the WarpTools ReconstructTiltseries command.
 /// </summary>
 [GenerateReadOnly]
-public class ReconstructTomograms : WarpToolsJobGpu, IClusterJob
+public class ReconstructTomograms : WarpToolsJobGpu, IClusterJob, ITomogramSelection
 {
     public override string TypeGuid => "24b1cc22-2a52-477a-b4c7-19fac71f669f";
     
@@ -38,6 +38,12 @@ public class ReconstructTomograms : WarpToolsJobGpu, IClusterJob
     /// </summary>
     public const string PortInTiltSeriesSet = "TiltSeries";
     public const string PortOutTomogramSet = "Tomograms";
+
+    /// <summary>
+    /// Names of tomograms deselected in the expanded view, to be exported as a tomogram selection.
+    /// </summary>
+    [RelayProperty]
+    public HashSet<string> DeselectedTomograms { get; set; } = new();
     
     #region Parameters
 

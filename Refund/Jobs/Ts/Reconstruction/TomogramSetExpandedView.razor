@@ -1,0 +1,208 @@
+@inherits Refund.Components.Jobs.ExpandedView.LoadingExpandedViewBase
+@using Refund.Components
+@using Refund.Components.Jobs
+@using Refund.Components.SingleAxisScatter
+@using Refund.Components.ThumbnailPanel
+@using Refund.Components.TomogramViewer
+@using Refund.Components.TomogramViewerJs
+
+@if (IsInitializing)
+{
+    <Refund.Components.Jobs.ExpandedView.ExpandedViewLoading />
+}
+else if (Job == null)
+{
+    <span>No job to display</span>
+}
+else if (_allThumbnails != null && _allThumbnails.Any())
+{
+    <div class="container">
+        <div class="thumbnail-container">
+            <ThumbnailPanel @ref="_thumbnailPanel"
+                            Thumbnails="_allThumbnails"
+                            SelectedThumbnail="_selectedThumbnail"
+                            SelectedThumbnailChanged="SelectedThumbnailChanged"
+                            ShowStatusBar="true"
+                            ThumbnailSize="128"
+                            CheckMode="CheckMode.Binary"
+                            ThumbnailCheckChanged="ThumbnailCheckChanged" />
+        </div>
+
+        <div style="position: relative; height: 100%;">
+
+            <div class="toolbar">
+                @if (_deselected.Count > 0)
+                {
+                    <span class="counter">@(_items.Count - _deselectedShown) / @_items.Count selected</span>
+
+                    <ConfirmButton Color="var(--error)"
+                                   OnClick="ClearDeselections">
+                        Clear all tomogram deselections
+                    </ConfirmButton>
+
+                    <FluentButton Appearance="ButtonAppearance.Primary"
+                                  Disabled="@_isExporting"
+                                  OnClick="ExportSelection">
+                        Export selection
+                    </FluentButton>
+                }
+
+                @if (_micrographs != null)
+                {
+                    <TsMiniItem ThumbnailSize="96" GetThumbnail="@(path => _micrographs.ToThumbnailPath(path))" />
+                }
+                else
+                {
+                    <TsMiniItem ThumbnailSize="96" />
+                }
+            </div>
+
+            <FluentTabs @ref="_tabs" Style="height: 100%;">
+
+                <FluentTab Id="@OverviewTabId" Header="Overview" Style="padding-top: 1rem;">
+                    <div style="display: flex; flex-direction: column; gap: 2rem;">
+
+                        <div class="plot">
+                            <h6>Number of tilts</h6>
+                            <SingleAxisScatter Points="@_pointsNTilts"
+                                               PointClicked="@HandlePointClicked"
+                                               Style="width: 100%; height: 80px;" />
+                        </div>
+
+                        @if (_pointsTiltRange.Any(c => c.Any()))
+                        {
+                            <div class="plot">
+                                <h6>Min and max tilt angle (°)</h6>
+                                <SingleAxisScatter PointsCollections="@_pointsTiltRange"
+                                                   PointClicked="@HandlePointClicked"
+                                                   Style="width: 100%; height: 80px;" />
+                            </div>
+                        }
+
+                        @if (_pointsShift.Any(c => c.Any()))
+                        {
+                            <div class="plot">
+                                <h6>Largest image shift along X and Y (Å)</h6>
+                                <SingleAxisScatter PointsCollections="@_pointsShift"
+                                                   PointClicked="@HandlePointClicked"
+                                                   Style="width: 100%; height: 80px;" />
+                            </div>
+                        }
+
+                        @if (_pointsDefocus.Any(c => c.Any()))
+                        {
+                            <div class="plot">
+                                <h6>Min, average, and max defocus (µm)</h6>
+                                <SingleAxisScatter PointsCollections="@_pointsDefocus"
+                                                   PointClicked="@HandlePointClicked"
+                                                   Style="width: 100%; height: 80px;" />
+                            </div>
+                        }
+
+                        @if (_pointsCtfRes.Any())
+                        {
+                            <div class="plot">
+                                <h6>CTF fit resolution (Å)</h6>
+                                <SingleAxisScatter Points="@_pointsCtfRes"
+                                                   PointClicked="@HandlePointClicked"
+                                                   Style="width: 100%; height: 80px;" />
+                            </div>
+                        }
+
+                        @if (_pointsThickness.Any())
+                        {
+                            <div class="plot">
+                                <h6>Estimated sample thickness (Å)</h6>
+                                <SingleAxisScatter Points="@_pointsThickness"
+                                                   PointClicked="@HandlePointClicked"
+                                                   Style="width: 100%; height: 80px;" />
+                            </div>
+                        }
+
+                        @if (_pointsInclination.Any())
+                        {
+                            <div class="plot">
+                                <h6>Sample inclination (°)</h6>
+                                <SingleAxisScatter Points="@_pointsInclination"
+                                                   PointClicked="@HandlePointClicked"
+                                                   Style="width: 100%; height: 80px;" />
+                            </div>
+                        }
+                    </div>
+                </FluentTab>
+
+                <FluentTab Id="@DetailsTabId" Header="Details" Style="height: 100%; padding-top: 1rem;">
+                    <div style="display: flex; flex-wrap: nowrap; gap: 2rem; height: 100%; overflow-x: auto;">
+
+                        @if (_selectedItem != null)
+                        {
+                            <div style="display: flex; flex-direction: column; gap: 1.5rem; width: 400px; flex-shrink: 0;">
+
+                                <div class="summary">
+                                    <h6>@_selectedName</h6>
+                                    @foreach (var (label, value) in _selectedSummary)
+                                    {
+                                        <span class="summary-label">@label</span>
+                                        <span>@value</span>
+                                    }
+                                </div>
+
+                                @if (_pointsTiltAngle.Any())
+                                {
+                                    <div class="plot">
+                                        <h6>Tilt angle (°)</h6>
+                                        <SingleAxisScatter Points="@_pointsTiltAngle"
+                                                           Style="width: 100%; height: 80px;" />
+                                    </div>
+
+                                    <div class="plot">
+                                        <h6>Accumulated exposure (e⁻/Å²)</h6>
+                                        <SingleAxisScatter Points="@_pointsTiltExposure"
+                                                           Style="width: 100%; height: 80px;" />
+                                    </div>
+
+                                    <div class="plot">
+                                        <h6>Image shift along X and Y (Å)</h6>
+                                        <SingleAxisScatter PointsCollections="@_pointsTiltShift"
+                                                           Style="width: 100%; height: 80px;" />
+                                    </div>
+                                }
+
+                                @if (_pointsTiltDefocus.Any())
+                                {
+                                    <div class="plot">
+                                        <h6>Defocus (µm)</h6>
+                                        <SingleAxisScatter Points="@_pointsTiltDefocus"
+                                                           Style="width: 100%; height: 80px;" />
+                                    </div>
+                                }
+                            </div>
+                        }
+
+                        <div class="tomogram-viewer-container" style="width: 100%; height: 100%;">
+                            @if (_selectedVolumePath == null)
+                            {
+                                <div class="no-selection-message">
+                                    <span>Select a tomogram to view</span>
+                                </div>
+                            }
+                            else if (UseJsViewer)
+                            {
+                                <TomogramViewerJs TomogramPath="@_selectedVolumePath"
+                                                  MinWidth="512"
+                                                  MinHeight="512" />
+                            }
+                            else
+                            {
+                                <TomogramViewer TomogramPath="@_selectedVolumePath"
+                                                MinWidth="512"
+                                                MinHeight="512"
+                                                CanShowParticlesControls="false" />
+                            }
+                        </div>
+                    </div>
+                </FluentTab>
+            </FluentTabs>
+        </div>
+    </div>
+}
