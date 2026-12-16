@@ -105,6 +105,21 @@ public class RelayConfiguration
 
     /// <summary>The background storage measurements behind the Storage overlay ("Storage" in relay.json).</summary>
     public StorageOptions Storage { get; set; } = new();
+
+    /// <summary>How often external schedulers are asked about job states ("Scheduler" in relay.json).</summary>
+    public SchedulerOptions Scheduler { get; set; } = new();
+}
+
+/// <summary>Limits on the read-only commands sent to external cluster schedulers.</summary>
+public class SchedulerOptions
+{
+    /// <summary>
+    /// Shortest time in seconds between two runs of the same status command (the queue's
+    /// status, terminal-status and list-jobs templates). Results, including failures, are reused
+    /// in between, and one list-jobs call answers all jobs of a queue. 0 polls on every
+    /// one-second tick. Submission and cancellation are never delayed.
+    /// </summary>
+    public int StatusPollIntervalSeconds { get; set; } = 0;
 }
 
 /// <summary>How the storage service measures job folders.</summary>
