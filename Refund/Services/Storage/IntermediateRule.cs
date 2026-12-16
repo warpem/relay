@@ -182,12 +182,12 @@ public static class IntermediateRules
         }
 
         // Once the final maps exist, the outputs no longer read any snapshot.
-        protected override bool KeepsHighest(Job job) => !((BeamInit3D)job).FinalAssignmentAvailable;
+        protected override bool KeepsHighest(Job job) => !((BeamInit3D)job).FinalOutputsAvailable;
 
         protected override IEnumerable<int> KeptByJob(Job job, IReadOnlyCollection<int> onDisk)
         {
             var init = (BeamInit3D)job;
-            if (init.FinalAssignmentAvailable) return [];
+            if (init.FinalOutputsAvailable) return [];
             return [ToDisk(job, Math.Max(init.LastCommittedIteration, init.VisAvailableIteration))];
         }
 

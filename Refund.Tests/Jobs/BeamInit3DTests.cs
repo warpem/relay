@@ -49,6 +49,7 @@ public class BeamInit3DTests : IDisposable
         Assert.Equal(8, job.CoreCount);
         Assert.Contains("beam", job.RequiredModules);
         Assert.Contains("show-progress", args.Keys);
+        Assert.DoesNotContain("assign-particles", args.Keys);
         // Options beam init3d no longer accepts, and refinement options it never had.
         foreach (string name in new[] { "reference", "mask", "local-angular-range", "beams", "dont-align-symmetry", "regularization", "iterations",
                      "working-box", "initial-resolution", "final-resolution", "no-positivity", "pose-marginalization-temperature", "tilt-damage-threshold" })
@@ -96,7 +97,8 @@ public class BeamInit3DTests : IDisposable
         Write(job.PathStdErr, "warning\n");
         job.FinalizeRun((j, action) => action(j));
         Assert.True(job.HasRunToCompletion);
-        Assert.False(job.FinalAssignmentAvailable);
+        Assert.False(job.FinalOutputsAvailable);
+        Assert.False(job.ParticleAssignmentAvailable);
         Assert.Contains("update    1", File.ReadAllText(job.LogFilePath(1)));
         Assert.Contains("2/2", File.ReadAllText(job.LogFilePath(1)));
         Assert.DoesNotContain("1/2", File.ReadAllText(job.LogFilePath(1)));
@@ -130,9 +132,10 @@ public class BeamInit3DTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void FinalAssignmentAndTiltMetadataArePersistedAndCanFeedRefinement(bool tilt)
+    public void ParticleAssignmentAndTiltMetadataArePersistedAndCanFeedRefinement(bool tilt)
     {
-        var job = NewJob(); job.SnapshotInterval = 10; job.NClasses = 2; job.Updates = 12;
+        var job = NewJob(); job.SnapshotInterval = 10; job.NClasses = 2; job.Updates = 12; job.AssignParticles = true;
+        Assert.Contains("assign-particles", job.ComposeCommandArguments().Keys);
         if (tilt)
         {
             ParticleInputs.Sources(job.PortsIn["Particles"])[0].Resource.DataDimensionality = ParticleType.Tiltseries;
@@ -145,11 +148,13 @@ public class BeamInit3DTests : IDisposable
         Write(Path.Combine(job.BeamDirectory, "initial_model_class002.mrc"), "map");
         Write(job.ParticleStar, "particles");
         Assert.Empty(job.CommittedIterations());
+        // Summaries from before class_distribution report the assignment's posterior mass.
         Write(job.SummaryFile, "{\"final_assignment\":{\"class_posterior_mass\":[1,3]}}");
         SavedFigures(job, 2, sampling: true);
         Write(job.PathSuccess, "");
         job.TrackProgressResults()!();
-        Assert.True(job.FinalAssignmentAvailable);
+        Assert.True(job.FinalOutputsAvailable);
+        Assert.True(job.ParticleAssignmentAvailable);
         Assert.Equal(2, job.LastCommittedIteration);
         Assert.True(job.HasRunToCompletion);
         var particles = Assert.IsType<ParticleSet>(job.PortsOut["Particles"].GetResource());
@@ -171,9 +176,76 @@ public class BeamInit3DTests : IDisposable
         // Finished views/resources use saved Relay state instead of reparsing Beam output.
         Assert.Equal(maps.Maps[0].AverageVolumePath, Assert.IsType<MapList>(job.PortsOut["Reference"].GetResource()).Maps[0].AverageVolumePath);
         var clone = Assert.IsType<BeamInit3D>(Job.CreateFromPolymorphicJson(Job.ToPolymorphicJson(job), job.Space, new List<User>().AsReadOnly()));
-        Assert.True(clone.FinalAssignmentAvailable);
+        Assert.True(clone.ParticleAssignmentAvailable);
         Connect(clone.PortsIn["Particles"], ParticleInputs.Sources(job.PortsIn["Particles"])[0].Resource);
         Assert.Equal(job.ParticleStar, Assert.IsType<ParticleSet>(clone.PortsOut["Particles"].GetResource()).ParticlesSingleStarPath);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RunsWithoutParticleAssignmentPassTheirInputParticlesAndTiltMetadataThrough(bool tilt)
+    {
+        var job = NewJob(); job.SnapshotInterval = 10; job.NClasses = 2; job.Updates = 12;
+        var input = ParticleInputs.Sources(job.PortsIn["Particles"])[0].Resource;
+        if (tilt)
+        {
+            input.DataDimensionality = ParticleType.Tiltseries;
+            Connect(job.PortsIn["TiltSeries"], new TiltSeriesSet
+            { HasMetadata = true, HasCtf = true, LatestMetadataDirectory = "/source", ProcessedItemsJson = "/source/items.json" });
+        }
+        Write(Path.Combine(job.BeamDirectory, "initial_model_class001.mrc"), "map");
+        Write(Path.Combine(job.BeamDirectory, "initial_model_class002.mrc"), "map");
+        Assert.Empty(job.CommittedIterations());
+        Write(job.SummaryFile, "{\"class_distribution\":[0.25,0.75],\"final_assignment\":null,\"pose_table\":null}");
+        SavedFigures(job, 2, sampling: false);
+        Write(job.PathStdOut, "Ab initio updates: 0/12\nupdate   12  12 A\n");
+        Write(job.PathSuccess, "");
+        job.TrackProgressLogs()?.Invoke();
+        job.TrackProgressResults()!();
+        Assert.True(job.FinalOutputsAvailable);
+        Assert.False(job.ParticleAssignmentAvailable);
+        Assert.Equal(2, job.LastCommittedIteration);
+        Assert.True(job.HasRunToCompletion);
+        var particles = Assert.IsType<ParticleSet>(job.PortsOut["Particles"].GetResource());
+        Assert.Equal(input.ParticlesSingleStarPath, particles.ParticlesSingleStarPath);
+        Assert.False(particles.HasClasses || particles.HasAngles || particles.HasShifts);
+        Assert.Null(job.PortsOut["Particles"].GetResource(1));
+        var maps = Assert.IsType<MapList>(job.PortsOut["Reference"].GetResource());
+        Assert.Equal(Path.Combine(job.BeamDirectory, "initial_model_class002.mrc"), maps.Maps[1].AverageVolumePath);
+        Assert.Null(maps.Maps[0].VisualizationPaths[Map.VisTypes.AngularDistribution]);
+        Assert.Null(maps.Maps[0].VisualizationPaths[Map.VisTypes.FourierSampling]);
+        Assert.False(File.Exists(job.VisAngularDistribution(2, 1)));
+        Assert.Contains("0.75", File.ReadAllText(job.VisClassStats(2)));
+        Assert.False(job.HasParticleAssignment(2));
+        if (tilt)
+        {
+            var metadata = Assert.IsType<TiltSeriesSet>(job.PortsOut["TiltSeries"].GetResource());
+            Assert.Equal("/source", metadata.LatestMetadataDirectory);
+            Assert.Equal("/source/items.json", metadata.ProcessedItemsJson);
+            Assert.False(File.Exists(job.TiltProcessedItems(2)));
+        }
+        else Assert.Null(job.PortsOut["TiltSeries"].GetResource());
+    }
+
+    [Fact]
+    public void SavedJobsWithTheFinalAssignmentKeepPublishingItsParticles()
+    {
+        var job = NewJob(); job.SnapshotInterval = 10; job.Updates = 12;
+        job.VisAvailableIteration = job.LastCommittedIteration = 2;
+        var saved = job.ToJson();
+        foreach (string name in new[] { nameof(job.AssignParticles), nameof(job.FinalOutputsAvailable), nameof(job.ParticleAssignmentAvailable) })
+            saved.AsObject().Remove(name);
+        saved.AsObject()["FinalAssignmentAvailable"] = true;
+        var restored = NewJob(); restored.ReadFromJson(saved);
+        Assert.True(restored.FinalOutputsAvailable && restored.ParticleAssignmentAvailable && restored.AssignParticles);
+        Assert.True(restored.HasParticleAssignment(2));
+        Assert.Equal(restored.ParticleStar, Assert.IsType<ParticleSet>(restored.PortsOut["Particles"].GetResource()).ParticlesSingleStarPath);
+        Assert.Contains("assign-particles", restored.ComposeCommandArguments().Keys);
+
+        saved.AsObject()["FinalAssignmentAvailable"] = false;
+        var unfinished = NewJob(); unfinished.ReadFromJson(saved);
+        Assert.False(unfinished.FinalOutputsAvailable || unfinished.ParticleAssignmentAvailable || unfinished.AssignParticles);
     }
 
     [Theory]

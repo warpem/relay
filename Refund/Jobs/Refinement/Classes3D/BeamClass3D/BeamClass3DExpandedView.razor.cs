@@ -20,8 +20,11 @@ public partial class BeamClass3DExpandedView
     private int NClasses => _job switch { ReadOnlyBeamClass3D c => c.NClasses, ReadOnlyBeamInit3D i => i.NClasses, _ => 0 };
     private int Iteration => _expandedViewService.CurrentVisIteration;
     private bool HasFsc => _job is ReadOnlyBeamClass3D;
-    private bool CanExport => _job is ReadOnlyBeamClass3D || _job is ReadOnlyBeamInit3D i && i.IsFinalUpdate(Iteration);
+    private bool CanExport => _job is ReadOnlyBeamClass3D || _job is ReadOnlyBeamInit3D i && i.HasParticleAssignment(Iteration);
     private bool ShowSampling => HasFsc || CanExport;
+    private string ExportTitle => IterationCleaned ? "This iteration's files were removed to save space"
+        : _job is ReadOnlyBeamInit3D i && i.IsFinalUpdate(Iteration) && !i.HasParticleAssignment(Iteration)
+            ? "Class selection needs a run with Assign particles" : null;
     private string VisMap3d(int iteration, int c) => _job switch { ReadOnlyBeamClass3D j => j.VisMap3d(iteration, c), ReadOnlyBeamInit3D i => i.VisMap3d(iteration, c), _ => null };
     private string VisFilteredSlices(int iteration, int c) => _job switch { ReadOnlyBeamClass3D j => j.VisFilteredSlices(iteration, c), ReadOnlyBeamInit3D i => i.VisFilteredSlices(iteration, c), _ => null };
     private string VisFsc(int iteration, int c) => _job switch { ReadOnlyBeamClass3D j => j.VisFsc(iteration, c), ReadOnlyBeamInit3D i => null, _ => null };

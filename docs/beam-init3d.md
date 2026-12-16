@@ -24,17 +24,26 @@ scratch available as in refinement/classification.
 At the configured snapshot interval, Beam publishes model snapshots. Relay numbers these preview
 iterations consecutively; its logs retain the original update numbers. The active
 update block appears in the iteration selector with a spinner before its
-preview is ready, including the final block during full-data assignment. Relay keeps slices and cards
-for those updates, with a bounded 3D viewer per class. After the optimization,
-Beam assigns all selected particles against the final maps. Relay then publishes
-the particle STAR, class occupancies, orientation/sampling plots and tilt-series
-metadata snapshot. The shared class-grid view enables selection/export at this
-point. Initial models have no FSC or independent half-map pair.
+preview is ready. Relay keeps slices and cards for those updates, with a bounded
+3D viewer per class. The initial models are the final iterate, with class
+occupancies from the last update. The Particles output is the job's input
+particles, and the TiltSeries output its input metadata, so classification
+downstream reads the same STAR file init3d read. Initial models have no FSC or
+independent half-map pair.
+
+The advanced Assign particles option passes `--assign-particles`. After the last
+update, Beam assigns all selected particles against the final maps and publishes
+maps reconstructed from that assignment; the final block keeps its spinner
+meanwhile. The pass is slow for millions of particles. Relay then publishes the
+particle STAR with classes and poses, class occupancies from the assignment,
+orientation/sampling plots and the tilt-series metadata snapshot, and the shared
+class-grid view enables selection/export. Saved jobs whose run included the
+assignment keep publishing its outputs.
 
 Stdout and stderr are compiled into Relay logs with carriage-return progress
 reduction. Finalization can accept the latest complete intermediate models from
-an interrupted run; its particle and tilt-metadata outputs stay unavailable when
-there was no final assignment. Finished views and resources use saved Relay
+an interrupted run; its particle and tilt-metadata outputs stay unavailable until
+Beam has written the final maps and summary. Finished views and resources use saved Relay
 state and figures.
 
 Beam integration changes force progress bars to stdout, export per-class tilt

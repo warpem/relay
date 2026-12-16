@@ -67,14 +67,19 @@ public class BeamInit3D : BeamParticleJob
     [RelayProperty] public bool CtfIntactFirstPeak { get; set; }
 
     [UiIntNullable("maximum-particles", "Maximum particles", min: 2, max: int.MaxValue, isAdvanced: true,
-        helpText: "Optional random subset for quick trials. The final particle output contains this subset.")]
+        helpText: "Optional random subset for quick trials. With particle assignment, the particle output contains only this subset.")]
     [RelayProperty] public int? MaximumParticles { get; set; }
 
     [UiDecimal("class-similarity", "Class similarity", min: 0, max: 1, stepSize: 0.05, isAdvanced: true,
         helpText: "Early class-assignment sharing between initial models, faded out over the first 30% of updates. 0 disables sharing; 1 maximizes sharing.")]
     [RelayProperty] public decimal ClassSimilarity { get; set; } = 0.5m;
 
-    [RelayProperty, Clearable] public bool FinalAssignmentAvailable { get; set; }
+    [UiBool("assign-particles", "Assign particles", isAdvanced: true,
+        helpText: "After the last update, assign every particle to a class and pose, and publish maps reconstructed from that assignment. Needed for class selection; slow for millions of particles. Without it, the particle output is the input particles.")]
+    [RelayProperty] public bool AssignParticles { get; set; }
+
+    [RelayProperty, Clearable] public bool FinalOutputsAvailable { get; set; }
+    [RelayProperty, Clearable] public bool ParticleAssignmentAvailable { get; set; }
     public override Refund.Services.Storage.IntermediateRule IntermediateRule => Refund.Services.Storage.IntermediateRules.BeamInit3D;
     public override string IterationMetadataDirectory(int iteration) => Path.Combine(BeamDirectory, "warp_metadata");
     public string ParticleStar => Path.Combine(BeamDirectory, "initial_model_data.star");
@@ -84,7 +89,8 @@ public class BeamInit3D : BeamParticleJob
     private int OutputIndex(int i) => i < 0 ? Math.Max(LastCommittedIteration, VisAvailableIteration) : i;
     public int UpdateForIteration(int i) => Math.Min(OutputIndex(i) * PreviewInterval, Updates);
     public int IterationForUpdate(int update) => (update + PreviewInterval - 1) / PreviewInterval;
-    public bool IsFinalUpdate(int i) => FinalAssignmentAvailable && OutputIndex(i) == FinalIteration;
+    public bool IsFinalUpdate(int i) => FinalOutputsAvailable && OutputIndex(i) == FinalIteration;
+    public bool HasParticleAssignment(int i) => ParticleAssignmentAvailable && IsFinalUpdate(i);
     public string VisMap3d(int i, int c) => MapFile(UpdateForIteration(i), c, IsFinalUpdate(i));
     private string MapFile(int i, int c, bool final) => Path.Combine(BeamDirectory,
         $"{(final ? "" : $"it{i:D3}_")}initial_model_class{c:D3}.mrc");
@@ -135,6 +141,9 @@ public class BeamInit3D : BeamParticleJob
         // Beam replaced the annealing target --final-resolution with one run resolution.
         if (reader[nameof(Resolution)] == null && reader["FinalResolution"] is { } finalResolution)
             Resolution = (decimal)finalResolution.GetValue<double>();
+        // Beam used to assign every particle after the last update; such jobs published both.
+        if (reader[nameof(FinalOutputsAvailable)] == null && reader["FinalAssignmentAvailable"]?.GetValue<bool>() == true)
+            AssignParticles = FinalOutputsAvailable = ParticleAssignmentAvailable = true;
     }
 
     protected override void AddReferenceArguments(Dictionary<string, string> args) { }
@@ -142,8 +151,11 @@ public class BeamInit3D : BeamParticleJob
     protected override IEnumerable<string> RequiredIterationFiles(int i) =>
         Enumerable.Range(1, NClasses).Select(c => MapFile(UpdateForIteration(i), c, false));
 
-    private bool HasFinalOutputs() => File.Exists(SummaryFile) && File.Exists(ParticleStar) &&
-        Enumerable.Range(1, NClasses).All(c => File.Exists(MapFile(Updates, c, true))) &&
+    // Beam writes summary.json after every other output of the run.
+    private bool HasFinalOutputs() => File.Exists(SummaryFile) &&
+        Enumerable.Range(1, NClasses).All(c => File.Exists(MapFile(Updates, c, true)));
+
+    private bool HasParticleOutputs() => HasFinalOutputs() && File.Exists(ParticleStar) &&
         (!IsTiltSeries || Directory.Exists(IterationMetadataDirectory(Updates)));
 
     internal override int[] CommittedIterations()
@@ -157,7 +169,7 @@ public class BeamInit3D : BeamParticleJob
         return snapshots.Concat(HasFinalOutputs() ? [FinalIteration] : Array.Empty<int>()).Distinct().Order().ToArray();
     }
 
-    protected override bool HasPublishedTiltMetadata(int iteration) => iteration == FinalIteration && HasFinalOutputs();
+    protected override bool HasPublishedTiltMetadata(int iteration) => iteration == FinalIteration && HasParticleOutputs();
 
     protected override int? LogIteration(string line)
     {
@@ -173,6 +185,7 @@ public class BeamInit3D : BeamParticleJob
     protected override ParticleSet GetParticles(int iteration)
     {
         if (!IsFinalUpdate(iteration)) return null;
+        if (!HasParticleAssignment(iteration)) return ParticleInputs.Describe(PortsIn["Particles"]);
         var result = base.GetParticles(iteration);
         if (result == null) return null;
         result.ParticlesSingleStarPath = ParticleStar;
@@ -183,6 +196,8 @@ public class BeamInit3D : BeamParticleJob
     protected override TiltSeriesSet GetTiltSeries(int iteration)
     {
         if (!IsFinalUpdate(iteration)) return null;
+        if (!HasParticleAssignment(iteration))
+            return IsTiltSeries ? PortsIn["TiltSeries"].GetSingleResource<TiltSeriesSet>()?.Copy() : null;
         var result = base.GetTiltSeries(iteration);
         if (result != null) result.HasReferenceBasedRefinements = PortsIn["TiltSeries"].GetSingleResource<TiltSeriesSet>().HasReferenceBasedRefinements;
         return result;
@@ -193,37 +208,33 @@ public class BeamInit3D : BeamParticleJob
         {
             [Map.VisTypes.OrthoSlices] = VisFilteredSlices(iteration, c),
             [Map.VisTypes.Statistics] = VisClassStats(iteration),
-            [Map.VisTypes.AngularDistribution] = IsFinalUpdate(iteration) ? VisAngularDistribution(iteration, c) : null,
-            [Map.VisTypes.FourierSampling] = IsFinalUpdate(iteration) ? VisFourierSampling(iteration, c) : null
+            [Map.VisTypes.AngularDistribution] = HasParticleAssignment(iteration) ? VisAngularDistribution(iteration, c) : null,
+            [Map.VisTypes.FourierSampling] = HasParticleAssignment(iteration) ? VisFourierSampling(iteration, c) : null
         })).ToList());
 
     public override Action TrackProgressResults()
     {
         Directory.CreateDirectory(RelayResultsDirectoryPath);
         bool final = HasFinalOutputs();
+        bool assigned = HasParticleOutputs();
         int latest = VisAvailableIteration;
         foreach (int i in CommittedIterations())
         {
             using var figureBatch = BakeryWrapper.BeginBatch();
             bool finalUpdate = final && i == FinalIteration;
+            bool assignedUpdate = assigned && i == FinalIteration;
             for (int c = 1; c <= NClasses; c++)
             {
                 if (!BeamRefine3D.FigureFilesReady(VisFilteredSlices(i, c)))
                     BakeryWrapper.MapOrthosliceAtlas(MapFile(UpdateForIteration(i), c, finalUpdate), 1, VisFilteredSlices(i, c), svg: true);
-                if (finalUpdate && (!BeamRefine3D.FigureFilesReady(VisAngularDistribution(i, c)) || !BeamRefine3D.FigureFilesReady(VisFourierSampling(i, c))))
+                if (assignedUpdate && (!BeamRefine3D.FigureFilesReady(VisAngularDistribution(i, c)) || !BeamRefine3D.FigureFilesReady(VisFourierSampling(i, c))))
                     BakeryWrapper.OrientationAndFourierSamplingHexBin(ParticleStar, VisAngularDistribution(i, c), VisFourierSampling(i, c),
                         Symmetry == "C1" ? null : Symmetry, svg: true, classNumber: c,
                         projectionDirectionsFile: IsTiltSeries ? Path.Combine(BeamDirectory, $"initial_model_class{c:D3}_projection_directions.npy") : null);
             }
             if (!File.Exists(VisClassStats(i)))
             {
-                double[] mass = [];
-                if (finalUpdate)
-                {
-                    using var summary = JsonDocument.Parse(File.ReadAllText(SummaryFile));
-                    mass = summary.RootElement.GetProperty("final_assignment").GetProperty("class_posterior_mass")
-                        .EnumerateArray().Select(v => v.GetDouble()).ToArray();
-                }
+                double[] mass = finalUpdate ? FinalClassMass() : [];
                 double total = mass.Sum();
                 var stats = Enumerable.Range(1, NClasses).Select(c => new Class3DModel
                 { Id = c, Distribution = total > 0 ? (float)(mass[c - 1] / total) : null }).ToArray();
@@ -232,12 +243,27 @@ public class BeamInit3D : BeamParticleJob
             if (!File.Exists(VisCard(i))) BakeryWrapper.Class3DJobCard(
                 Enumerable.Range(1, NClasses).Take(20).Select(c => MapFile(UpdateForIteration(i), c, finalUpdate)).ToArray(),
                 Enumerable.Range(1, NClasses).Take(20).ToArray(), VisCard(i));
-            if (finalUpdate && IsTiltSeries && !File.Exists(TiltProcessedItems(i))) CollectTiltSeriesItems(i);
+            if (assignedUpdate && IsTiltSeries && !File.Exists(TiltProcessedItems(i))) CollectTiltSeriesItems(i);
             latest = i;
         }
         int committed = CommittedIterations().DefaultIfEmpty(-1).Max();
         bool finished = File.Exists(PathSuccess);
-        if (latest == VisAvailableIteration && committed == LastCommittedIteration && finished == HasRunToCompletion && final == FinalAssignmentAvailable) return null;
-        return () => { VisAvailableIteration = latest; LastCommittedIteration = committed; HasRunToCompletion = finished; FinalAssignmentAvailable = final; };
+        if (latest == VisAvailableIteration && committed == LastCommittedIteration && finished == HasRunToCompletion &&
+            final == FinalOutputsAvailable && assigned == ParticleAssignmentAvailable) return null;
+        return () =>
+        {
+            VisAvailableIteration = latest; LastCommittedIteration = committed; HasRunToCompletion = finished;
+            FinalOutputsAvailable = final; ParticleAssignmentAvailable = assigned;
+        };
+    }
+
+    // Older Beam summaries have no class_distribution, only the assignment's posterior mass.
+    private double[] FinalClassMass()
+    {
+        using var summary = JsonDocument.Parse(File.ReadAllText(SummaryFile));
+        var root = summary.RootElement;
+        var values = root.TryGetProperty("class_distribution", out var distribution) && distribution.ValueKind == JsonValueKind.Array
+            ? distribution : root.GetProperty("final_assignment").GetProperty("class_posterior_mass");
+        return values.EnumerateArray().Select(v => v.GetDouble()).ToArray();
     }
 }
