@@ -8,8 +8,11 @@ import starfile
 import typer
 from matplotlib import pyplot as plt
 
+from ..image_utils import butterworth_lowpass
 from ..particle_images import read_particle_images
 from ._cli import cli
+
+LOWPASS_RESOLUTION_ANGSTROM = 20.0
 
 
 @cli.command(no_args_is_help=True)
@@ -19,28 +22,25 @@ def import_particles_job_card(
 ):
     nrows, ncols = 3, 9
 
-    # read rlnImageName from all files and concatenate
-    image_name_columns = [
-        starfile.read(star, always_dict=True)["particles"]["rlnImageName"]
-        for star
-        in particle_star_files
-    ]
-    image_names = pd.concat(image_name_columns)
+    particles = pd.concat(
+        [read_image_names_and_pixel_sizes(star) for star in particle_star_files],
+        ignore_index=True,
+    )
 
     # take random subset
-    n_particles_in_star_file = len(image_names)
+    n_particles_in_star_file = len(particles)
     n_particle_images = min(nrows * ncols, n_particles_in_star_file)
     rng = np.random.default_rng(seed=44)
-    subset_idx = rng.choice(n_particles_in_star_file, size=n_particle_images)
-    image_names = image_names.iloc[subset_idx]
+    subset_idx = rng.choice(n_particles_in_star_file, size=n_particle_images, replace=False)
+    particles = particles.iloc[subset_idx]
 
-    particle_image_subset = np.stack(read_particle_images(image_names)).astype(np.float64)
-
-    # normalize
-    idx_nonzero = np.abs(particle_image_subset) > 1e-8
-    n_nonzero = np.sum(idx_nonzero)
-    normalized_l2_norm = np.linalg.norm(particle_image_subset[idx_nonzero]) / np.sqrt(n_nonzero)
-    particle_image_subset = particle_image_subset / normalized_l2_norm
+    # Raw particles are dominated by high-frequency noise. Without a known pixel size the cutoff can't be placed,
+    # so those particles are shown unfiltered.
+    particle_image_subset = [
+        image if np.isnan(pixel_size) else butterworth_lowpass(image, pixel_size, LOWPASS_RESOLUTION_ANGSTROM)
+        for image, pixel_size
+        in zip(read_particle_images(particles["rlnImageName"]), particles["pixel_size"])
+    ]
 
     # setup plot
     n_rows, n_cols = 3, 9
@@ -59,6 +59,20 @@ def import_particles_job_card(
     plt.tight_layout(pad=0.15)
     fig.savefig(output_file, dpi=2 * 144, transparent=True)
     fig.savefig(str(output_file.with_suffix('.pdf')), dpi=2 * 144, transparent=True)
+
+
+def read_image_names_and_pixel_sizes(star: Path) -> pd.DataFrame:
+    """Image names with each particle's pixel size in Å (NaN where the STAR file doesn't record it)."""
+    blocks = starfile.read(star, always_dict=True)
+    table = blocks["particles"]
+    optics = blocks.get("optics")
+    if "rlnImagePixelSize" in table:
+        pixel_size = table["rlnImagePixelSize"].astype(float)
+    elif optics is not None and {"rlnOpticsGroup", "rlnImagePixelSize"} <= set(optics) and "rlnOpticsGroup" in table:
+        pixel_size = table["rlnOpticsGroup"].map(dict(zip(optics["rlnOpticsGroup"], optics["rlnImagePixelSize"]))).astype(float)
+    else:
+        pixel_size = np.nan
+    return pd.DataFrame({"rlnImageName": table["rlnImageName"], "pixel_size": pixel_size})
 
 
 def draw_image_panel(

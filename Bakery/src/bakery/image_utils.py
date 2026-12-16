@@ -20,6 +20,23 @@ def fourier_crop_square_image(
     return image_fourier_cropped
 
 
+def butterworth_lowpass(
+    image: np.ndarray,
+    pixel_size: float,
+    resolution: float,
+    order: int = 4,
+) -> np.ndarray:
+    """Low-pass a 2D image with a zero-phase Butterworth filter, |H| = 1 / sqrt(1 + (f * resolution)^(2 * order)).
+
+    The gain is 1/sqrt(2) at 1/resolution. Pixel size and resolution are in Å.
+    """
+    h, w = image.shape
+    fy = np.fft.fftfreq(h, d=pixel_size)[:, None]
+    fx = np.fft.rfftfreq(w, d=pixel_size)[None, :]
+    gain = 1 / np.sqrt(1 + (np.hypot(fy, fx) * resolution) ** (2 * order))
+    return np.fft.irfft2(np.fft.rfft2(image) * gain, s=(h, w))
+
+
 def square_crop(image: np.ndarray) -> tuple[np.ndarray, int, int]:
     h, w = image.shape
     sidelength = min(h, w)
