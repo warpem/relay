@@ -158,6 +158,9 @@ public class Denoising : WarpToolsJob, IClusterJob
         result["observation2"] = Space.GetRelativePath(tomogramSet.TomogramHalfMap2Directory);
 
         result["save_model_name"] = Path.Combine(Space.GetRelativePath(DirectoryPath), MODEL_NAME);
+
+        // Denoised tomograms and processed_items.json are written into the job directory
+        result["output"] = Space.GetRelativePath(DirectoryPath);
         
         result.Remove("strict");
 
@@ -176,12 +179,14 @@ public class Denoising : WarpToolsJob, IClusterJob
     {
         var baseUpdate = base.TrackProgressResults();
         
-        if (VisAvailableIteration < 0 && !File.Exists(VisCard(0)) && NItemsProcessed > 1)
+        // The item count comes from the log, where training iterations are counted before any
+        // tomogram is denoised, so the list of denoised tomograms may not exist yet
+        if (VisAvailableIteration < 0 && !File.Exists(VisCard(0)) && NItemsProcessed > 1 && File.Exists(ResProcessedItemsJson))
         {
             var processedItems = JsonSerializer.Deserialize<List<WarpTools.MiniJsonTsItem>>(File.ReadAllText(ResProcessedItemsJson));
 
-            if (processedItems.Count == 0)
-                return null;
+            if (processedItems.Count < 2)
+                return baseUpdate;
 
             TomogramSet tomogramSet = GetTomogramResource(0);
 
