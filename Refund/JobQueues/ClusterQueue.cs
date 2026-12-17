@@ -20,6 +20,15 @@ public sealed class ClusterQueue : JobQueue
     private static readonly ConditionalWeakTable<ClusterQueue, ReadOnlyClusterQueue> ReadOnlyCache = new();
     private static readonly ConcurrentDictionary<int, SemaphoreSlim> ClusterCommandGates = new();
     private static readonly JsonSerializerOptions CustomVariableJsonOptions = new() { IncludeFields = true };
+    private static readonly ConcurrentDictionary<string, StatusQuery> StatusQueries = new();
+
+    /// <summary>
+    /// Shortest time between the end of one run of a read-only status command and the start of the
+    /// next identical one; results (and failures) are reused in between. Queues are rebuilt from
+    /// attempt snapshots for every observation, so this is process-wide and set from relay.json.
+    /// Zero runs every status command on every tick.
+    /// </summary>
+    public static TimeSpan StatusPollInterval { get; set; } = TimeSpan.Zero;
 
     [RelayProperty]
     public ClusterScheduler SchedulerType { get; set; } = ClusterScheduler.Slurm;
@@ -191,11 +200,26 @@ public sealed class ClusterQueue : JobQueue
                 BackendObservationKind.Indeterminate,
                 "The queue has no active-status command configured.");
 
+        // With a poll interval, one shared listing answers every job it contains.
+        if (StatusPollInterval > TimeSpan.Zero && !string.IsNullOrWhiteSpace(ListJobsTemplate))
+        {
+            try
+            {
+                if (ParseActiveReceipts(await QueryCluster(ListJobsTemplate))
+                        .TryGetValue(receiptId, out var listed) && IsSettledObservation(listed))
+                    return listed;
+            }
+            catch
+            {
+                // Fall through to the per-job commands.
+            }
+        }
+
         BackendObservation active;
         string activeFailure = null;
         try
         {
-            active = ParseBackendObservation(await ExecuteOnCluster(
+            active = ParseBackendObservation(await QueryCluster(
                 ReplaceJobId(StatusJobTemplate, receiptId)));
         }
         catch (Exception exception)
@@ -222,7 +246,7 @@ public sealed class ClusterQueue : JobQueue
         BackendObservation terminal;
         try
         {
-            terminal = ParseBackendObservation(await ExecuteOnCluster(
+            terminal = ParseBackendObservation(await QueryCluster(
                 ReplaceJobId(terminalTemplate, receiptId)));
         }
         catch (Exception exception)
@@ -364,7 +388,7 @@ public sealed class ClusterQueue : JobQueue
         string output;
         try
         {
-            output = await ExecuteOnCluster(ListJobsTemplate);
+            output = await QueryCluster(ListJobsTemplate);
         }
         catch
         {
@@ -375,12 +399,7 @@ public sealed class ClusterQueue : JobQueue
         var observations = new Dictionary<string, BackendObservation>(ids.Length);
         foreach (string id in ids)
         {
-            if (active.TryGetValue(id, out var observation) && observation.Kind is
-                BackendObservationKind.Pending or
-                BackendObservationKind.Running or
-                BackendObservationKind.Succeeded or
-                BackendObservationKind.Failed or
-                BackendObservationKind.Canceled)
+            if (active.TryGetValue(id, out var observation) && IsSettledObservation(observation))
                 observations[id] = observation;
             else
                 observations[id] = await ObserveReceipt(id);
@@ -450,6 +469,70 @@ public sealed class ClusterQueue : JobQueue
 
     public override ReadOnlyJobQueue AsReadOnly() =>
         ReadOnlyCache.GetValue(this, queue => new ReadOnlyClusterQueue(queue));
+
+    private static bool IsSettledObservation(BackendObservation observation) => observation.Kind is
+        BackendObservationKind.Pending or
+        BackendObservationKind.Running or
+        BackendObservationKind.Succeeded or
+        BackendObservationKind.Failed or
+        BackendObservationKind.Canceled;
+
+    // Runs a read-only status command, or reuses the result of an identical one that is still in
+    // flight or ended less than StatusPollInterval ago. Failures are reused too, so a scheduler
+    // that refuses or times out is not asked again on every tick.
+    private Task<string> QueryCluster(string command)
+    {
+        TimeSpan interval = StatusPollInterval;
+        if (interval <= TimeSpan.Zero)
+            return ExecuteOnCluster(command);
+
+        string key = string.Join('\n', CustomShell, CustomShellArguments, SendCommmandTemplate, command);
+        while (true)
+        {
+            long now = Environment.TickCount64;
+            StatusQuery existing = StatusQueries.GetValueOrDefault(key);
+            if (existing != null && !existing.ExpiredAt(now, interval))
+                return existing.Output.Value;
+
+            var query = new StatusQuery(() => ExecuteOnCluster(command));
+            bool stored = existing == null
+                ? StatusQueries.TryAdd(key, query)
+                : StatusQueries.TryUpdate(key, query, existing);
+            if (!stored)
+                continue;
+
+            foreach (var (staleKey, stale) in StatusQueries)
+                if (stale.ExpiredAt(now, interval))
+                    StatusQueries.TryRemove(new KeyValuePair<string, StatusQuery>(staleKey, stale));
+            return query.Output.Value;
+        }
+    }
+
+    private sealed class StatusQuery
+    {
+        private long _endedAt;
+
+        public StatusQuery(Func<Task<string>> run) =>
+            Output = new Lazy<Task<string>>(async () =>
+            {
+                try
+                {
+                    return await run();
+                }
+                finally
+                {
+                    Volatile.Write(ref _endedAt, Math.Max(1, Environment.TickCount64));
+                }
+            });
+
+        public Lazy<Task<string>> Output { get; }
+
+        public bool ExpiredAt(long now, TimeSpan interval)
+        {
+            long endedAt = Volatile.Read(ref _endedAt);
+            return endedAt != 0 && now - endedAt >= (long)interval.TotalMilliseconds;
+        }
+    }
 
     private async Task<string> ExecuteOnCluster(string command)
     {
