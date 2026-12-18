@@ -50,7 +50,7 @@
     content: ""; position: absolute; top: calc(-1 * var(--row-gap)); height: calc(var(--row-gap) + var(--line-y) + 1px); left: 50%; right: calc(-1 * var(--gap));
     border-left: 2px solid var(--line); border-bottom: 2px solid var(--line); border-bottom-left-radius: 8px; pointer-events: none;
 }
-.map-cell.branch.off::after { border-style: dashed; }
+.map-cell.branch.off::after { border-left-style: dashed; border-bottom-style: dashed; }
 .map-cell.branch + .map-cell::before { content: none; }
 
 /* ---------- Step nodes ---------- */
