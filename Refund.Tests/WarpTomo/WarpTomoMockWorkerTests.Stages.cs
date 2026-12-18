@@ -469,14 +469,15 @@ public sealed partial class WarpTomoMockWorkerTests
         Assert.NotEqual(series["missnan"].Completed["ctf"], f.Session.Series.Single(s => s.Name == "missnan").Completed["ctf"]);
         Assert.Equal(series["missnan"].Completed["miss"], f.Session.Series.Single(s => s.Name == "missnan").Completed["miss"]);
 
-        // The failed alignment holds until it is retried; with the same inputs, it is made again and completes.
+        // The failed alignment holds until the failed series are retried; with the same inputs, it is made again and completes.
         Assert.Equal(StageStatus.Failed, f.Session.Series.Single(s => s.Name == "broken").Stages["align"]);
         ulong alignKey = broken.StageFailure.Key;
-        f.Session.RetrySeriesStage("broken");
+        Assert.Equal(1, f.Session.RetryFailedSeries());
         await f.UntilAsync(() => Finished(f.Session.Series.Single(s => s.Name == "broken")), 60);
         var retried = f.Session.Series.Single(s => s.Name == "broken");
         Assert.Equal(alignKey, retried.Completed["align"]);
         Assert.Null(retried.StageFailure);
+        Assert.Equal(0, f.Session.RetryFailedSeries());
         Assert.Throws<InvalidOperationException>(() => f.Session.RetrySeriesStage("broken"));
     }
 

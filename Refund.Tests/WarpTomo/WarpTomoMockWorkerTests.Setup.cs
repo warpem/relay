@@ -450,7 +450,7 @@ public sealed partial class WarpTomoMockWorkerTests
         Assert.Equal(2, cause.Impact.Changes.Count);
         Assert.Equal(["MotionAndCtf.CtfHighResolutionAngstrom"], cause.CheckpointSettings);
         Assert.Equal(cause.At, f.Session.Checkpoint.State.StaleBy);
-        var staleBanner = WarpTomoBanners.Of(f.Session, 1, null, null, null).Single(b => b.Kind == "checkpoint");
+        var staleBanner = WarpTomoBanners.Of(f.Session, 1, null, null).Single(b => b.Kind == "checkpoint");
         Assert.Equal(("Defocus handedness stale", WarpTomoBannerAction.RevertSetting, "Revert setting"), (staleBanner.Title, staleBanner.Action, staleBanner.ActionLabel));
         Assert.Equal(["MotionAndCtf.CtfHighResolutionAngstrom"], staleBanner.Revert.Select(c => c.Setting));
         Assert.StartsWith("Setup › Motion & CTF › ", staleBanner.Text);
@@ -480,7 +480,7 @@ public sealed partial class WarpTomoMockWorkerTests
         Assert.Equal(state.Generation + 2, resolved.Generation);
         Assert.Null(resolved.Restart);
         Assert.Null(resolved.StaleBy);
-        Assert.DoesNotContain(WarpTomoBanners.Of(f.Session, 1, null, null, null), b => b.Kind == "checkpoint");
+        Assert.DoesNotContain(WarpTomoBanners.Of(f.Session, 1, null, null), b => b.Kind == "checkpoint");
         await f.StopAsync();
 
         var draft = f.Session.Settings with { Completion = f.Session.Settings.Completion with { MissingMovieTimeoutMinutes = 20 } };

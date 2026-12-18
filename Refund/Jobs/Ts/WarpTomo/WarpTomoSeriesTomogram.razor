@@ -28,9 +28,9 @@
         <div><dt>Session's denoiser</dt><dd>@(denoiser.HasModel ? $"v{denoiser.Version}" : "none yet")@if (WarpTomoExpandedView.DenoiserLine(denoiser) is var line && !string.IsNullOrWhiteSpace(line)) { <span> · @line</span> }</dd></div>
     }
 </dl>
-@if (recon == StageStatus.Failed && WarpTomoText.Failure(Series, "reconstruct") is { Length: > 0 } error) { <p class="stage-error" role="alert">@error</p> }
-@if (denoise == StageStatus.Failed && WarpTomoText.Failure(Series, "denoise") is { Length: > 0 } denoiseError) { <p class="stage-error" role="alert">@denoiseError</p> }
-@if (_volumeError != null) { <p class="stage-error" role="alert">@_volumeError</p> }
+@if (recon == StageStatus.Failed && WarpTomoText.Failure(Series, "reconstruct") is { Length: > 0 } error) { <WarpTomoStageError Error="@error" /> }
+@if (denoise == StageStatus.Failed && WarpTomoText.Failure(Series, "denoise") is { Length: > 0 } denoiseError) { <WarpTomoStageError Error="@denoiseError" /> }
+@if (_volumeError != null) { <WarpTomoStageError Error="@_volumeError" /> }
 
 <figure class="slab">
     @if (Series.TomogramPath.Length > 0)

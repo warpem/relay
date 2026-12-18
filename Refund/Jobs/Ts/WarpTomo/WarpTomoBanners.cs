@@ -5,7 +5,7 @@ namespace Refund.Jobs.Ts.WarpTomo;
 
 public enum WarpTomoBannerTone { Danger, Warning, Info }
 
-public enum WarpTomoBannerAction { None, RetryHandedness, RevertSetting, ReviewCheckpoint, DenoisingSettings, RetryTraining, ShowFailed }
+public enum WarpTomoBannerAction { None, RetryHandedness, RevertSetting, ReviewCheckpoint, DenoisingSettings, RetryTraining, RetryFailed }
 
 /// <summary>
 /// A message bar under the tabs: its kind, tone and the step it is about (null for the session as a whole), its title,
@@ -31,19 +31,18 @@ public static class WarpTomoBanners
     /// <param name="denoiserWorkers">The Denoiser lane's target: the running group's, else the lane's.</param>
     /// <param name="problem">The session's own problem, or why processing failed; null for none.</param>
     /// <param name="executionWarning">The job's execution warning while it runs; null for none.</param>
-    /// <param name="seriesFilter">The Series tab's filter while it is shown: a banner whose action shows the same steps aside.</param>
-    public static List<WarpTomoBanner> Of(WarpTomoSession session, int denoiserWorkers, string problem, string executionWarning, string seriesFilter, TimeZoneInfo zone = null) =>
-        Of(session.EverStarted, session.Checkpoint, session.Summary, session.DenoiserStatus, denoiserWorkers, session.Setup.History, session.Series, problem, executionWarning, seriesFilter, zone);
+    public static List<WarpTomoBanner> Of(WarpTomoSession session, int denoiserWorkers, string problem, string executionWarning, TimeZoneInfo zone = null) =>
+        Of(session.EverStarted, session.Checkpoint, session.Summary, session.DenoiserStatus, denoiserWorkers, session.Setup.History, session.Series, problem, executionWarning, zone);
 
     public static List<WarpTomoBanner> Of(bool started, WarpTomoCheckpointStatus checkpoint, WarpTomoSessionSummary summary, WarpTomoDenoiserStatus denoiser, int denoiserWorkers,
-        IReadOnlyList<WarpTomoAppliedChange> history, IReadOnlyList<WarpTomoSeries> series, string problem, string executionWarning, string seriesFilter, TimeZoneInfo zone = null)
+        IReadOnlyList<WarpTomoAppliedChange> history, IReadOnlyList<WarpTomoSeries> series, string problem, string executionWarning, TimeZoneInfo zone = null)
     {
         var list = new List<WarpTomoBanner>();
         if (!string.IsNullOrEmpty(problem)) list.Add(new("problem", WarpTomoBannerTone.Danger, null, null, problem));
         if (!string.IsNullOrWhiteSpace(executionWarning)) list.Add(new("execution", WarpTomoBannerTone.Warning, null, null, executionWarning));
         if (started && Checkpoint(checkpoint, summary, history, zone) is { } bar) list.Add(bar);
         if (Denoiser(denoiser, denoiserWorkers) is { } training) list.Add(training);
-        if (seriesFilter != "failed" && Failed(summary, series) is { } failed) list.Add(failed);
+        if (Failed(summary, series) is { } failed) list.Add(failed);
         return Sorted(list);
     }
 
@@ -167,7 +166,7 @@ public static class WarpTomoBanners
             .Where(x => x.Series == null || !WarpTomoText.RetriesItself(x.Series, x.f.Step)).ToList();
         if (failed.Count == 0) return null;
         var steps = WarpTomoSession.Steps.Select(x => x.Key).ToList();
-        // The first few by number; Show failed series lists them all.
+        // The first few by number; the Series tab's Failed filter lists them all.
         const int Listed = 3;
         string text = string.Join("; ", failed.Take(Listed).Select(x =>
         {
@@ -176,7 +175,7 @@ public static class WarpTomoBanners
             return $"#{x.f.Number} {x.f.Series}: {WarpTomoText.Name(x.f.Step)}{error}" + (attempts > 0 ? $" ({WarpTomoSetupModel.Count(attempts, "attempt")})" : "");
         })) + (failed.Count > Listed ? $"; and {failed.Count - Listed:N0} more." : ".");
         return new("failed", WarpTomoBannerTone.Warning, failed.MinBy(x => steps.IndexOf(x.f.Step)).f.Step, $"{failed.Count:N0} series failed", text,
-            WarpTomoBannerAction.ShowFailed, "Show failed series");
+            WarpTomoBannerAction.RetryFailed, failed.Count == 1 ? "Retry" : "Retry all");
     }
 
     private static string Sentence(string text) => text.Length == 0 ? "" : char.ToUpperInvariant(text[0]) + text[1..] + (text.EndsWith('.') ? "" : ".");

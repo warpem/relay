@@ -346,10 +346,10 @@
             var list = new List<string>();
             bool Is(string step, params StageStatus[] statuses) => statuses.Contains(WarpTomoText.Status(Series, step));
             // A failed write of the import's results retries on its own: it has an error but no failed key.
-            if (Series.Error.Length > 0 && (Is("import", StageStatus.Failed) || Series.FailedKey == null)) list.Add($"{WarpTomoText.Name("import")}: {Series.Error}");
-            if (CurrentStageFailure is { } f) list.Add($"{WarpTomoText.Name(WarpTomoSession.StepOf(f.Stage))}: {f.Error}" + (f.RetryAt is { } at ? $" · tried again at {WarpTomoText.Clock(at)}" : ""));
-            if (Series.MatchFailure is { } m && Is("match", StageStatus.Failed)) list.Add($"{WarpTomoText.Name("match")}: {m.Error}");
-            if (Series.ExportFailure is { } e && Is("export", StageStatus.Failed)) list.Add($"{WarpTomoText.Name("export")}: {e.Error}");
+            if (Series.Error.Length > 0 && (Is("import", StageStatus.Failed) || Series.FailedKey == null)) list.Add($"{WarpTomoText.Name("import")}: {WarpTomoText.ErrorLine(Series.Error, 240)}");
+            if (CurrentStageFailure is { } f) list.Add($"{WarpTomoText.Name(WarpTomoSession.StepOf(f.Stage))}: {WarpTomoText.ErrorLine(f.Error, 240)}" + (f.RetryAt is { } at ? $" · tried again at {WarpTomoText.Clock(at)}" : ""));
+            if (Series.MatchFailure is { } m && Is("match", StageStatus.Failed)) list.Add($"{WarpTomoText.Name("match")}: {WarpTomoText.ErrorLine(m.Error, 240)}");
+            if (Series.ExportFailure is { } e && Is("export", StageStatus.Failed)) list.Add($"{WarpTomoText.Name("export")}: {WarpTomoText.ErrorLine(e.Error, 240)}");
             if (Series.AlignedAxisProblem.Length > 0 && Is("align", StageStatus.Done, StageStatus.DoneWithWarning, StageStatus.Held)) list.Add($"{WarpTomoText.Name("align")}: {Series.AlignedAxisProblem}");
             if (Series.Miss is { Error.Length: > 0 } miss && Is("miss", StageStatus.DoneWithWarning, StageStatus.Failed)) list.Add($"{WarpTomoText.Name("miss")}: {miss.Error}");
             int failed = Series.Completion.Dropped.Count(d => d.Reason == WarpTomoTiltExclusion.MovieFailed), missing = Series.Completion.Dropped.Count(d => d.Reason == WarpTomoTiltExclusion.MovieMissing);

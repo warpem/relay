@@ -281,7 +281,7 @@ public sealed class WarpTomoGalleryTests
         retrying.StageFailure = new("align", 1, "IOException: the disk is full", Start.AddMinutes(5));
         retrying.Steps = new Dictionary<string, StageStatus> { ["align"] = StageStatus.Failed };
         var banners = WarpTomoBanners.Of(true, Checkpoint(WarpTomoCheckpointPhase.Collecting), Summary(3, new(2, "TS_b", "ctf"), new(3, "TS_c", "align")), Training, 2,
-            [], [failed, retrying], "The movie folder is gone.", "Two workers were lost", null, TimeZoneInfo.Utc);
+            [], [failed, retrying], "The movie folder is gone.", "Two workers were lost", TimeZoneInfo.Utc);
         Assert.Equal(["problem", "execution", "checkpoint", "failed", "denoiser"], banners.Select(b => b.Kind));
         Assert.Equal([WarpTomoBannerTone.Danger, WarpTomoBannerTone.Warning, WarpTomoBannerTone.Warning, WarpTomoBannerTone.Warning, WarpTomoBannerTone.Info],
             banners.Select(b => b.Tone));
@@ -290,25 +290,24 @@ public sealed class WarpTomoGalleryTests
             (checkpoint.Title, checkpoint.Text, checkpoint.Progress));
         Assert.Equal(("1 series failed", "ctf"), (banners[3].Title, banners[3].Step));
         Assert.Equal("#2 TS_b: TS CTF, no minimum within ±1.5 µm (2 attempts).", banners[3].Text);
-        Assert.Equal(WarpTomoBannerAction.ShowFailed, banners[3].Action);
+        Assert.Equal((WarpTomoBannerAction.RetryFailed, "Retry"), (banners[3].Action, banners[3].ActionLabel));
         Assert.Equal(("Training denoiser v2", (40, 100, "40%")), (banners[4].Title, banners[4].Progress));
         Assert.Equal("v1 keeps denoising new tomograms on the other worker until it finishes.", banners[4].Text);
 
-        // The Series tab showing the failed series hides their banner; nothing held, the checkpoint only informs.
-        var quiet = WarpTomoBanners.Of(true, Checkpoint(WarpTomoCheckpointPhase.Collecting), Summary(0, new WarpTomoSeriesFailure(2, "TS_b", "ctf")),
-            WarpTomoDenoiserStatus.Unknown, 1, [], [failed], null, null, "failed");
+        // Nothing held: the checkpoint only informs.
+        var quiet = WarpTomoBanners.Of(true, Checkpoint(WarpTomoCheckpointPhase.Collecting), Summary(0), WarpTomoDenoiserStatus.Unknown, 1, [], [], null, null);
         Assert.Equal([("checkpoint", WarpTomoBannerTone.Info)], quiet.Select(b => (b.Kind, b.Tone)));
         Assert.Empty(WarpTomoBanners.Of(true, Checkpoint(WarpTomoCheckpointPhase.Settled), Summary(0, new WarpTomoSeriesFailure(3, "TS_c", "align")),
-            WarpTomoDenoiserStatus.Unknown, 1, [], [retrying], null, null, null));
+            WarpTomoDenoiserStatus.Unknown, 1, [], [retrying], null, null));
 
         // Many failed series: the first three, then how many more.
         var many = WarpTomoBanners.Of(true, Checkpoint(WarpTomoCheckpointPhase.Settled), Summary(0, [.. Enumerable.Range(1, 5).Select(i => new WarpTomoSeriesFailure(i, $"TS_{i}", "align"))]),
-            WarpTomoDenoiserStatus.Unknown, 1, [], [], null, null, null);
+            WarpTomoDenoiserStatus.Unknown, 1, [], [], null, null);
         Assert.Equal(("5 series failed", "#1 TS_1: Alignment; #2 TS_2: Alignment; #3 TS_3: Alignment; and 2 more.", "align"), (many[0].Title, many[0].Text, many[0].Step));
 
         // Before the first start, and once settled, the checkpoint shows nothing.
-        Assert.Empty(WarpTomoBanners.Of(false, Checkpoint(WarpTomoCheckpointPhase.Collecting), Summary(), WarpTomoDenoiserStatus.Unknown, 1, [], [], null, null, null));
-        Assert.Empty(WarpTomoBanners.Of(true, Checkpoint(WarpTomoCheckpointPhase.Settled), Summary(), WarpTomoDenoiserStatus.Unknown, 1, [], [], null, null, null));
+        Assert.Empty(WarpTomoBanners.Of(false, Checkpoint(WarpTomoCheckpointPhase.Collecting), Summary(), WarpTomoDenoiserStatus.Unknown, 1, [], [], null, null));
+        Assert.Empty(WarpTomoBanners.Of(true, Checkpoint(WarpTomoCheckpointPhase.Settled), Summary(), WarpTomoDenoiserStatus.Unknown, 1, [], [], null, null));
     }
 
     [Theory]
@@ -320,7 +319,7 @@ public sealed class WarpTomoGalleryTests
     [InlineData(0, 3, WarpTomoBannerTone.Warning, "New tomograms wait for the first version; the other workers stay idle until it finishes.")]
     public void TheTrainingBannerSaysWhatTheDenoiserLaneDoesMeanwhile(int version, int workers, WarpTomoBannerTone tone, string text)
     {
-        var banner = WarpTomoBanners.Of(false, Checkpoint(WarpTomoCheckpointPhase.Collecting), Summary(), Training with { Version = version }, workers, [], [], null, null, null).Single();
+        var banner = WarpTomoBanners.Of(false, Checkpoint(WarpTomoCheckpointPhase.Collecting), Summary(), Training with { Version = version }, workers, [], [], null, null).Single();
         Assert.Equal(($"Training denoiser v{version + 1}", tone, text), (banner.Title, banner.Tone, banner.Text));
     }
 
@@ -344,7 +343,7 @@ public sealed class WarpTomoGalleryTests
         // A later entry at another time is not the cause.
         var later = new WarpTomoAppliedChange(at.AddMinutes(3), "user", WarpTomoImpact.None with { Changes = [timeout] }, false);
         var stale = WarpTomoBanners.Of(true, Checkpoint(WarpTomoCheckpointPhase.Settled, stale: true, state: new() { KeptFlipped = true, StaleBy = at }), Summary(2),
-            WarpTomoDenoiserStatus.Unknown, 1, [applied, later], [], null, null, null, TimeZoneInfo.Utc).Single();
+            WarpTomoDenoiserStatus.Unknown, 1, [applied, later], [], null, null, TimeZoneInfo.Utc).Single();
         Assert.Equal("Defocus handedness stale", stale.Title);
         Assert.Equal("Setup › Import › Invert tilt angles changed at 14:02; the tilt axis is kept (-84.2°); 2 series wait for the estimates.", stale.Text);
         Assert.Equal("The defocus handedness was flipped.", stale.Extra);
@@ -354,19 +353,19 @@ public sealed class WarpTomoGalleryTests
         // A restart by two settings: the whole checkpoint is stale, with the values it had; both go back.
         var restart = applied with { Impact = applied.Impact with { Checkpoint = WarpTomoCheckpointEffect.Restarts }, CheckpointSettings = [invert.Setting, timeout.Setting] };
         var whole = WarpTomoBanners.Of(true, Checkpoint(WarpTomoCheckpointPhase.Collecting, 0, state: new() { Restart = new(at, -84.2, false), StaleBy = at, KeptFlipped = false }),
-            Summary(), WarpTomoDenoiserStatus.Unknown, 1, [restart], [], null, null, null, TimeZoneInfo.Utc).Single();
+            Summary(), WarpTomoDenoiserStatus.Unknown, 1, [restart], [], null, null, TimeZoneInfo.Utc).Single();
         Assert.Equal(("Checkpoint stale", "Was -84.2°, defocus handedness not flipped.", WarpTomoBannerAction.RevertSetting, "Revert settings"),
             (whole.Title, whole.Extra, whole.Action, whole.ActionLabel));
         Assert.Equal([invert, timeout], whole.Revert);
         // Restarted with no values yet: nothing to show of them.
         Assert.Null(WarpTomoBanners.Of(true, Checkpoint(WarpTomoCheckpointPhase.Collecting, 0, state: new() { Restart = new(at, null, null), StaleBy = at }),
-            Summary(), WarpTomoDenoiserStatus.Unknown, 1, [restart], [], null, null, null, TimeZoneInfo.Utc).Single().Extra);
+            Summary(), WarpTomoDenoiserStatus.Unknown, 1, [restart], [], null, null, TimeZoneInfo.Utc).Single().Extra);
 
         // Re-estimate: from other series, then, once there are no others, from the earlier members; nothing to revert.
         var reestimate = new WarpTomoAppliedChange(Start.AddHours(6), "user", WarpTomoImpact.None with { Checkpoint = WarpTomoCheckpointEffect.Restarts }, true);
         WarpTomoBanner Again(IReadOnlyList<string> members) => WarpTomoBanners.Of(true, Checkpoint(WarpTomoCheckpointPhase.Collecting, 1,
             state: new() { Restart = new(reestimate.At, 84.8, false), StaleBy = reestimate.At, Previous = ["TS_a", "TS_b"], Members = members }),
-            Summary(), WarpTomoDenoiserStatus.Unknown, 1, [restart, reestimate], [], null, null, null, TimeZoneInfo.Utc).Single();
+            Summary(), WarpTomoDenoiserStatus.Unknown, 1, [restart, reestimate], [], null, null, TimeZoneInfo.Utc).Single();
         var again = Again(["TS_c"]);
         Assert.Equal(("Re-estimating the tilt axis & defocus handedness", WarpTomoBannerAction.ReviewCheckpoint), (again.Title, again.Action));
         Assert.Equal(("Re-estimate at 15:00: estimated anew from 5 series other than the earlier members.", "Was 84.8°, defocus handedness not flipped."), (again.Text, again.Extra));

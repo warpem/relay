@@ -97,7 +97,7 @@ var pickingGate = PickingGate(Session, picking);
         }
     </nav>
     @foreach (var banner in WarpTomoBanners.Of(Session, DenoiserWorkers, !string.IsNullOrEmpty(Session.Problem) ? Session.Problem : FailureProblem(),
-                  ExecutionActive ? Job.ExecutionWarning : null, CurrentView == "Series" ? _seriesState.Filter : null))
+                  ExecutionActive ? Job.ExecutionWarning : null))
     {
         <div class="message-bar @Tone(banner.Tone) session-banner @(banner.Kind)-banner" data-step="@banner.Step" role="@(banner.Tone == WarpTomoBannerTone.Danger ? "alert" : "status")">
             @if (banner.Title != null) { <strong class="banner-title">@banner.Title</strong> }

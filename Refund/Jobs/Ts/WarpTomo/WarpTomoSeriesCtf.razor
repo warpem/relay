@@ -26,7 +26,7 @@
     <div><dt>Defocus at 0°</dt><dd>@WarpTomoSeriesDetailModel.Reading(Series.DefocusMicrometer, "0.00", " µm")</dd></div>
     <div><dt>Defocus handedness</dt><dd>@WarpTomoSetupModel.HandednessText(Session.Checkpoint.State.KeptFlipped ?? Session.Checkpoint.Flipped)</dd></div>
 </dl>
-@if (ctf == StageStatus.Failed && WarpTomoText.Failure(Series, "ctf") is { Length: > 0 } error) { <p class="stage-error" role="alert">@error</p> }
+@if (ctf == StageStatus.Failed && WarpTomoText.Failure(Series, "ctf") is { Length: > 0 } error) { <WarpTomoStageError Error="@error" /> }
 @if (Evidence.ReadError is { } readError) { <p class="stage-error" role="alert">Can't read the stage results: @readError</p> }
 
 @if (shown == null)

@@ -816,6 +816,23 @@ public sealed partial class WarpTomoSession
         Publish();
     }
 
+    /// <summary>Runs every failed series stage, template matching and particle export again; how many series it retries.</summary>
+    public int RetryFailedSeries(string by = "")
+    {
+        int retried;
+        lock (_sync)
+        {
+            var failed = _series.Where(s => s.StageFailure != null || s.MatchFailure != null || s.ExportFailure != null).ToArray();
+            foreach (var s in failed) { s.StageFailure = null; s.MatchFailure = null; s.ExportFailure = null; }
+            retried = failed.Length;
+            if (retried == 0) return 0;
+            RecordSeriesAction(by, $"Retried the failed stages of {retried:N0} series", WarpTomoImpact.None);
+            _seriesChanged = _seriesViewDirty = true; Commanded(); PublishSetup();
+        }
+        Publish();
+        return retried;
+    }
+
     /// <summary>Under the lock: takes back the series' waiting tasks; false while a worker holds one.</summary>
     private bool WithdrawSeriesTasks(WarpTomoSeries s)
     {

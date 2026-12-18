@@ -1526,13 +1526,13 @@ async function galleryFailed(name) {
     await shot('gallery-failed');
     await bannersInOrder();
     console.log(`PASS: ${name}'s card reads "Alignment failed · 1 attempt"; the banner: ${(await banner.innerText()).replace(/\s+/g, ' ')}`);
-    await button(banner, 'Show failed series').click();
+    await button(banner, 'Retry').waitFor();
+    await page.locator('.session-header .error-link').click();
     await page.locator('.status-chips [data-filter="failed"][aria-pressed="true"]').waitFor();
     assert.match(await page.locator('.workspace-nav .tab.selected').innerText(), /^Series/);
-    assert.equal(await page.locator('.session-banner.failed-banner').count(), 0, 'The failed banner stays over the failed series');
-    console.log('PASS: Show failed series opens the Series tab on them, and the banner gives way');
+    await banner.waitFor();
+    console.log('PASS: the banner offers Retry, and the header\'s failed count opens the Series tab on the failed series');
     await page.locator('.status-chips [data-filter="all"]').click();
-    await page.locator('.session-banner.failed-banner').waitFor();
 }
 
 async function openSession() {

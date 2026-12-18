@@ -76,6 +76,9 @@ public partial class DataManager
     /// <summary>Makes a series' failed stage again.</summary>
     public Task RetryWarpTomoSeriesStage(ReadOnlyUser user, ReadOnlyWarpTomoJob job, string series) =>
         WarpTomoSeriesAction(user, job, (session, by) => { session.RetrySeriesStage(series, by); return WarpTomoImpact.None; });
+    /// <summary>Runs every failed stage of the session's series again (see <see cref="WarpTomoSession.RetryFailedSeries"/>).</summary>
+    public Task RetryWarpTomoFailedSeries(ReadOnlyUser user, ReadOnlyWarpTomoJob job) =>
+        WarpTomoSeriesAction(user, job, (session, by) => { session.RetryFailedSeries(by); return WarpTomoImpact.None; });
     /// <summary>Runs MissAlignment of a series again, with the stages after it.</summary>
     public Task<WarpTomoImpact> RetryWarpTomoMissAlignment(ReadOnlyUser user, ReadOnlyWarpTomoJob job, string series) =>
         WarpTomoSeriesAction(user, job, (session, by) => session.RetryMissAlignment(series, by));

@@ -17,12 +17,16 @@
 .filter-note span { flex: 1; min-width: 0; }
 .detail-pane { min-width: 0; padding: 0 0 var(--w-space) var(--w-space); border-left: 1px solid var(--w-rule); margin-left: var(--w-space); }
 
-/* Narrow (beside Relay's right panel): the detail replaces the table; its header has the way back. */
+/* Narrow (beside Relay's right panel): the table keeps its key columns (#, name, stages) beside the detail. */
 @container (max-width: 1100px) {
+    .with-detail .series-layout { grid-template-columns: 300px minmax(0, 1fr); }
+    .series-toolbar ::deep .series-search { width: 160px; }
+}
+/* Narrower still: the detail replaces the table; its header has the way back. */
+@container (max-width: 760px) {
     .with-detail .series-layout { grid-template-columns: minmax(0, 1fr); }
     .with-detail .table-pane { display: none; }
     .detail-pane { border-left: 0; margin-left: 0; padding-left: 0; }
-    .series-toolbar ::deep .series-search { width: 160px; }
 }
 @container (max-width: 640px) {
     .series-tab { padding: var(--w-space-s) var(--w-space-s) 0; }

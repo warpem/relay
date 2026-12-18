@@ -1,0 +1,14 @@
+@* A failed stage's error: its message in one line, the whole error and trace behind Full error. *@
+
+@{ string line = WarpTomoText.ErrorLine(Error, 400); }
+<div class="stage-error" role="alert">
+    <p>@line</p>
+    @if (Error.Trim() != line)
+    {
+        <details><summary>Full error</summary><pre>@Error.Trim()</pre></details>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public string Error { get; set; }
+}

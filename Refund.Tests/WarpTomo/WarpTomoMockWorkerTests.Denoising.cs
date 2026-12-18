@@ -289,7 +289,7 @@ public sealed partial class WarpTomoMockWorkerTests
         Assert.Contains("mock", status.Problem, StringComparison.OrdinalIgnoreCase);
         Assert.Equal((0, false, null), (status.Version, status.Training, status.NextTrainingAt));
         Assert.Equal("", f.Session.Problem);
-        var banners = WarpTomoBanners.Of(f.Session, 1, f.Session.Problem, null, null);
+        var banners = WarpTomoBanners.Of(f.Session, 1, f.Session.Problem, null);
         var training = Assert.Single(banners, b => b.Tone == WarpTomoBannerTone.Danger);
         Assert.Equal(("denoiser", "Training denoiser v1 failed"), (training.Kind, training.Title));
         Assert.DoesNotContain("Denoiser training failed", training.Text);

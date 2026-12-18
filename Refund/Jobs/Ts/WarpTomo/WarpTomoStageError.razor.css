@@ -1,0 +1,4 @@
+.stage-error { margin: 0 0 var(--w-space-s); color: var(--w-bad-text, var(--w-bad)); font-size: var(--w-text-s); overflow-wrap: anywhere; }
+.stage-error p { margin: 0; }
+.stage-error summary { cursor: pointer; color: var(--w-muted); }
+.stage-error pre { margin: var(--w-space-xs) 0 0; max-height: 240px; overflow: auto; padding: var(--w-space-s); background: var(--w-bar); color: var(--colorNeutralForeground1); font-size: calc(var(--w-text-s) - 1px); line-height: 1.35; white-space: pre-wrap; }
