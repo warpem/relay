@@ -138,6 +138,10 @@ public partial class Login : IAsyncDisposable
     /// </summary>
     private async Task HandleNativeLogin()
     {
+        // Enter both submits the form and reaches HandleLoginKeyPress; sign in once.
+        if (_isLoading)
+            return;
+
         try
         {
             _isLoading = true;

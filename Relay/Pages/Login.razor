@@ -43,23 +43,30 @@
                                          Required="true"
                                          Immediate="true"
                                          Autofocus="true"
-                                         AutoComplete="off" />
+                                         Name="username"
+                                         AutoComplete="username" />
 
                         <RelayTextInput @bind-Value="_registrationModel.Name"
                                          Label="Name"
                                          Required="true"
-                                         Immediate="true"/>
+                                         Immediate="true"
+                                         Name="name"
+                                         AutoComplete="name"/>
 
                         <RelayTextInput @bind-Value="_registrationModel.Email"
                                          Label="Email"
                                          Required="true"
                                          Type="email"
                                          Immediate="true"
+                                         Name="email"
+                                         AutoComplete="email"
                                          TextInputType="TextInputType.Email"/>
 
                         <RelayTextInput @bind-Value="_registrationModel.Password"
                                          Label="Password"
                                          Required="true"
+                                         Name="password"
+                                         AutoComplete="new-password"
                                          TextInputType="TextInputType.Password"/>
 
                         @if (!_isFirstUser)
@@ -98,19 +105,34 @@
                     <DataAnnotationsValidator/>
 
                     <div class="form-content">
-                        <RelayTextInput @bind-Value="_loginModel.Username"
-                                         Label="Username"
-                                         Required="true"
-                                         Immediate="true"
-                                         Autofocus="true"
-                                         AutoComplete="off"/>
+                        @* Native inputs rather than RelayTextInput: Fluent keeps its <input> in a shadow root, outside this
+                           <form>, so password managers saw two unrelated fields and filled them one at a time. *@
+                        <div class="native-field">
+                            <label for="login-username">Username</label>
+                            <input id="login-username"
+                                   name="username"
+                                   type="text"
+                                   autocomplete="username"
+                                   autocapitalize="none"
+                                   spellcheck="false"
+                                   required
+                                   autofocus
+                                   @bind="_loginModel.Username"
+                                   @bind:event="oninput"/>
+                            <ValidationMessage For="() => _loginModel.Username"/>
+                        </div>
 
-                        <RelayTextInput @bind-Value="_loginModel.Password"
-                                         Label="Password"
-                                         Required="true"
-                                         Immediate="true"
-                                         AutoComplete="off"
-                                         Type="password"/>
+                        <div class="native-field">
+                            <label for="login-password">Password</label>
+                            <input id="login-password"
+                                   name="password"
+                                   type="password"
+                                   autocomplete="current-password"
+                                   required
+                                   @bind="_loginModel.Password"
+                                   @bind:event="oninput"/>
+                            <ValidationMessage For="() => _loginModel.Password"/>
+                        </div>
 
                         <FluentCheckbox @bind-Value="_loginModel.RememberMe"
                                         Label="Remember me"/>
