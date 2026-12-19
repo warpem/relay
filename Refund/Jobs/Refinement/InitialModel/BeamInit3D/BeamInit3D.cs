@@ -1,6 +1,5 @@
 using System.Globalization;
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Refund.DataModel;
 using Refund.DataModel.ReadOnly;
@@ -35,24 +34,16 @@ public class BeamInit3D : BeamParticleJob
     [RelayProperty] public int NClasses { get; set; } = 1;
 
     [UiInt("updates", "Updates", min: 1, max: 10000,
-        helpText: "Number of stochastic gradient updates. Preview frequency is controlled by the snapshot interval.")]
+        helpText: "Number of online-EM updates. Preview frequency is controlled by the snapshot interval.")]
     [RelayProperty] public int Updates { get; set; } = 200;
 
     [UiInt("initial-minibatch", "Initial particles per update", min: 2, max: int.MaxValue,
         helpText: "Starting scientific minibatch, total across halves and classes. Separate from the hardware batch size.")]
-    [RelayProperty] public int InitialMinibatch { get; set; } = 250;
+    [RelayProperty] public int InitialMinibatch { get; set; } = 1500;
 
     [UiInt("final-minibatch", "Final particles per update", min: 2, max: int.MaxValue,
         helpText: "Final scientific minibatch, total across halves and classes. Must be at least the initial minibatch.")]
-    [RelayProperty] public int FinalMinibatch { get; set; } = 1000;
-
-    [UiDecimal("initial-learning-rate", "Initial learning rate", min: 0.000001, max: 1, stepSize: 0.05, isAdvanced: true,
-        helpText: "Starting VDAM step size; decays exponentially over all updates to the final learning rate.")]
-    [RelayProperty] public decimal InitialLearningRate { get; set; } = 0.9m;
-
-    [UiDecimal("final-learning-rate", "Final learning rate", min: 0.000001, max: 1, stepSize: 0.05, isAdvanced: true,
-        helpText: "VDAM step size reached on the final update.")]
-    [RelayProperty] public decimal FinalLearningRate { get; set; } = 0.1m;
+    [RelayProperty] public int FinalMinibatch { get; set; } = 20000;
 
     [UiInt("snapshot-interval", "Snapshot interval", min: 1, max: 10000, unit: "updates", isAdvanced: true,
         helpText: "Publish intermediate models every this many updates. Relay groups iteration logs and previews using this interval.")]
@@ -117,8 +108,6 @@ public class BeamInit3D : BeamParticleJob
         if (InitialMinibatch < 2) errors[nameof(InitialMinibatch)] = "Initial particles per update must be at least two.";
         if (FinalMinibatch < 2 || FinalMinibatch < InitialMinibatch)
             errors[nameof(FinalMinibatch)] = "Final particles per update must be at least two and at least the initial count.";
-        if (InitialLearningRate is <= 0 or > 1) errors[nameof(InitialLearningRate)] = "Initial learning rate must be in (0, 1].";
-        if (FinalLearningRate is <= 0 or > 1) errors[nameof(FinalLearningRate)] = "Final learning rate must be in (0, 1].";
         if (ClassSimilarity is < 0 or > 1) errors[nameof(ClassSimilarity)] = "Class similarity must be between 0 and 1.";
         if (Resolution <= 0) errors[nameof(Resolution)] = "Resolution must be positive.";
         if (TranslationRange <= 0) errors[nameof(TranslationRange)] = "Translation range must be positive.";
@@ -131,19 +120,6 @@ public class BeamInit3D : BeamParticleJob
                 errors[nameof(AdditionalArguments)] = "Set classes, updates and snapshot interval using the job fields.";
         }
         return errors;
-    }
-
-    public override void ReadFromJson(JsonNode reader)
-    {
-        base.ReadFromJson(reader);
-        // Existing saved jobs use ten-update preview numbering and filenames.
-        if (reader[nameof(SnapshotInterval)] == null) SnapshotInterval = 10;
-        // Beam replaced the annealing target --final-resolution with one run resolution.
-        if (reader[nameof(Resolution)] == null && reader["FinalResolution"] is { } finalResolution)
-            Resolution = (decimal)finalResolution.GetValue<double>();
-        // Beam used to assign every particle after the last update; such jobs published both.
-        if (reader[nameof(FinalOutputsAvailable)] == null && reader["FinalAssignmentAvailable"]?.GetValue<bool>() == true)
-            AssignParticles = FinalOutputsAvailable = ParticleAssignmentAvailable = true;
     }
 
     protected override void AddReferenceArguments(Dictionary<string, string> args) { }
@@ -228,9 +204,12 @@ public class BeamInit3D : BeamParticleJob
                 if (!BeamRefine3D.FigureFilesReady(VisFilteredSlices(i, c)))
                     BakeryWrapper.MapOrthosliceAtlas(MapFile(UpdateForIteration(i), c, finalUpdate), 1, VisFilteredSlices(i, c), svg: true);
                 if (assignedUpdate && (!BeamRefine3D.FigureFilesReady(VisAngularDistribution(i, c)) || !BeamRefine3D.FigureFilesReady(VisFourierSampling(i, c))))
+                {
+                    string group = AssignedSymmetry(c);
                     BakeryWrapper.OrientationAndFourierSamplingHexBin(ParticleStar, VisAngularDistribution(i, c), VisFourierSampling(i, c),
-                        Symmetry == "C1" ? null : Symmetry, svg: true, classNumber: c,
+                        group == "C1" ? null : group, svg: true, classNumber: c,
                         projectionDirectionsFile: IsTiltSeries ? Path.Combine(BeamDirectory, $"initial_model_class{c:D3}_projection_directions.npy") : null);
+                }
             }
             if (!File.Exists(VisClassStats(i)))
             {
@@ -257,13 +236,17 @@ public class BeamInit3D : BeamParticleJob
         };
     }
 
-    // Older Beam summaries have no class_distribution, only the assignment's posterior mass.
+    // The requested groups are a multiset that Beam matches to classes during the run;
+    // summary.json records the group each class received.
+    internal string AssignedSymmetry(int c)
+    {
+        using var summary = JsonDocument.Parse(File.ReadAllText(SummaryFile));
+        return summary.RootElement.GetProperty("class_symmetries")[c - 1].GetString();
+    }
+
     private double[] FinalClassMass()
     {
         using var summary = JsonDocument.Parse(File.ReadAllText(SummaryFile));
-        var root = summary.RootElement;
-        var values = root.TryGetProperty("class_distribution", out var distribution) && distribution.ValueKind == JsonValueKind.Array
-            ? distribution : root.GetProperty("final_assignment").GetProperty("class_posterior_mass");
-        return values.EnumerateArray().Select(v => v.GetDouble()).ToArray();
+        return summary.RootElement.GetProperty("class_distribution").EnumerateArray().Select(v => v.GetDouble()).ToArray();
     }
 }

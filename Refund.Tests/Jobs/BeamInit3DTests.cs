@@ -36,10 +36,8 @@ public class BeamInit3DTests : IDisposable
         Assert.Equal("1", args["classes"]);
         Assert.Equal("200", args["updates"]);
         Assert.Equal("50", args["snapshot-interval"]);
-        Assert.Equal("250", args["initial-minibatch"]);
-        Assert.Equal("1000", args["final-minibatch"]);
-        Assert.Equal("0.9", args["initial-learning-rate"]);
-        Assert.Equal("0.1", args["final-learning-rate"]);
+        Assert.Equal("1500", args["initial-minibatch"]);
+        Assert.Equal("20000", args["final-minibatch"]);
         Assert.Equal("0.5", args["class-similarity"]);
         Assert.Equal("12", args["resolution"]);
         Assert.Equal("40", args["translation-range"]);
@@ -52,7 +50,8 @@ public class BeamInit3DTests : IDisposable
         Assert.DoesNotContain("assign-particles", args.Keys);
         // Options beam init3d no longer accepts, and refinement options it never had.
         foreach (string name in new[] { "reference", "mask", "local-angular-range", "beams", "dont-align-symmetry", "regularization", "iterations",
-                     "working-box", "initial-resolution", "final-resolution", "no-positivity", "pose-marginalization-temperature", "tilt-damage-threshold" })
+                     "working-box", "initial-resolution", "final-resolution", "no-positivity", "pose-marginalization-temperature", "tilt-damage-threshold",
+                     "initial-learning-rate", "final-learning-rate" })
             Assert.DoesNotContain(name, args.Keys);
     }
 
@@ -148,8 +147,7 @@ public class BeamInit3DTests : IDisposable
         Write(Path.Combine(job.BeamDirectory, "initial_model_class002.mrc"), "map");
         Write(job.ParticleStar, "particles");
         Assert.Empty(job.CommittedIterations());
-        // Summaries from before class_distribution report the assignment's posterior mass.
-        Write(job.SummaryFile, "{\"final_assignment\":{\"class_posterior_mass\":[1,3]}}");
+        Write(job.SummaryFile, "{\"class_distribution\":[0.25,0.75]}");
         SavedFigures(job, 2, sampling: true);
         Write(job.PathSuccess, "");
         job.TrackProgressResults()!();
@@ -228,26 +226,6 @@ public class BeamInit3DTests : IDisposable
         else Assert.Null(job.PortsOut["TiltSeries"].GetResource());
     }
 
-    [Fact]
-    public void SavedJobsWithTheFinalAssignmentKeepPublishingItsParticles()
-    {
-        var job = NewJob(); job.SnapshotInterval = 10; job.Updates = 12;
-        job.VisAvailableIteration = job.LastCommittedIteration = 2;
-        var saved = job.ToJson();
-        foreach (string name in new[] { nameof(job.AssignParticles), nameof(job.FinalOutputsAvailable), nameof(job.ParticleAssignmentAvailable) })
-            saved.AsObject().Remove(name);
-        saved.AsObject()["FinalAssignmentAvailable"] = true;
-        var restored = NewJob(); restored.ReadFromJson(saved);
-        Assert.True(restored.FinalOutputsAvailable && restored.ParticleAssignmentAvailable && restored.AssignParticles);
-        Assert.True(restored.HasParticleAssignment(2));
-        Assert.Equal(restored.ParticleStar, Assert.IsType<ParticleSet>(restored.PortsOut["Particles"].GetResource()).ParticlesSingleStarPath);
-        Assert.Contains("assign-particles", restored.ComposeCommandArguments().Keys);
-
-        saved.AsObject()["FinalAssignmentAvailable"] = false;
-        var unfinished = NewJob(); unfinished.ReadFromJson(saved);
-        Assert.False(unfinished.FinalOutputsAvailable || unfinished.ParticleAssignmentAvailable || unfinished.AssignParticles);
-    }
-
     [Theory]
     [InlineData(7)]
     [InlineData(50)]
@@ -273,7 +251,7 @@ public class BeamInit3DTests : IDisposable
 
         Write(Path.Combine(job.BeamDirectory, "initial_model_class001.mrc"), "final map");
         Write(job.ParticleStar, "particles");
-        Write(job.SummaryFile, "{\"final_assignment\":{\"class_posterior_mass\":[1]}}");
+        Write(job.SummaryFile, "{\"class_distribution\":[1]}");
         SavedFigures(job, 3, sampling: true);
         job.TrackProgressResults()!();
         Assert.Equal(new[] { 1, 3 }, job.CommittedIterations());
@@ -288,7 +266,6 @@ public class BeamInit3DTests : IDisposable
     {
         var job = NewJob();
         job.InitialMinibatch = 40; job.FinalMinibatch = 300;
-        job.InitialLearningRate = .4m; job.FinalLearningRate = .05m;
         job.SnapshotInterval = 25;
         job.Resolution = 15; job.TranslationRange = 30;
         var clone = NewJob(); clone.ReadFromJson(job.ToJson());
@@ -297,39 +274,16 @@ public class BeamInit3DTests : IDisposable
         Assert.Equal("30", args["translation-range"]);
         Assert.Equal("40", args["initial-minibatch"]);
         Assert.Equal("300", args["final-minibatch"]);
-        Assert.Equal("0.4", args["initial-learning-rate"]);
-        Assert.Equal("0.05", args["final-learning-rate"]);
         Assert.Equal("25", args["snapshot-interval"]);
-        Assert.Equal(.4m, clone.InitialLearningRate);
     }
 
     [Fact]
-    public void SavedJobsCarryTheirFinalResolutionIntoTheRunResolution()
+    public void AngularDistributionsUseTheGroupEachClassWasAssigned()
     {
-        var saved = NewJob().ToJson();
-        saved.AsObject().Remove(nameof(BeamInit3D.Resolution));
-        saved.AsObject()["FinalResolution"] = 18.5;
-        saved.AsObject()["WorkingBox"] = 96;
-        saved.AsObject()["EnforcePositivity"] = false;
-        var restored = NewJob(); restored.ReadFromJson(saved);
-        Assert.Equal(18.5m, restored.Resolution);
-        var args = restored.ComposeCommandArguments();
-        Assert.Equal("18.5", args["resolution"]);
-        Assert.DoesNotContain("working-box", args.Keys);
-        Assert.DoesNotContain("no-positivity", args.Keys);
-    }
-
-    [Fact]
-    public void SavedJobsWithoutSnapshotIntervalRetainTheirTenUpdatePreviewMapping()
-    {
-        var job = NewJob(); job.Updates = 200;
-        var saved = job.ToJson(); saved.AsObject().Remove(nameof(job.SnapshotInterval));
-        var restored = NewJob(); restored.ReadFromJson(saved);
-        Assert.Equal(200, restored.Updates);
-        Assert.Equal(10, restored.SnapshotInterval);
-        Assert.Equal(10, restored.UpdateForIteration(1));
-        Assert.Equal(2, restored.IterationForUpdate(11));
-        Assert.Equal("10", restored.ComposeCommandArguments()["snapshot-interval"]);
+        var job = NewJob(); job.NClasses = 3; job.Symmetry = "C4,C1,C1";
+        Write(job.SummaryFile, "{\"class_symmetries\":[\"C1\",\"C4\",\"C1\"]}");
+        Assert.Equal("C1", job.AssignedSymmetry(1));
+        Assert.Equal("C4", job.AssignedSymmetry(2));
     }
 
     [Fact]
@@ -337,10 +291,9 @@ public class BeamInit3DTests : IDisposable
     {
         var job = NewJob();
         job.InitialMinibatch = 1; job.FinalMinibatch = -1;
-        job.InitialLearningRate = 0; job.FinalLearningRate = 1.1m;
         job.SnapshotInterval = 0;
         var errors = job.ValidateInputs();
-        foreach (string field in new[] { nameof(job.InitialMinibatch), nameof(job.FinalMinibatch), nameof(job.InitialLearningRate), nameof(job.FinalLearningRate), nameof(job.SnapshotInterval) })
+        foreach (string field in new[] { nameof(job.InitialMinibatch), nameof(job.FinalMinibatch), nameof(job.SnapshotInterval) })
             Assert.Contains(field, errors.Keys);
         job.InitialMinibatch = 500; job.FinalMinibatch = 100;
         Assert.Contains(nameof(job.FinalMinibatch), job.ValidateInputs().Keys);
