@@ -149,6 +149,8 @@ public class BeamRefine3DTests : IDisposable
                     Write(Path.ChangeExtension(path, extension), "visualized");
             Write(job.VisDiagnostics(i), "{\"version\":2,\"history\":false,\"ctf\":null}");
         }
+        string sharpened = job.IterationFile(2, "class001_sharpened.mrc");
+        Write(sharpened, "sharpened");
         if (tilt)
             foreach (int i in new[] { 1, 2 })
                 Write(Path.Combine(job.IterationMetadataDirectory(i), "TS.xml"), "<TiltSeries />");
@@ -167,6 +169,11 @@ public class BeamRefine3DTests : IDisposable
         Assert.Null(job.TrackProgressResults());
         var maps = Assert.IsType<MapList>(job.PortsOut["Reference"].GetResource());
         Assert.Equal(job.IterationFile(2, "half1_class001_unfiltered.mrc"), maps.Maps[0].Half1VolumePath);
+        var downloads = maps.GetDownloadables().ToList();
+        Assert.Contains(downloads, d => d.Name == "Average map" && d.ServerPath == job.IterationFile(2, "class001.mrc"));
+        Assert.Contains(downloads, d => d.Name == "Post-processed map" && d.ServerPath == sharpened);
+        var first = Assert.IsType<MapList>(job.PortsOut["Reference"].GetResource(1));
+        Assert.DoesNotContain(first.GetDownloadables(), d => d.Name == "Post-processed map");
         // Finished-job access relies on saved Relay state, not scanning Beam checkpoints.
         Directory.Delete(job.BeamDirectory, true);
         Assert.Equal(job.IterationFile(2, "class001.mrc"), job.VisMap3d(2));

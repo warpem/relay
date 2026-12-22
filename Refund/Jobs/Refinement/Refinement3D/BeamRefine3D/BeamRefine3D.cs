@@ -106,10 +106,12 @@ public class BeamRefine3D : BeamParticleJob
     protected override MapList GetMaps(int iteration)
     {
         int i = OutputIteration(iteration);
+        string sharpened = IterationFile(i, "class001_sharpened.mrc");
         return new MapList([new Map(
             half1VolumePath: IterationFile(i, "half1_class001_unfiltered.mrc"),
             half2VolumePath: IterationFile(i, "half2_class001_unfiltered.mrc"),
             averageVolumePath: IterationFile(i, "class001.mrc"),
+            postprocessedVolumePath: File.Exists(sharpened) ? sharpened : null,
             maskVolumePath: GetMask(i)?.MaskVolumePath,
             fscStarPath: IterationFile(i, "model.star"), isAbsoluteScale: true)], IterationFile(i, "model.star"));
     }
