@@ -68,16 +68,16 @@ public sealed partial class WarpSession
     private ReferenceRevision _defectsRevision;
     /// <summary>An enabled reference Relay cannot read: every worker would fail to load it, so processing does not start.</summary>
     internal static string UnreadableReference(WarpSettings s)=>(s.Folders??[]).Select(f=>MovieCommands.UnreadableReference(s.CorrectGain,f.GainPath,false,"")).FirstOrDefault(problem=>problem!=null)
-        ??MovieCommands.UnreadableReference(false,"",s.CorrectDefects&&MayHoldNonEer(s),s.DefectsPath);
+        ??MovieCommands.UnreadableReference(false,"",s.CorrectDefects,s.DefectsPath);
     private static readonly WarpSettings Defaults=new();
     // The denoiser model is not part of any key: a newer model applies to movies not yet denoised,
     // and RedoDenoising is the explicit way to bring older results up to date.
-    /// <param name="eer">Keys of EER movies, which are rendered in frame groups and without the defect map; other movies
+    /// <param name="eer">Keys of EER movies, which are rendered in frame groups; other movies
     /// key the default groups, so that the group count changes nothing for them.</param>
     private static Dictionary<string,ulong> StageKeys(WarpSettings s,bool eer,string gain,string defects)
     {
         ulong raw=StageKey.Fingerprint(new{s.Pixel,s.TargetPixelSize,EerGrouping=eer?s.EerGrouping:Defaults.EerGrouping,Gain=s.CorrectGain?gain??"":"",
-            Defects=s.CorrectDefects&&!eer?defects??"":"",s.GainFlipX,s.GainFlipY,s.GainTranspose});
+            Defects=s.CorrectDefects?defects??"":"",s.GainFlipX,s.GainFlipY,s.GainTranspose});
         ulong motion=StageKey.Fingerprint(new{raw,AutoDose=s.MotionGridAuto?s.TotalDose:0,s.MotionMin,s.MotionMax,s.MotionBfactor,s.MotionGridAuto,X=s.MotionGridAuto?0:s.MotionGrid,Y=s.MotionGridAuto?0:s.MotionGridY,Z=s.MotionGridAuto?0:s.MotionGridZ});
         ulong average=StageKey.Fingerprint(new{motion,s.TotalDose,s.SkipFirst,s.SkipLast});
         // Spectra come from aligned exposure groups, so CTF follows the motion fit and the dose that sizes the groups.
@@ -569,7 +569,7 @@ public sealed partial class WarpSession
     private static void ClearExtraction(WarpMovie m){m.Particles=0;DeleteQuietly(m.ParticleStackPath,m.ExtractedStarPath);}
     /// <summary>A training reads no raw movie, so its workers load no reference for it.</summary>
     private TaskItem MakeTrainingTask(NamedSerializableObject[] commands)=>
-        MovieCommands.Task($"{_runId}-{-1:D8}-train-{Guid.NewGuid():N}","train",Processing(Settings with{CorrectGain=false,CorrectDefects=false},new WarpInputFolder{Number=0},true),null,null,commands);
+        MovieCommands.Task($"{_runId}-{-1:D8}-train-{Guid.NewGuid():N}","train",Processing(Settings with{CorrectGain=false,CorrectDefects=false},new WarpInputFolder{Number=0}),null,null,commands);
     private TaskItem MakeTask(string stage,WarpMovie m,NamedSerializableObject[] commands)=>
         MovieCommands.Task($"{_runId}-{m.Index:D8}-{stage}-{Guid.NewGuid():N}",stage,Processing(Settings,m),_gainRevisions.GetValueOrDefault(m.Folder)?.Token,_defectsRevision?.Token,commands);
     private (NamedSerializableObject[] Commands,int[] Ends) BuildCommandBatch(WarpMovie movie,string[] stages,bool trainingPair)=>
@@ -618,15 +618,15 @@ public sealed partial class WarpSession
         }
         commands.Add(WorkerCommands.WaitAsyncTasks());return commands.ToArray();
     }
-    private MovieProcessing Processing(WarpSettings s,WarpMovie m)=>Processing(s,FolderOf(m),IsEerFile(m.InputPath));
+    private MovieProcessing Processing(WarpSettings s,WarpMovie m)=>Processing(s,FolderOf(m));
     /// <summary>
     /// What the movie commands take of <paramref name="s"/> for a movie of <paramref name="folder"/>; a grid Warp sizes
-    /// itself is 0. EER movies are rendered without the defect map, so workers need not load it.
+    /// itself is 0.
     /// </summary>
-    private static MovieProcessing Processing(WarpSettings s,WarpInputFolder folder,bool eer)=>new()
+    private static MovieProcessing Processing(WarpSettings s,WarpInputFolder folder)=>new()
     {
         PixelSizeAngstrom=s.Pixel,TargetPixelSizeAngstrom=s.TargetPixelSize,BinTimes=s.BinTimes,EerGroups=s.EerGrouping,DosePerMovie=s.TotalDose,
-        CorrectGain=s.CorrectGain,GainPath=folder.GainPath,CorrectDefects=s.CorrectDefects&&!eer,DefectsPath=s.DefectsPath,GainFlipX=s.GainFlipX,GainFlipY=s.GainFlipY,GainTranspose=s.GainTranspose,
+        CorrectGain=s.CorrectGain,GainPath=folder.GainPath,CorrectDefects=s.CorrectDefects,DefectsPath=s.DefectsPath,GainFlipX=s.GainFlipX,GainFlipY=s.GainFlipY,GainTranspose=s.GainTranspose,
         MotionMinAngstrom=s.MotionMin,MotionMaxAngstrom=s.MotionMax,MotionBfactor=s.MotionBfactor,
         MotionGridX=s.MotionGridAuto?0:s.MotionGrid,MotionGridY=s.MotionGridAuto?0:s.MotionGridY,MotionGridZ=s.MotionGridAuto?0:s.MotionGridZ,
         SkipFirst=s.SkipFirst,SkipLast=s.SkipLast,

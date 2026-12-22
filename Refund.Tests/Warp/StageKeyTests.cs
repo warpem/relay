@@ -108,19 +108,22 @@ public sealed partial class SessionServiceTests
             Assert.Empty(WarpTestSettings.ImpactOf(f.Session,next).Redo);f.Session.Apply(next);Assert.Equal(WarpStage.None,movie.Stale);
         }
     }
-    [Fact]
-    public async Task DefectMapsAreNeitherKeyedNorLoadedForEerMovies()
+    [Theory]
+    [InlineData(".eer")]
+    [InlineData(".tiff")]
+    public async Task DefectMapsAreCheckedKeyedAndLoaded(string extension)
     {
-        using var f=new Fixture();var movie=f.AddMovie();string defects=f.Gain("defects.mrc");
+        using var f=new Fixture();
+        f.Session.Apply(f.Session.Settings.In(pattern:"*"+extension));
+        var movie=f.AddMovie(extension:extension);
+        string defects=f.Gain("defects.mrc");
         var next=f.Session.Settings with{CorrectDefects=true,DefectsPath=defects};
-        Assert.Empty(WarpTestSettings.ImpactOf(f.Session,next).Redo);
-        var check=Assert.Single(await f.Session.CheckInputAsync(next,1),c=>c.Item=="Defects");Assert.Null(check.Passed);Assert.Contains("EER",check.Detail);
-        f.Session.Apply(next);Assert.Equal(WarpStage.None,movie.Stale);
-        Assert.Equal("",f.Task().Init[0].Content[4]);
-        // TIFF movies are corrected.
-        using var g=new Fixture();g.Session.Apply(g.Session.Settings.In(pattern: "*.tiff"));var tiff=g.AddMovie(extension:".tiff");
-        g.Session.Apply(g.Session.Settings with{CorrectDefects=true,DefectsPath=defects});
-        Assert.True(tiff.Stale.HasFlag(WarpStage.Motion));Assert.Equal(defects,g.Task().Init[0].Content[4]);
+        Assert.Contains(WarpTestSettings.ImpactOf(f.Session,next).Redo,r=>r.Stage=="motion");
+        var check=Assert.Single(await f.Session.CheckInputAsync(next,1),c=>c.Item=="Defects");
+        Assert.True(check.Passed);
+        f.Session.Apply(next);
+        Assert.True(movie.Stale.HasFlag(WarpStage.Motion));
+        Assert.Equal(defects,f.Task().Init[0].Content[4]);
     }
 
     // Settings the worker would fail every movie with, or make blank or NaN results from.

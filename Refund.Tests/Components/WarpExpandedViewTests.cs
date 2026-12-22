@@ -388,14 +388,12 @@ public sealed class WarpExpandedViewTests
         Assert.DoesNotContain("Processing stopped:", html);
     }
 
-    // The worker applies the camera orientation to the gain references and to the defect map, but EER movies are read
-    // without the defect map (Warp's EER loader takes only the gain): Setup offers the orientation wherever one is used.
     [Theory]
     [InlineData(true, false, "*.tif", true)]
     [InlineData(false, true, "*.tif", true)]
     [InlineData(false, false, "*.tif", false)]
     [InlineData(true, true, "FoilHole*_EER.EER", true)]
-    [InlineData(false, true, "*.eer", false)]
+    [InlineData(false, true, "*.eer", true)]
     public async Task CameraOrientationIsSetWhereverAReferenceIsUsed(bool gain, bool defects, string pattern, bool shown)
     {
         await using var h = await Harness.CreateAsync();
@@ -406,8 +404,8 @@ public sealed class WarpExpandedViewTests
         await h.CallAsync(h.Setup!, "Edit", nameof(WarpSettings.CorrectDefects), defects);
         string html = await h.HtmlAsync();
         Assert.Equal(shown, html.Contains("id=\"setting-GainFlipY-row\""));
-        // EER movies alone are never defect-corrected, so the defect switch is not offered for them.
-        Assert.Equal(!pattern.EndsWith("eer", StringComparison.OrdinalIgnoreCase), html.Contains("id=\"setting-CorrectDefects-row\""));
+        Assert.Contains("id=\"setting-CorrectDefects-row\"", html);
+        Assert.Equal(defects, html.Contains("id=\"setting-DefectsPath-row\""));
         // The gain reference is chosen per folder.
         Assert.Equal(gain, html.Contains("Gain reference</th>"));
     }

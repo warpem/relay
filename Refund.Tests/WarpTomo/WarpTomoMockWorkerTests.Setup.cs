@@ -122,6 +122,14 @@ public sealed partial class WarpTomoMockWorkerTests
         await f.UntilAsync(() => f.Session.Counts.Processed == 2);
         var s = f.Session.Settings; var m = s.Microscope;
 
+        var eer = WarpTomoSession.Processing(s with
+        {
+            Input = s.Input with { MoviePattern = "*.eer" },
+            Microscope = m with { CorrectDefects = true, DefectsPath = defects }
+        }, 4096, 4096);
+        Assert.True(eer.CorrectDefects);
+        Assert.Equal(defects, eer.DefectsPath);
+
         var withGain = Drafted(f, s with { Microscope = m with { CorrectGain = true, GainPath = gain } }).Impact;
         var withDefects = Drafted(f, s with { Microscope = m with { CorrectDefects = true, DefectsPath = defects } }).Impact;
         Assert.NotEmpty(Redone(withGain));

@@ -355,7 +355,7 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
         }
         var (gain, defects) = CameraReferences(s);
         if (m.CorrectGain && string.IsNullOrWhiteSpace(gain)) yield return Missing("Microscope.GainPath", "Select the gain reference.");
-        if (CorrectsDefects(s) && string.IsNullOrWhiteSpace(defects)) yield return Missing("Microscope.DefectsPath", "Select the defect map.");
+        if (m.CorrectDefects && string.IsNullOrWhiteSpace(defects)) yield return Missing("Microscope.DefectsPath", "Select the defect map.");
         if (m.DosePerTiltElectronsPerA2 <= 0) yield return Error("Microscope.DosePerTiltElectronsPerA2", "The dose per tilt must be positive.");
         const string optics = "Set the microscope's voltage, spherical aberration and amplitude contrast.";
         if (m.VoltageKv <= 0) yield return Error("Microscope.VoltageKv", optics);

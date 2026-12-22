@@ -29,7 +29,7 @@ public sealed record WarpSetupField(string Setting, WarpSetupPage Page, string G
 public static class WarpSetupCatalog
 {
     private static string Number(decimal value) => value.ToString("0.####", CultureInfo.InvariantCulture);
-    private static bool CorrectsCamera(WarpSettings s) => s.CorrectGain || s.CorrectDefects && WarpSession.MayHoldNonEer(s);
+    private static bool CorrectsCamera(WarpSettings s) => s.CorrectGain || s.CorrectDefects;
     private const string Optics = "Optics", Exposure = "Exposure", Camera = "Camera corrections", OpticsGroups = "Optics groups", Discovery = "Discovery";
 
     public static readonly IReadOnlyList<WarpSetupField> Fields =
@@ -43,10 +43,10 @@ public static class WarpSetupCatalog
             Help: "Flip the gain references and the defect map along Y to match the movies."),
         new("GainTranspose", WarpSetupPage.Input, Camera, "Transpose gain", WarpSetupControl.Switch, Shown: CorrectsCamera,
             Help: "Transpose the gain references and the defect map (swap X and Y) to match the movies."),
-        new("CorrectDefects", WarpSetupPage.Input, Camera, "Defect correction", WarpSetupControl.Switch, Shown: WarpSession.MayHoldNonEer,
-            Help: "Correct bad pixels of TIFF and MRC movies with a defect map; EER movies are read without it."),
-        new("DefectsPath", WarpSetupPage.Input, Camera, "Defect map", WarpSetupControl.File, Shown: s => s.CorrectDefects && WarpSession.MayHoldNonEer(s),
-            Help: "The defect map: 0 is a good pixel, 1 a bad one."),
+        new("CorrectDefects", WarpSetupPage.Input, Camera, "Defect correction", WarpSetupControl.Switch,
+            Help: "Replace bad pixels with the mean of nearby good pixels."),
+        new("DefectsPath", WarpSetupPage.Input, Camera, "Defect map", WarpSetupControl.File, Shown: s => s.CorrectDefects,
+            Help: "Use 0 for good pixels and 1 for defects. EER maps use the 4096 × 4096 detector grid."),
         new("EpuOpticsGroups", WarpSetupPage.Input, OpticsGroups, "Optics groups from EPU", WarpSetupControl.Switch,
             Help: "Export each folder's micrographs in optics groups by EPU's beam shift."),
         new("EpuGroupRadius", WarpSetupPage.Input, OpticsGroups, "Beam shift grouping radius", WarpSetupControl.Decimal, "a.u.", true, .001, 10, .005,

@@ -78,7 +78,7 @@ internal static class MovieCommands
     public const int ThumbnailSize = 384;
     public const float ThumbnailRange = 3;
 
-    /// <summary>Whether the pattern names EER movies, which are rendered without the defect map.</summary>
+    /// <summary>Whether the pattern names EER movies.</summary>
     public static bool IsEerPattern(string pattern) => Path.GetExtension(pattern ?? "").Equals(".eer", StringComparison.OrdinalIgnoreCase);
     /// <summary>Whether the pattern names only TIFF or MRC movies, which have no EER frame groups.</summary>
     public static bool IsNotEerPattern(string pattern) => Path.GetExtension(pattern ?? "").ToLowerInvariant() is ".tif" or ".tiff" or ".mrc" or ".mrcs";

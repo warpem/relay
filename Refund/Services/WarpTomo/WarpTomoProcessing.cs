@@ -88,14 +88,9 @@ public sealed partial class WarpTomoSession
     }
     /// <summary>Halves are exported for the denoiser, which trains on half-tomograms made from frames.</summary>
     private static bool ExportsHalves(WarpTomoSettings s) => s.Denoising.Enabled && s.Reconstruction.HalvesFrom == WarpTomoHalves.Frames;
-    /// <summary>EER movies are rendered without the defect map, so workers need not load it.</summary>
-    internal static bool CorrectsDefects(WarpTomoSettings s) => s.Microscope.CorrectDefects && !MovieCommands.IsEerPattern(s.Input.MoviePattern);
-    /// <summary>
-    /// The camera references tilts are rendered with, by path, "" for one that is not: the gain reference while gain
-    /// correction is on, the defect map while defect correction is (<see cref="CorrectsDefects"/>). The flips apply to both.
-    /// </summary>
+    /// <summary>Enabled camera references. The same orientation applies to both.</summary>
     internal static (string Gain, string Defects) CameraReferences(WarpTomoSettings s) =>
-        (s.Microscope.CorrectGain ? s.Microscope.GainPath ?? "" : "", CorrectsDefects(s) ? s.Microscope.DefectsPath ?? "" : "");
+        (s.Microscope.CorrectGain ? s.Microscope.GainPath ?? "" : "", s.Microscope.CorrectDefects ? s.Microscope.DefectsPath ?? "" : "");
     /// <summary>A camera reference the settings apply that Relay cannot read; null when there is none.</summary>
     internal static string UnreadableReference(WarpTomoSettings s)
     {

@@ -175,9 +175,6 @@ public sealed partial class WarpSession
     public const int MaxEerGroups=128;
     /// <summary>Whether a folder's pattern may name EER movies, which have frame groups.</summary>
     public static bool MayHoldEer(WarpSettings s)=>(s.Folders??[]).Any(f=>!MovieCommands.IsNotEerPattern(f.Pattern));
-    /// <summary>Whether a folder's pattern may name TIFF or MRC movies, which are corrected with the defect map (EER movies are rendered without it).</summary>
-    public static bool MayHoldNonEer(WarpSettings s)=>(s.Folders??[]).Any(f=>!MovieCommands.IsEerPattern(f.Pattern));
-    /// <summary>An EER movie, by its file name: rendered in frame groups, without the defect map.</summary>
     internal static bool IsEerFile(string path)=>Path.GetExtension(path).Equals(".eer",StringComparison.OrdinalIgnoreCase);
     /// <summary>Checks that one folder's movies, its gain reference and the defect map can be read on Relay.</summary>
     public Task<IReadOnlyList<WarpInputCheck>> CheckInputAsync(WarpSettings draft, int folderNumber) => Task.Run<IReadOnlyList<WarpInputCheck>>(() =>
@@ -204,9 +201,7 @@ public sealed partial class WarpSession
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or OverflowException)
         { checks.Add(new("Movies", false, ex.Message)); }
-        bool eerOnly = MovieCommands.IsEerPattern(folder.Pattern);
-        if (draft.CorrectDefects && eerOnly) checks.Add(new("Defects", null, "Not applied: EER movies are rendered without the defect map."));
-        foreach (var (name, enabled, path) in new[] { ("Gain", draft.CorrectGain, folder.GainPath), ("Defects", draft.CorrectDefects && !eerOnly, draft.DefectsPath) })
+        foreach (var (name, enabled, path) in new[] { ("Gain", draft.CorrectGain, folder.GainPath), ("Defects", draft.CorrectDefects, draft.DefectsPath) })
             if (enabled)
                 try
                 {

@@ -39,7 +39,7 @@ public static class WarpTomoSetupCatalog
     private static bool Eer(WarpTomoSettings s) => MovieCommands.IsEerPattern(s.Input.MoviePattern);
     private static string Number(decimal value) => value.ToString("0.###");
     private static bool AreTomo(WarpTomoSettings s) => s.Alignment.Aligner is WarpTomoAligner.AreTomo2 or WarpTomoAligner.AreTomo3;
-    private static bool CorrectsCamera(WarpTomoSettings s) => s.Microscope.CorrectGain || WarpTomoSession.CorrectsDefects(s);
+    private static bool CorrectsCamera(WarpTomoSettings s) => s.Microscope.CorrectGain || s.Microscope.CorrectDefects;
     /// <summary>A tomogram dimension's physical size at the unbinned pixel size: "6312 Å at 1.7005 Å/px".</summary>
     private static string TomogramNote(WarpTomoSettings s, int? px) =>
         px is { } n && s.Microscope.PixelSizeAngstrom is { } pixel && pixel > 0 ? $"{n * pixel:0} Å at {pixel:0.#####} Å/px" : null;
@@ -63,9 +63,9 @@ public static class WarpTomoSetupCatalog
         new("Microscope.CorrectGain", "Camera", "Gain correction", WarpTomoSetupControl.Switch, Help: "Correct the sensor gain pattern of the raw movies with a gain reference."),
         new("Microscope.GainPath", "Camera", "Gain reference", WarpTomoSetupControl.File, Shown: s => s.Microscope.CorrectGain,
             Help: "The gain reference file used to correct the sensor gain pattern in the raw movies."),
-        new("Microscope.CorrectDefects", "Camera", "Defect correction", WarpTomoSetupControl.Switch, Shown: s => !Eer(s), Help: "Correct bad pixels with a defect map."),
-        new("Microscope.DefectsPath", "Camera", "Defect map", WarpTomoSetupControl.File, Shown: s => s.Microscope.CorrectDefects && !Eer(s),
-            Help: "The defect map used to correct bad pixels: 0 is a good pixel, 1 a bad one."),
+        new("Microscope.CorrectDefects", "Camera", "Defect correction", WarpTomoSetupControl.Switch, Help: "Replace bad pixels with the mean of nearby good pixels."),
+        new("Microscope.DefectsPath", "Camera", "Defect map", WarpTomoSetupControl.File, Shown: s => s.Microscope.CorrectDefects,
+            Help: "Use 0 for good pixels and 1 for defects. EER maps use the 4096 × 4096 detector grid."),
         new("Microscope.GainFlipX", "Camera", "Flip gain X", WarpTomoSetupControl.Switch, Shown: CorrectsCamera,
             Help: "Flip the gain reference and defect map along X to match the movies."),
         new("Microscope.GainFlipY", "Camera", "Flip gain Y", WarpTomoSetupControl.Switch, Shown: CorrectsCamera,
