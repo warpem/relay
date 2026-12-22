@@ -1,11 +1,9 @@
 using Microsoft.AspNetCore.Components;
 using Microsoft.Extensions.Logging;
 using Microsoft.JSInterop;
-using System.Collections.ObjectModel;
 using System.Globalization;
 using Refund.Services;
 using Warp;
-using Warp.Headers;
 using Warp.Tools;
 
 namespace Refund.Components.FourierSpace;
@@ -55,15 +53,12 @@ public partial class AmplitudeSpectrumViewer : IAsyncDisposable
 
     private ElementReference _canvasReference;
     private IJSObjectReference? _jsModule;
-    private DotNetObjectReference<AmplitudeSpectrumViewer>? _dotNetRef;
+    private IJSObjectReference? _chart;
     private string _previousMoviePath = string.Empty;
     private string _previousTiltSeriesPath = string.Empty;
     private ElementReference _spectrumCanvas;
     // The browser loads and draws the 2D spectrum from its MRC file; tilt series pick a plane per tilt.
     private SpectrumSource? _spectrum;
-    private readonly int _chartWidth = 400;
-    private readonly int _chartHeight = 400;
-    private bool _isChartInitialized;
     private bool _isLoading = true;
     
     // Tilt series specific properties
@@ -126,8 +121,7 @@ public partial class AmplitudeSpectrumViewer : IAsyncDisposable
     }
 
     /// <summary>
-    /// Initializes the component after rendering. For the first render, imports the JavaScript module,
-    /// creates a .NET reference for JS interop, and initializes the visualization.
+    /// Loads the chart module on the first render.
     /// </summary>
     /// <param name="firstRender">True if this is the first time the component has been rendered.</param>
     protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -135,8 +129,6 @@ public partial class AmplitudeSpectrumViewer : IAsyncDisposable
         if (firstRender)
         {
             _jsModule = await JsRuntime.InvokeAsync<IJSObjectReference>("import", "./_content/Refund/Components/FourierSpace/AmplitudeSpectrumViewer.razor.js");
-            _dotNetRef = DotNetObjectReference.Create(this);
-            await _jsModule.InvokeVoidAsync("initialize", _dotNetRef);
 
             await UpdateVisualization();
         }
@@ -176,7 +168,7 @@ public partial class AmplitudeSpectrumViewer : IAsyncDisposable
         _specimenThicknessAngstrom = null;
         await InvokeAsync(StateHasChanged);
 
-        if (_isChartInitialized)
+        if (_chart != null)
             await DestroyChart();
 
         await UpdateVisualization();
@@ -251,27 +243,7 @@ public partial class AmplitudeSpectrumViewer : IAsyncDisposable
         {
             if (_cachedTiltSeriesData.TryGetValue(_currentTiltIndex, out var warpSeries))
             {
-                _specimenThicknessAngstrom = warpSeries.SpecimenThicknessAngstrom;
-                // First update UI state to ensure the canvas is rendered
-                _isLoading = false;
-                await InvokeAsync(StateHasChanged);
-                
-                // Then initialize the chart after the canvas is available in the DOM
-                await Task.Delay(10); // Small delay to ensure the canvas is rendered
-                
-                await _jsModule.InvokeVoidAsync("setupChart", 
-                    _canvasReference,
-                    new ChartConfig 
-                    {
-                        BinnedPixelSize = warpSeries.BinnedPixelSize,
-                        MinRange = warpSeries.MinRange,
-                        MaxRange = warpSeries.MaxRange,
-                        MinNormalized = warpSeries.MinNormalized,
-                        MaxNormalized = warpSeries.MaxNormalized,
-                        ExperimentalValues = warpSeries.ExperimentalValues.Select(v => float.IsNaN(v) ? 0f : MathF.Round(v, 2)).ToArray(),
-                        SimulatedValues = warpSeries.SimulatedValues.Select(v => float.IsNaN(v) ? 0f : MathF.Round(v, 2)).ToArray(),
-                        QualityValues = warpSeries.QualityValues
-                    });
+                await ShowChartAsync(warpSeries);
                 if (_spectrum != null)
                     await RenderSpectrumAsync(_spectrum with { Layer = _currentTiltIndex });
             }
@@ -280,8 +252,6 @@ public partial class AmplitudeSpectrumViewer : IAsyncDisposable
                 _isLoading = false;
                 await InvokeAsync(StateHasChanged);
             }
-            
-            _isChartInitialized = true;
         }
         catch (Exception ex)
         {
@@ -304,32 +274,10 @@ public partial class AmplitudeSpectrumViewer : IAsyncDisposable
             var movie = new Movie(movieFilePath);
             var spectrum = _spectrum = SpectrumFor(movie.PowerSpectrumPath, movie.OptionsCTF.RangeMin, movie.OptionsCTF.RangeMax, 0);
 
-            var warpSeries = GetWarpSeries(movieFilePath, FittingRangeMin, FittingRangeMax);
-            _specimenThicknessAngstrom = warpSeries.SpecimenThicknessAngstrom;
+            var warpSeries = GetWarpSeries(movie, FittingRangeMin, FittingRangeMax);
 
-            // First update UI state to ensure the canvas is rendered
-            _isLoading = false;
-            await InvokeAsync(StateHasChanged);
-            
-            // Then initialize the chart after the canvas is available in the DOM
-            await Task.Delay(10); // Small delay to ensure the canvas is rendered
-
-            await _jsModule.InvokeVoidAsync("setupChart", 
-                _canvasReference,
-                new ChartConfig 
-                {
-                    BinnedPixelSize = warpSeries.BinnedPixelSize,
-                    MinRange = warpSeries.MinRange,
-                    MaxRange = warpSeries.MaxRange,
-                    MinNormalized = warpSeries.MinNormalized,
-                    MaxNormalized = warpSeries.MaxNormalized,
-                    ExperimentalValues = warpSeries.ExperimentalValues.Select(v => float.IsNaN(v) ? 0f : MathF.Round(v, 2)).ToArray(),
-                    SimulatedValues = warpSeries.SimulatedValues.Select(v => float.IsNaN(v) ? 0f : MathF.Round(v, 2)).ToArray(),
-                    QualityValues = warpSeries.QualityValues
-                });
+            await ShowChartAsync(warpSeries);
             await RenderSpectrumAsync(spectrum);
-
-            _isChartInitialized = true;
         }
         catch (Exception ex)
         {
@@ -337,6 +285,18 @@ public partial class AmplitudeSpectrumViewer : IAsyncDisposable
             _isLoading = false;
             await InvokeAsync(StateHasChanged);
         }
+    }
+
+    private async Task ShowChartAsync(WarpSeriesData series)
+    {
+        if (_chart != null)
+            await DestroyChart();
+
+        _specimenThicknessAngstrom = series.SpecimenThicknessAngstrom;
+        _isLoading = false;
+        await InvokeAsync(StateHasChanged);
+        await Task.Delay(10); // Allow the canvas to render before Chart.js measures it.
+        _chart = await _jsModule.InvokeAsync<IJSObjectReference>("setupChart", _canvasReference, series);
     }
 
     private sealed record SpectrumSource(string Url, int Layer, decimal RangeMin, decimal RangeMax);
@@ -361,106 +321,28 @@ public partial class AmplitudeSpectrumViewer : IAsyncDisposable
         }
     }
 
-    /// <summary>
-    /// Extracts and prepares the CTF fitting data from a movie file for visualization.
-    /// </summary>
-    /// <param name="basePath">Path to the movie file</param>
-    /// <param name="rangeMin">Minimum range for CTF fitting (fraction of Nyquist)</param>
-    /// <param name="rangeMax">Maximum range for CTF fitting (fraction of Nyquist)</param>
-    /// <returns>A WarpSeriesData object containing all data for the chart visualization</returns>
-    internal static WarpSeriesData GetWarpSeries(string basePath, decimal rangeMin, decimal rangeMax)
+    internal static WarpSeriesData GetWarpSeries(Movie movie, decimal rangeMin, decimal rangeMax) =>
+        GetSeries(movie, movie.PS1D, movie.Simulated1D, movie.CTFQuality, rangeMin, rangeMax);
+
+    internal static WarpSeriesData GetTiltWarpSeries(TiltSeries tiltSeries, int tiltIndex, decimal rangeMin, decimal rangeMax) =>
+        GetSeries(tiltSeries, tiltSeries.TiltPS1D[tiltIndex], tiltSeries.GetTiltSimulated1D(tiltIndex),
+                  tiltSeries.TiltCTFQuality.ElementAtOrDefault(tiltIndex), rangeMin, rangeMax);
+
+    private static WarpSeriesData GetSeries(Movie movie, float2[] measured, float2[] fitted, float2[] quality,
+                                            decimal rangeMin, decimal rangeMax)
     {
-        var movie = new Movie(basePath);
+        var (min, max) = FittedRange(movie.OptionsCTF, movie.CTF.PixelSize, rangeMin, rangeMax);
+        int start = (int)(measured.Length * min);
+        int end = (int)(measured.Length * max);
+        var experimental = ChartValues(measured);
+        var simulated = ChartValues(fitted);
+        int count = (int)(measured.Length * (max - min));
+        var inRange = experimental.Skip(start).Take(count).Concat(simulated.Skip(start).Take(count));
 
-        var (fittingRangeMin, fittingRangeMax) = FittedRange(movie.OptionsCTF, movie.CTF.PixelSize, rangeMin, rangeMax);
-
-        var experimentalData = movie.PS1D;
-        var simulatedData = movie.Simulated1D;
-
-        var experimentalDataLengthMultiplied = experimentalData.Length * 2;
-
-        // Transform to y-values only after applying x-transformation
-        var experimentalValues = experimentalData
-            .Select(s => s.Y)
-            .ToArray();
-
-        var simulatedValues = simulatedData
-            .Select(s => s.Y)
-            .ToArray();
-
-        // Calculate ranges from transformed values
-        var start = (int)(experimentalValues.Length * fittingRangeMin);
-        var end = (int)(experimentalValues.Length * (fittingRangeMax - fittingRangeMin));
-
-        var relevantExperimental = experimentalValues.Skip(start).Take(end).ToArray();
-        var relevantSimulated = simulatedValues.Skip(start).Take(end).ToArray();
-
-        var minExperimental = MathHelper.Min(relevantExperimental);
-        var maxExperimental = MathHelper.Max(relevantExperimental);
-        var minSimulated = MathHelper.Min(relevantSimulated);
-        var maxSimulated = MathHelper.Max(relevantSimulated);
-
-        return new WarpSeriesData((float)movie.OptionsCTF.BinnedPixelSizeMean,
-                                  (int)(experimentalDataLengthMultiplied * (double)fittingRangeMin / 2),
-                                  (int)(experimentalDataLengthMultiplied * (double)fittingRangeMax / 2),
-                                  Math.Min(minExperimental, minSimulated),
-                                  Math.Max(maxExperimental, maxSimulated) * 1.25f,
-                                  experimentalValues,
-                                  simulatedValues,
-                                  GetQualityValues(movie.CTFQuality),
-                                  movie.CTFSpecimenThicknessAngstrom > 0 ? movie.CTFSpecimenThicknessAngstrom : null
-        );
-    }
-    
-    /// <summary>
-    /// Extracts and prepares the CTF fitting data from a tilt series file for a specific tilt.
-    /// </summary>
-    /// <param name="tiltSeries">The tilt series object</param>
-    /// <param name="tiltIndex">The index of the tilt to process</param>
-    /// <param name="rangeMin">Minimum range for CTF fitting (fraction of Nyquist)</param>
-    /// <param name="rangeMax">Maximum range for CTF fitting (fraction of Nyquist)</param>
-    /// <returns>A WarpSeriesData object containing all data for the chart visualization</returns>
-    internal static WarpSeriesData GetTiltWarpSeries(TiltSeries tiltSeries, int tiltIndex, decimal rangeMin, decimal rangeMax)
-    {
-        var (fittingRangeMin, fittingRangeMax) = FittedRange(tiltSeries.OptionsCTF, tiltSeries.CTF.PixelSize, rangeMin, rangeMax);
-
-        // Get the experimental and simulated data for the specific tilt
-        var experimentalData = tiltSeries.TiltPS1D[tiltIndex];
-        var simulatedData = tiltSeries.GetTiltSimulated1D(tiltIndex);
-
-        var experimentalDataLengthMultiplied = experimentalData.Length * 2;
-
-        // Transform to y-values only after applying x-transformation
-        var experimentalValues = experimentalData
-            .Select(s => s.Y)
-            .ToArray();
-
-        var simulatedValues = simulatedData
-            .Select(s => s.Y)
-            .ToArray();
-
-        // Calculate ranges from transformed values
-        var start = (int)(experimentalValues.Length * fittingRangeMin);
-        var end = (int)(experimentalValues.Length * (fittingRangeMax - fittingRangeMin));
-
-        var relevantExperimental = experimentalValues.Skip(start).Take(end).ToArray();
-        var relevantSimulated = simulatedValues.Skip(start).Take(end).ToArray();
-
-        var minExperimental = MathHelper.Min(relevantExperimental);
-        var maxExperimental = MathHelper.Max(relevantExperimental);
-        var minSimulated = MathHelper.Min(relevantSimulated);
-        var maxSimulated = MathHelper.Max(relevantSimulated);
-
-        return new WarpSeriesData((float)tiltSeries.OptionsCTF.BinnedPixelSizeMean,
-                                  (int)(experimentalDataLengthMultiplied * (double)fittingRangeMin / 2),
-                                  (int)(experimentalDataLengthMultiplied * (double)fittingRangeMax / 2),
-                                  Math.Min(minExperimental, minSimulated),
-                                  Math.Max(maxExperimental, maxSimulated) * 1.25f,
-                                  experimentalValues,
-                                  simulatedValues,
-                                  GetQualityValues(tiltSeries.TiltCTFQuality.ElementAtOrDefault(tiltIndex)),
-                                  tiltSeries.CTFSpecimenThicknessAngstrom > 0 ? tiltSeries.CTFSpecimenThicknessAngstrom : null
-        );
+        return new WarpSeriesData((float)movie.OptionsCTF.BinnedPixelSizeMean, start, end,
+                                  inRange.Min() ?? 0, (inRange.Max() ?? 1) * 1.25f,
+                                  experimental, simulated, ChartValues(quality),
+                                  movie.CTFSpecimenThicknessAngstrom > 0 ? movie.CTFSpecimenThicknessAngstrom : null);
     }
 
     /// <summary>
@@ -470,8 +352,8 @@ public partial class AmplitudeSpectrumViewer : IAsyncDisposable
     private static (decimal Min, decimal Max) FittedRange(ProcessingOptionsMovieCTF options, decimal pixelSize, decimal rangeMin, decimal rangeMax) =>
         options is { RangeMin: > 0 } fitted && fitted.RangeMax > fitted.RangeMin ? (fitted.RangeMin, fitted.RangeMax) : (pixelSize * 2 / rangeMin, pixelSize * 2 / rangeMax);
 
-    // JSON nulls keep unsupported frequencies as gaps in Chart.js instead of zero correlations.
-    private static float?[] GetQualityValues(float2[] curve) =>
+    // JSON nulls keep unsupported frequencies as gaps in Chart.js without rounding the finite samples.
+    private static float?[] ChartValues(float2[] curve) =>
         curve?.Select(p => float.IsFinite(p.Y) ? (float?)p.Y : null).ToArray() ?? [];
 
     /// <summary>
@@ -480,13 +362,12 @@ public partial class AmplitudeSpectrumViewer : IAsyncDisposable
     /// </summary>
     private async Task DestroyChart()
     {
-        if (_jsModule == null) 
-            return;
-            
+        var chart = _chart;
+        _chart = null;
         try
         {
-            await _jsModule.InvokeVoidAsync("destroyChart");
-            _isChartInitialized = false;
+            await chart.InvokeVoidAsync("destroy");
+            await chart.DisposeAsync();
         }
         catch (JSDisconnectedException)
         {
@@ -506,13 +387,12 @@ public partial class AmplitudeSpectrumViewer : IAsyncDisposable
     {
         try
         {
-            if (_isChartInitialized)
+            if (_chart != null)
                 await DestroyChart();
 
             if (_jsModule != null)
                 await _jsModule.DisposeAsync();
 
-            _dotNetRef?.Dispose();
             _cachedTiltSeriesData.Clear();
         }
         catch (JSDisconnectedException)
@@ -545,53 +425,7 @@ public record WarpSeriesData(
     int MaxRange,
     float MinNormalized,
     float MaxNormalized,
-    float[] ExperimentalValues,
-    float[] SimulatedValues,
+    float?[] ExperimentalValues,
+    float?[] SimulatedValues,
     float?[] QualityValues,
     decimal? SpecimenThicknessAngstrom);
-
-/// <summary>
-/// Configuration class for passing data to the JavaScript chart.
-/// Contains all the parameters needed to create and configure the Chart.js visualization.
-/// Properties match the structure expected by the JavaScript setupChart function.
-/// </summary>
-public class ChartConfig
-{
-    /// <summary>
-    /// The pixel size after binning, used for converting between pixel and Angstrom space
-    /// </summary>
-    public float BinnedPixelSize { get; init; }
-    
-    /// <summary>
-    /// The minimum index for the fitting range annotation in the chart
-    /// </summary>
-    public int MinRange { get; init; }
-    
-    /// <summary>
-    /// The maximum index for the fitting range annotation in the chart
-    /// </summary>
-    public int MaxRange { get; init; }
-    
-    /// <summary>
-    /// The minimum normalized value for chart Y-axis scaling
-    /// </summary>
-    public float MinNormalized { get; init; }
-    
-    /// <summary>
-    /// The maximum normalized value for chart Y-axis scaling
-    /// </summary>
-    public float MaxNormalized { get; init; }
-    
-    /// <summary>
-    /// Array of experimental CTF values from the power spectrum
-    /// </summary>
-    public float[] ExperimentalValues { get; init; } = Array.Empty<float>();
-    
-    /// <summary>
-    /// Array of simulated CTF values from the fitted model
-    /// </summary>
-    public float[] SimulatedValues { get; init; } = Array.Empty<float>();
-
-    /// <summary>Saved fit correlations; null entries mark unsupported frequencies.</summary>
-    public float?[] QualityValues { get; init; } = Array.Empty<float?>();
-}

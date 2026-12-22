@@ -59,6 +59,25 @@ try {
     await page.locator('.micrograph-viewer-container canvas').first().waitFor();
     await page.waitForTimeout(500);
     await page.screenshot({ path: join(artifacts, 'monitor.png'), fullPage: true });
+    const chart = page.locator('.real-spectrum canvas.chart');
+    const tooltip = page.locator('.real-spectrum .custom-tooltip');
+    const legend = await page.locator('.real-spectrum .spectrum-key').boundingBox();
+    const box = await chart.boundingBox();
+    for (const fraction of [0.75, 0.25]) {
+        const x = Math.round(box.width * fraction);
+        await chart.hover({ position: { x, y: Math.floor(box.height / 2) } });
+        await tooltip.waitFor({ state: 'visible' });
+        await page.waitForFunction(({ x, width }) => {
+            const chart = Chart.getChart(document.querySelector('.real-spectrum canvas.chart'));
+            const index = chart.tooltip.dataPoints[0]?.dataIndex;
+            return Math.abs(index * width / (chart.data.labels.length - 1) - x) <= 2;
+        }, { x, width: box.width }, { timeout: 3000 });
+        const tip = await tooltip.boundingBox();
+        assert.ok(tip.y >= legend.y + legend.height, 'Spectrum legend overlaps the readout');
+        assert.ok(tip.x >= box.x && tip.x + tip.width <= box.x + box.width + 1);
+    }
+    await page.mouse.move(0, 0);
+    await tooltip.waitFor({ state: 'hidden' });
     // The particle score histogram is part of Inspect picking.
     await tab('Inspect picking');
     await page.locator('.micrograph-viewer-container canvas').first().waitFor();

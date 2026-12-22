@@ -31,11 +31,14 @@
 .chart-container {
     flex-shrink: 0;
     position: relative;
-    width: fit-content;
+    width: 512px;
+    aspect-ratio: 2 / 1;
     transition: opacity 0.3s ease;
 }
 
 .chart {
+    position: absolute;
+    inset: 0;
     display: block;
 }
 
@@ -56,14 +59,16 @@
 
 .custom-tooltip {
     position: absolute;
-    top: 0;
-    right: 0;
-    background: rgba(0, 0, 0, 0.3);
+    bottom: 4px;
+    z-index: 2;
+    background: rgb(28 32 36 / 95%);
     color: white;
     border-radius: 3px;
     pointer-events: none;
-    padding: 0.5rem;
-    width: 150px;
+    padding: 5px 6px;
+    width: max-content;
+    line-height: 16px;
+    font-variant-numeric: tabular-nums;
     font-size: 12px;
 }
 
@@ -73,7 +78,7 @@
 }
 
 .custom-tooltip table {
-    margin: 0 0;
+    border-spacing: 0;
     width: 100%;
     font-size: 12px;
 }
@@ -81,6 +86,10 @@
 .custom-tooltip td {
     padding: 0 0.25rem;
     font-size: 12px;
+}
+
+.custom-tooltip td:last-child {
+    text-align: right;
 }
 
 .custom-tooltip-bullet {

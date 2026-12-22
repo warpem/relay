@@ -15,6 +15,34 @@ public class AmplitudeSpectrumQualityTests : IDisposable
     private static float2[] Quality(float correlation) => Enumerable.Range(0, 32)
         .Select(i => new float2(i / 64f, i == 0 ? float.NaN : correlation)).ToArray();
 
+    [Fact]
+    public void MovieChart_PreservesSmallAmplitudesAndMissingBinsAcrossInterop()
+    {
+        string path = Path.Combine(_root, "weak.mrc");
+        var spectrum = Spectrum();
+        spectrum[9].Y = .00123456f;
+        spectrum[10].Y = -.000321f;
+        spectrum[11].Y = float.NaN;
+        new Movie(path)
+        {
+            PS1D = spectrum,
+            SimulatedScale = new Cubic1D([new float2(0, .002f), new float2(.5f, .002f)]),
+            CTF = new CTF { PixelSize = 1, Defocus = .7m },
+            OptionsCTF = new ProcessingOptionsMovieCTF { PixelSize = 1, Window = 512 }
+        }.SaveMeta();
+
+        var result = AmplitudeSpectrumViewer.GetWarpSeries(new Movie(path), 8, 2);
+        using var json = JsonDocument.Parse(JsonSerializer.Serialize(result, JsonSerializerOptions.Web));
+        var measured = json.RootElement.GetProperty("experimentalValues");
+        Assert.Equal(.00123456f, measured[9].GetSingle());
+        Assert.Equal(-.000321f, measured[10].GetSingle());
+        Assert.Equal(JsonValueKind.Null, measured[11].ValueKind);
+        Assert.Equal(-.000321f, result.MinNormalized);
+        float fitted = new Movie(path).Simulated1D[9].Y;
+        Assert.InRange(fitted, float.Epsilon, .0021f);
+        Assert.Equal(fitted, json.RootElement.GetProperty("simulatedValues")[9].GetSingle());
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -31,14 +59,14 @@ public class AmplitudeSpectrumQualityTests : IDisposable
         };
         movie.SaveMeta();
 
-        var result = AmplitudeSpectrumViewer.GetWarpSeries(path, 8, 2);
+        var result = AmplitudeSpectrumViewer.GetWarpSeries(new Movie(path), 8, 2);
         Assert.Equal(hasQuality ? 1456.75M : (decimal?)null, result.SpecimenThicknessAngstrom);
         if (hasQuality)
         {
             Assert.Null(result.QualityValues[0]);
             Assert.Equal(-0.3f, result.QualityValues[1]);
             // Unsupported bins must cross JS interop as null, never NaN or a fake zero correlation.
-            using var json = JsonDocument.Parse(JsonSerializer.Serialize(new ChartConfig { QualityValues = result.QualityValues }));
+            using var json = JsonDocument.Parse(JsonSerializer.Serialize(result));
             Assert.Equal(JsonValueKind.Null, json.RootElement.GetProperty("QualityValues")[0].ValueKind);
         }
         else Assert.Empty(result.QualityValues);
@@ -93,7 +121,7 @@ public class AmplitudeSpectrumQualityTests : IDisposable
             OptionsCTF = new ProcessingOptionsMovieCTF { PixelSize = 1, Window = 512, RangeMin = 2 / 30m, RangeMax = 2 / 4m },
         }.SaveMeta();
 
-        var result = AmplitudeSpectrumViewer.GetWarpSeries(path, 20, 3);
+        var result = AmplitudeSpectrumViewer.GetWarpSeries(new Movie(path), 20, 3);
         Assert.Equal(((int)(64 * (2 / 30.0) / 2), (int)(64 * .5 / 2)), (result.MinRange, result.MaxRange));
         Assert.True(result.MaxNormalized < 50, $"{result.MaxNormalized}");
     }

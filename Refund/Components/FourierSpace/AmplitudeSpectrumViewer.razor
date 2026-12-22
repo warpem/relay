@@ -42,19 +42,17 @@
 
         <div class="chart-container" style="opacity: @(_isLoading ? "0" : "1")">
             <canvas @ref="_canvasReference"
-                    class="chart"
-                    style="width: @(FitWidth ? "100%" : "512px"); aspect-ratio: 2/1;"
-                    width="512">
+                    class="chart">
             </canvas>
 
-            <div class="custom-tooltip" style="opacity: 0">
+            <div class="custom-tooltip" hidden>
                 <div class="tooltip-title"></div>
                 <table>
                     <tbody>
                     <tr>
                         <td>
                             <span class="custom-tooltip-bullet" style="background: rgb(0, 191, 255)"></span>
-                            Experimental
+                            Measured
                         </td>
                         <td class="experimental-value"></td>
                     </tr>
@@ -68,7 +66,7 @@
                     <tr class="quality-row" hidden>
                         <td>
                             <span class="custom-tooltip-bullet" style="background: rgb(211, 211, 211)"></span>
-                            Quality
+                            Fit quality
                         </td>
                         <td class="quality-value"></td>
                     </tr>

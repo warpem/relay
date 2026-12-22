@@ -5,10 +5,7 @@
 
 import * as annotationPlugin from 'https://cdn.jsdelivr.net/npm/chartjs-plugin-annotation/dist/chartjs-plugin-annotation.min.js';
 
-// Module state
-let dotNetRef;
-let chart = null;
-let binnedPixelSize = null;
+Chart.register(annotationPlugin);
 
 // Colors for different data series in the chart
 const COLORS = {
@@ -17,17 +14,6 @@ const COLORS = {
     quality: 'rgb(211, 211, 211)',       // Light gray for fit quality
     annotation: 'rgba(192, 192, 192, 0.1)' // Semi-transparent gray for annotations
 };
-
-/**
- * Initializes the module with a reference to the .NET component
- * and registers the annotation plugin for Chart.js.
- * 
- * @param {DotNetObjectReference} dotNetReference - Reference to the .NET component
- */
-export function initialize(dotNetReference) {
-    dotNetRef = dotNetReference;
-    Chart.register(annotationPlugin);
-}
 
 /**
  * Sets up the Chart.js visualization with CTF fitting data.
@@ -43,16 +29,8 @@ export function initialize(dotNetReference) {
  * @param {Object} config - Configuration object with data series and display parameters
  */
 export function setupChart(canvas, config) {
-    // Clean up any existing chart
-    if (chart) {
-        destroyChart();
-    }
-
-    // Store pixel size for Angstrom calculations
-    binnedPixelSize = config.binnedPixelSize;
-    const ctx = canvas.getContext('2d');
-
-    // Prepare data for the chart with two datasets
+    const tooltip = canvas.parentNode.querySelector('.custom-tooltip');
+    tooltip.hidden = true;
     const chartData = {
         labels: Array.from({ length: config.experimentalValues.length }, (_, i) => i),
         datasets: [
@@ -70,15 +48,17 @@ export function setupChart(canvas, config) {
     }
 
     // Create the chart with specific options for CTF visualization
-    chart = new Chart(ctx, {
+    return new Chart(canvas, {
         type: 'line',
         data: chartData,
         options: {
-            responsive: false,
+            responsive: true,
             maintainAspectRatio: false,
             animation: { duration: 0 },             // Disable animations for performance
             interaction: {
-                intersect: false,                   // Hover anywhere along x-axis
+                axis: 'x',
+                includeInvisible: true,             // Peaks can exceed the fitted band’s y limits.
+                intersect: false,
                 mode: 'index'                       // Show all values at same x-position
             },
             elements: {
@@ -92,11 +72,9 @@ export function setupChart(canvas, config) {
             scales: {
                 x: {
                     type: 'linear',
-                    display: false,                 // Hide x-axis (shown in tooltip as Angstroms)
-                    ticks: {
-                        beginAtZero: true,
-                        stepSize: 0.5
-                    }
+                    display: false,
+                    min: 0,
+                    max: config.experimentalValues.length - 1
                 },
                 yExperimental: {
                     type: 'linear',
@@ -139,7 +117,7 @@ export function setupChart(canvas, config) {
                 },
                 tooltip: {
                     enabled: false,                 // Use custom tooltip
-                    external: handleTooltip
+                    external: context => handleTooltip(context, tooltip, config.binnedPixelSize)
                 }
             }
         }
@@ -165,197 +143,27 @@ function createDataset(label, data, yAxisID, color) {
     };
 }
 
-/**
- * Handler for custom tooltip in the Chart.js visualization.
- * This function is called by Chart.js when hovering over the chart.
- * It updates and positions the custom tooltip with data values and
- * Angstrom resolution values.
- * 
- * @param {Object} context - The Chart.js tooltip context
- */
-export function handleTooltip(context) {
-    const { chart, tooltip } = context;
-    const tooltipEl = chart.canvas.parentNode.querySelector('.custom-tooltip');
+function handleTooltip({ chart, tooltip }, element, pixelSize) {
+    element.hidden = !tooltip.opacity || !tooltip.dataPoints.length;
+    if (element.hidden) return;
 
-    // Hide tooltip if not active
-    if (tooltip.opacity === 0) {
-        tooltipEl.style.opacity = 0;
-        return;
-    }
-
-    // Get the data point index and calculate corresponding resolution in Angstroms
     const index = tooltip.dataPoints[0].dataIndex;
-    const angstromValue = calculateAngstromValue(index, tooltip.dataPoints[0].dataset.data.length);
+    const [measured, fitted, quality] = chart.data.datasets;
+    const resolution = 2 * measured.data.length * pixelSize / index;
+    element.querySelector('.tooltip-title').textContent = index === 0 ? 'DC' : `${resolution.toFixed(1)} Å`;
 
-    // Update tooltip title with resolution value
-    tooltipEl.querySelector('.tooltip-title').textContent = `${angstromValue.toFixed(1)} Å`;
+    // Only format for display. Chart.js defaults to three decimal places, which hides weak peaks.
+    const format = value => Number.isFinite(value) ? value.toPrecision(4) : '—';
+    element.querySelector('.experimental-value').textContent = format(measured.data[index]);
+    element.querySelector('.fitted-value').textContent = format(fitted.data[index]);
+    const correlation = quality?.data[index];
+    element.querySelector('.quality-row').hidden = !Number.isFinite(correlation);
+    element.querySelector('.quality-value').textContent = Number.isFinite(correlation) ? correlation.toFixed(3) : '';
 
-    // Clear the quality row on every hover so a gap cannot show a previous bin's value.
-    const qualityRow = tooltipEl.querySelector('.quality-row');
-    qualityRow.hidden = true;
-    tooltipEl.querySelector('.quality-value').textContent = '';
-
-    // Update values for each data series
-    tooltip.dataPoints.forEach(point => {
-        const dataset = point.dataset;
-
-        switch (dataset.label) {
-            case 'Experimental':
-                tooltipEl.querySelector('.experimental-value').textContent = point.formattedValue;
-                break;
-            case 'Fitted':
-                tooltipEl.querySelector('.fitted-value').textContent = point.formattedValue;
-                break;
-            case 'Quality':
-                if (Number.isFinite(point.raw)) {
-                    qualityRow.hidden = false;
-                    tooltipEl.querySelector('.quality-value').textContent = point.formattedValue;
-                }
-                break;
-        }
-    });
-
-    // Show the tooltip
-    tooltipEl.style.opacity = 1;
-}
-
-/**
- * Hides the custom tooltip.
- * 
- * @param {Chart} chart - The Chart.js instance
- */
-function hideTooltip(chart) {
-    const tooltipEl = chart.canvas.parentNode.querySelector('.custom-tooltip');
-    if (tooltipEl) {
-        tooltipEl.style.opacity = 0;
-    }
-}
-
-/**
- * Calculates the resolution in Angstroms from a pixel-space index.
- * Uses the formula: resolution = (2 * length * pixelSize) / index
- * 
- * @param {number} index - The index in pixel space
- * @param {number} length - The total length of the data array
- * @returns {number} - The resolution in Angstroms
- */
-function calculateAngstromValue(index, length) {
-    const value = length * 2 / index * binnedPixelSize;
-    return parseFloat(value.toFixed(2));
-}
-
-/**
- * Gets or creates the custom tooltip element.
- * 
- * @param {Chart} chart - The Chart.js instance
- * @param {number} angstromValue - The resolution in Angstroms to display
- * @returns {HTMLElement} - The tooltip element
- */
-function getOrCreateTooltip(chart, angstromValue) {
-    let tooltipEl = chart.canvas.parentNode.querySelector('.custom-tooltip');
-
-    // Create tooltip structure if it doesn't exist
-    if (!tooltipEl) {
-        tooltipEl = document.createElement('div');
-        tooltipEl.className = 'custom-tooltip';
-
-        const textEl = document.createElement('div');
-        textEl.className = 'tooltip-title';
-        tooltipEl.appendChild(textEl);
-
-        const table = document.createElement('table');
-        tooltipEl.appendChild(table);
-
-        chart.canvas.parentNode.appendChild(tooltipEl);
-    }
-
-    tooltipEl.querySelector('.tooltip-title').textContent = `${angstromValue} Å`;
-    return tooltipEl;
-}
-
-/**
- * Updates the content of the tooltip with current data values.
- * 
- * @param {HTMLElement} tooltipEl - The tooltip element
- * @param {Object} tooltip - The Chart.js tooltip object
- */
-function updateTooltipContent(tooltipEl, tooltip) {
-    const tableBody = document.createElement('tbody');
-
-    tooltip.dataPoints.forEach((point, i) => {
-        const tr = document.createElement('tr');
-        const dataset = point.dataset;
-        const color = tooltip.labelColors[i];
-
-        // Label cell
-        const labelCell = document.createElement('td');
-        const bullet = document.createElement('span');
-        bullet.className = 'custom-tooltip-bullet';
-        bullet.style.background = color.backgroundColor;
-        bullet.style.borderColor = color.borderColor;
-        labelCell.appendChild(bullet);
-        labelCell.appendChild(document.createTextNode(dataset.label));
-
-        // Value cell
-        const valueCell = document.createElement('td');
-        valueCell.textContent = point.formattedValue;
-
-        // Normalized value cell
-        const normalizedCell = document.createElement('td');
-        const normalValue = dataset.label === 'Quality'
-            ? point.formattedValue
-            : calculateNormalizedValue(dataset.data, point.dataIndex);
-        normalizedCell.textContent = normalValue;
-
-        tr.append(labelCell, valueCell, normalizedCell);
-        tableBody.appendChild(tr);
-    });
-
-    const table = tooltipEl.querySelector('table');
-    table.replaceChildren(tableBody);
-}
-
-/**
- * Calculates a normalized value (0-1) for a data point.
- * 
- * @param {Array<number>} data - The complete data array
- * @param {number} currentIndex - The index of the current point
- * @returns {string} - The normalized value as a string with 5 decimal places
- */
-function calculateNormalizedValue(data, currentIndex) {
-    const min = Math.min(...data);
-    const max = Math.max(...data);
-    const current = data[currentIndex];
-    return ((current - min) / (max - min)).toFixed(5);
-}
-
-/**
- * Positions the tooltip element on the chart.
- * 
- * @param {HTMLElement} tooltipEl - The tooltip element
- * @param {Chart} chart - The Chart.js instance
- * @param {Object} tooltip - The Chart.js tooltip object
- */
-function positionTooltip(tooltipEl, chart, tooltip) {
-    const { offsetLeft: positionX, offsetTop: positionY } = chart.canvas;
-
-    tooltipEl.style.opacity = 1;
-    tooltipEl.style.left = positionX + tooltip.caretX + 'px';
-    tooltipEl.style.top = positionY + 'px';
-    tooltipEl.style.font = tooltip.options.bodyFont.string;
-    tooltipEl.style.padding = tooltip.options.padding + 'px';
-}
-
-/**
- * Destroys the chart and cleans up resources.
- * This should be called when the component is unmounted or when
- * creating a new chart to replace the existing one.
- */
-export function destroyChart() {
-    if (chart) {
-        chart.destroy();
-        chart = null;
-    }
+    const x = chart.scales.x.getPixelForValue(index);
+    const width = element.offsetWidth;
+    const left = x + width + 10 <= chart.width ? x + 10 : x - width - 10;
+    element.style.left = Math.max(0, left) + 'px';
 }
 
 // Spectrum drawing lives in a plain module so it can be tested without Chart.js.
