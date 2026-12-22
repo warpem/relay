@@ -153,7 +153,9 @@ public sealed partial class WarpSession
         if(s.FineTuneEvery<1)yield return Wrong(nameof(s.FineTuneEvery),"The fine-tuning interval must be positive.");
         if(s.Denoise&&!s.PretrainedDenoiser&&!string.IsNullOrWhiteSpace(s.DenoiserStart)&&!File.Exists(s.DenoiserStart))yield return Wrong(nameof(s.DenoiserStart),"The starting model for denoiser training does not exist.");
         if(s.DetectJunk&&s.JunkDistance<0)yield return Wrong(nameof(s.JunkDistance),"The distance from junk cannot be negative.");
-        if(s.Diameter<=0)yield return Wrong(nameof(s.Diameter),"The particle diameter must be positive.");
+        if(s.Diameter<=0)yield return Wrong(nameof(s.Diameter),"The outer diameter must be positive.");
+        else if(s.InnerDiameter<0||s.InnerDiameter>=s.Diameter)
+            yield return Wrong(nameof(s.InnerDiameter),"Use 0 for solid blobs or a positive inner diameter smaller than the outer diameter.");
         if(s.MinSeparation<=0)yield return Wrong(nameof(s.MinSeparation),"The minimum separation must be positive.");
         if(s.Box<2||s.Box%2!=0)yield return Wrong(nameof(s.Box),"The extraction box must be positive and even.");
         // Extraction normalizes each particle by the background outside its diameter; a box no wider leaves little or none.

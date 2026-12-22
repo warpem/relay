@@ -97,7 +97,7 @@ public abstract class WarpExportJob : LiveSessionExportJob
             var b = s.ParticleBounds;
             string power = b.MaxPower is { } maxPower ? $"{b.MinPower:0.###}–{maxPower:0.###}" : $"≥ {b.MinPower:0.###}";
             yield return $"Particles: picks with correlation {b.MinCorrelation:0.##}–{b.MaxCorrelation:0.##} and local power {power}, extracted in {s.Box} px boxes at {s.TargetPixelSize:0.###} Å/px" +
-                (s.RescaleParticles ? $" and rescaled to {s.RescaledBox} px at {s.ParticlePixelSize:0.###} Å/px" : "") + $"; particle diameter {s.Diameter:0} Å.";
+                (s.RescaleParticles ? $" and rescaled to {s.RescaledBox} px at {s.ParticlePixelSize:0.###} Å/px" : "") + $". Picking template: {WarpSessionText.PickingTemplate(s)}.";
         }
         var o = m.OpticsGroups;
         yield return !s.EpuOpticsGroups ? "Optics groups: one for all micrographs (EPU optics groups are off)."

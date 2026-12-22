@@ -19,7 +19,7 @@ public sealed class WarpExportCompilerTests
         string root = Path.Combine(Path.GetTempPath(), "warp session export " + Guid.NewGuid());
         Directory.CreateDirectory(root);
         using var manager = new LiveSessionManager<WarpSession, WarpSettings, WarpSessionSummary>(Log.Logger);
-        var session = Session(manager, root, new WarpSettings { OutputPath = root, Pixel = 1, TargetPixelSize = 2, ParticleBounds = new(.5, 1, 0, 10) }.In(path: root));
+        var session = Session(manager, root, new WarpSettings { OutputPath = root, Pixel = 1, TargetPixelSize = 2, InnerDiameter = 60, ParticleBounds = new(.5, 1, 0, 10) }.In(path: root));
         string processing = Path.Combine(root, "unique_movie name.eer");
         var metadata = new Movie(processing, root, [])
         {
@@ -92,6 +92,7 @@ public sealed class WarpExportCompilerTests
             Assert.Contains(log, line => line.StartsWith("Exported from Warp session J7") && line.Contains("1 particles from 1 accepted micrographs"));
             Assert.Contains(log, line => line.StartsWith("Accepted: movies marked Keep, or passing the filters (CTF fit 0–5 Å, CTF signal ≥ 5 σ"));
             Assert.Contains(log, line => line.StartsWith("Particles: picks with correlation 0.5–1 and local power 0–10"));
+            Assert.Contains(log, line => line.Contains("ring 140 Å outer, 60 Å inner"));
             Assert.Contains(log, line => line == "Wrote particles.star (1 particles), processed_items.json and movies.txt.");
             Assert.NotNull(export.Filters);
             // New bounds outdate the extraction: no particles to export until it is redone, and earlier exports stay as they were.

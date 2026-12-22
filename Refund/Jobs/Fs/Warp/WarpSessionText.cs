@@ -29,6 +29,10 @@ public static class WarpSessionText
     /// <summary>Changes when junk detection rewrites the mask; its key follows the average and JunkNet's revision.</summary>
     public static long MaskRevision(WarpMovie m) => unchecked(m.MotionRevision + (long)((m.Completed?.GetValueOrDefault("junk") ?? 0) * 0x9E3779B97F4A7C15UL));
 
+    public static string PickingTemplate(WarpSettings s) => s.InnerDiameter > 0
+        ? $"ring {s.Diameter:0.####} Å outer, {s.InnerDiameter:0.####} Å inner"
+        : $"Ø {s.Diameter:0.####} Å";
+
     public static string Denoiser(WarpSessionSummary session) =>
         !session.Denoise ? "Off"
         : session.Training ? $"Training {session.TrainingPercent}%"

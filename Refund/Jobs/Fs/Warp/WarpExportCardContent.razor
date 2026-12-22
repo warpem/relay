@@ -40,7 +40,7 @@ else
                 <b class="count">@m.ParticleCount.ToString("N0")</b><span class="what">particles</span>
                 <span>from @m.MovieCount.ToString("N0") micrographs</span>
                 <span>@m.Settings.ParticleBox px box, @m.Settings.ParticlePixelSize.ToString("0.###") Å/px</span>
-                <span>Ø @m.Settings.Diameter.ToString("0") Å</span>
+                <span>@WarpSessionText.PickingTemplate(m.Settings)</span>
             }
             else
             {

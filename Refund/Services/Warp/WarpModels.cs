@@ -42,6 +42,8 @@ public sealed record WarpSettings
     public decimal CtfMin {get;init;}=30;
     public decimal CtfMax {get;init;}=4;
     public decimal Diameter {get;init;}=140;
+    /// <summary>Hole diameter in Å for ring picking. Zero selects the solid blob template.</summary>
+    public decimal InnerDiameter {get;init;}
     public decimal MinSeparation {get;init;}=.8m;
     public bool PickingEnabled {get;init;}=true;
     /// <summary>The picks extraction keeps; picks outside are never extracted, so changing these redoes extraction only.</summary>

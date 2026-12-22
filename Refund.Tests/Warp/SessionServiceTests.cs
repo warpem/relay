@@ -904,6 +904,24 @@ public sealed partial class SessionServiceTests
         var pick=commands[Index(WorkerCommandNames.MicrographPickBlobs)];
         Assert.Equal(new Movie(movie.ProcessingPath).MaskPath,pick.Content[4]);Assert.Equal(10f,pick.Content[5]);
     }
+    [Fact]
+    public void RingDiameterPersistsAndOnlyRedoesPickingAndExtraction()
+    {
+        using var f=new Fixture();var movie=f.AddMovie();var solid=f.Session.Settings;
+        Assert.Equal(0,solid.InnerDiameter);
+        foreach(decimal inner in new[]{-1m,solid.Diameter,solid.Diameter+1})
+            Assert.Contains(WarpSession.SettingIssues(solid with{InnerDiameter=inner}),i=>i.Setting==nameof(WarpSettings.InnerDiameter)&&i.Blocks);
+        var ring=solid with{InnerDiameter=60};
+        Assert.Equal(["pick","extract"],WarpTestSettings.ImpactOf(f.Session,ring).Redone());
+        f.Session.Apply(ring);
+        Assert.Equal(WarpStage.Pick|WarpStage.Extract,movie.Stale);
+        f.Manager.Remove(f.Identity);
+        var restored=f.Manager.GetOrCreate(f.Identity);
+        Assert.Equal(60,restored.Settings.InnerDiameter);
+        Assert.Equal(WarpStage.Pick|WarpStage.Extract,restored.Movies[0].Stale);
+        restored.Apply(solid);
+        Assert.Equal(WarpStage.None,restored.Movies[0].Stale);
+    }
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -911,7 +929,7 @@ public sealed partial class SessionServiceTests
     {
         // Processed without denoising at 2 Å: the average was picked, at its pixel size. Then denoising is turned on, or the
         // target pixel size changes; the task makes a new micrograph, and must pick and extract it at its own pixel size.
-        using var f=new Fixture();f.Session.Apply(f.Session.Settings with{Denoise=false,TargetPixelSize=2,Diameter=80});
+        using var f=new Fixture();f.Session.Apply(f.Session.Settings with{Denoise=false,TargetPixelSize=2,Diameter=80,InnerDiameter=36});
         var movie=f.AddMovie();movie.ProcessingPath=Path.Combine(f.Root,"processing","x.eer");var metadata=new Movie(movie.ProcessingPath);
         movie.EnhancedPath=metadata.AveragePath;movie.EnhancedPixelSize=2;movie.ParticleStarPath=Path.Combine(metadata.AverageDir,"matching","x_blob.star");
         if(denoise)InstallModel(f.Session,f.Root,1);
@@ -920,7 +938,8 @@ public sealed partial class SessionServiceTests
         var commands=Assert.Single(f.PendingTasks()).Main;
         string micrograph=denoise?metadata.AverageDenoisedPath:metadata.AveragePath;float pixel=denoise?6:3;
         var pick=commands.Single(c=>c.Name==WorkerCommandNames.MicrographPickBlobs);
-        Assert.Equal(micrograph,pick.Content[0]);Assert.Equal(80/pixel/2,(float)pick.Content[1],4);Assert.Equal(80*.8f/pixel,(float)pick.Content[3],4);
+        Assert.Equal(micrograph,pick.Content[0]);Assert.Equal(80/pixel/2,(float)pick.Content[1],4);
+        Assert.Equal(denoise?3f:6f,pick.Content[2]);Assert.Equal(80*.8f/pixel,(float)pick.Content[3],4);
         var extract=commands.Single(c=>c.Name==WorkerCommandNames.MovieExportParticlesFromStar);
         Assert.Equal(Path.Combine(Path.GetDirectoryName(micrograph)!,"matching","x_blob.star"),extract.Content[2]);Assert.Equal(pixel,extract.Content[3]);
     }

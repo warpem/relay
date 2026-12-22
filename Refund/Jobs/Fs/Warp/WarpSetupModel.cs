@@ -226,7 +226,8 @@ public static class WarpSetupModel
             case WarpSetupPage.Denoising:
                 return !s.Denoise ? "off" : Join(s.PretrainedDenoiser ? "pretrained" : Leaf(s.DenoiserStart, "from scratch"), $"trains on {Count(s.TrainCount, "movie")}");
             case WarpSetupPage.Picking:
-                return !s.PickingEnabled ? "off" : Join($"{N(s.Diameter)} Å", $"box {s.Box} px" + (s.RescaleParticles ? $" → {s.RescaledBox}" : ""));
+                return !s.PickingEnabled ? "off" : Join(WarpSessionText.PickingTemplate(s),
+                    $"box {s.Box} px" + (s.RescaleParticles ? $" → {s.RescaledBox}" : ""));
             case WarpSetupPage.Workers:
                 return context.Queue == null ? "no queue" : Join(context.Queue, Count(context.Workers, "worker"));
             case WarpSetupPage.History:

@@ -94,6 +94,8 @@ public sealed partial class WarpSession
                 Erasure=ErasesJunk(s)?StageKey.Fingerprint(new{junk,global::Warp.MovieDenoising.JunkRevision}):0UL});
         // Picks near junk are dropped.
         ulong pick=StageKey.Fingerprint(new{denoise,s.Diameter,s.MinSeparation,global::Warp.Tools.BlobPicker.Revision,junk,JunkDistance=s.DetectJunk?s.JunkDistance:0});
+        // Keep the saved key for solid blobs so existing sessions can reuse their picks.
+        if(s.InnerDiameter>0)pick=StageKey.Fingerprint(new{pick,s.InnerDiameter});
         // Extraction keeps only the picks within the score bounds, so new bounds redo extraction but not picking.
         ulong extract=StageKey.Fingerprint(new{raw,motion,ctf=fit,pick,s.Box,s.TotalDose,s.SkipFirst,s.SkipLast,s.ParticleBounds,global::Warp.Tools.PickSelection.Revision,
             s.RescaleParticles,RescaledBox=s.RescaleParticles?s.RescaledBox:0});
@@ -601,7 +603,8 @@ public sealed partial class WarpSession
                 // The micrograph the settings make, at its pixel size: a task that makes it anew (denoising again, averaging at
                 // another pixel size) picks the new one, while the movie records the old one until the task finishes.
                 var metadata=new Movie(m.ProcessingPath);string enhanced=EnhancedPath(metadata);decimal pixel=(decimal)EnhancedPixelSize;
-                commands.Add(WorkerCommands.MicrographPickBlobs(enhanced,(float)(Settings.Diameter/pixel/2),0,(float)(Settings.Diameter*Settings.MinSeparation/pixel),
+                commands.Add(WorkerCommands.MicrographPickBlobs(enhanced,(float)(Settings.Diameter/pixel/2),(float)(Settings.InnerDiameter/pixel/2),
+                    (float)(Settings.Diameter*Settings.MinSeparation/pixel),
                     Settings.DetectJunk?metadata.MaskPath:null,Settings.DetectJunk?(float)(Settings.JunkDistance/pixel):0));break;
             }
             case "extract":commands.Add(load);var particle=options.GetProcessingParticleExport();particle.Suffix="_warp";particle.BoxSize=Settings.Box;particle.BoxSizeResample=Settings.RescaleParticles?Settings.RescaledBox:-1;particle.BinTimes=Settings.BinTimes;var bounds=Settings.ParticleBounds;

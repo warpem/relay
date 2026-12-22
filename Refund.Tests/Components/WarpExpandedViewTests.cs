@@ -58,6 +58,20 @@ public sealed class WarpExpandedViewTests
         Assert.False(start.Disabled, start.Title);
     }
 
+    [Fact]
+    public async Task PickingSetupShowsTheRingWidthAndAppliesTheHoleDiameter()
+    {
+        await using var h = await Harness.CreateAsync();
+        await h.OpenAsync();
+        await h.OpenSetupAsync(WarpSetupPage.Picking);
+        string html = await h.HtmlAsync();
+        Assert.Contains("id=\"setting-InnerDiameter-row\"", html);
+        await h.CallAsync(h.Setup!, "Edit", nameof(WarpSettings.InnerDiameter), 60m);
+        Assert.Contains("Ring width 40", await h.HtmlAsync());
+        await h.Manager.ApplyWarpDraft(h.User, h.Job, h.Session.Setup.DraftVersion);
+        Assert.Equal(60m, h.Job.Settings.InnerDiameter);
+    }
+
     // Score bounds apply at once, also while processing runs; they never wait for a stop.
     [Fact]
     public async Task ParticleBoundsApplyWhileProcessingRuns()

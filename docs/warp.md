@@ -12,6 +12,10 @@ The canonical job directory survives resumable local preparation. Attempt-specif
 
 The processing graph includes motion correction, aligned averages and independent halves, CTF, deconvolution, denoising, blob picking and extraction. Currently needed motion/average/CTF stages are bundled into one disk task with one raw movie load; CTF-on-average reads only the generated average afterward. Each stage retains its own completion fingerprint. Training is its own GPU task once the configured sample is available. Models have distinct file names, so workers can reuse a loaded model across movies and switch after successful training. Enhancement is independent of picking. Particle scores are Pearson correlation and local variance from the shared Warp blob picker.
 
+## Ring picking
+
+In **Setup → Picking & extraction**, set **Outer diameter** to the particle diameter and **Inner diameter** to the diameter of the hole, both in Å. Zero selects solid blobs. A positive inner diameter smaller than the outer diameter selects dark rings. Relay converts both diameters to radii at the pixel size of the average or denoised micrograph used for picking. Separation, junk clearance and extraction use the outer diameter. Changing only the inner diameter repeats picking and extraction.
+
 ## Exports
 
 Export micrographs/particles captures the current available selection and creates a normal local Relay export job with a `MicrographSet` or `ParticleSet` output port. It does not depend on the live session finishing. Particle bounds are applied to individual scores during export; micrograph filters and explicit Keep/Exclude decisions also apply.

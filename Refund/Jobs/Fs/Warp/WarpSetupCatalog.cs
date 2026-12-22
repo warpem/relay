@@ -113,7 +113,10 @@ public static class WarpSetupCatalog
             Help: "Fill the junk with matched noise before deconvolving, and put it back afterwards."),
 
         new("PickingEnabled", WarpSetupPage.Picking, "", "Blob picking", WarpSetupControl.Switch, Help: "Pick particles and extract them from the movies."),
-        new("Diameter", WarpSetupPage.Picking, "Picking", "Particle diameter", WarpSetupControl.Decimal, "Å", Min: 1, Max: 10000),
+        new("Diameter", WarpSetupPage.Picking, "Picking", "Outer diameter", WarpSetupControl.Decimal, "Å", Min: 1, Max: 10000),
+        new("InnerDiameter", WarpSetupPage.Picking, "Picking", "Inner diameter", WarpSetupControl.Decimal, "Å", Max: 10000,
+            Note: s => s.InnerDiameter == 0 ? "Set a positive diameter to pick rings" :
+                s.InnerDiameter > 0 && s.InnerDiameter < s.Diameter ? $"Ring width {Number((s.Diameter - s.InnerDiameter) / 2)} Å" : null),
         new("MinSeparation", WarpSetupPage.Picking, "Picking", "Minimum separation", WarpSetupControl.Decimal, "× diameter", Min: .1, Max: 5, Step: .05,
             Note: s => $"{s.Diameter * s.MinSeparation:0} Å between particle centers"),
         new("JunkDistance", WarpSetupPage.Picking, "Picking", "Distance from junk", WarpSetupControl.Decimal, "Å", Max: 10000, Step: 10, Shown: s => s.DetectJunk,
