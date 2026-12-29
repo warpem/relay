@@ -196,7 +196,11 @@ public partial class JobEditor : ComponentBase, IDisposable
     private Task HandleJobUpdated(ReadOnlyJob job) => InvokeAsync(() =>
     {
         if (job == null || _job != job || Editor.CurrentJob != job) return;
-        _validationErrors = _job.ValidateInputs();
+        _wiredSubJobs = null;
+        // Settings that follow the inputs (e.g. the class count of supervised classification) are only
+        // known for a blueprint once it is connected like an instance's sub-job.
+        var validated = IsBuilderMode ? WiredSubJobs?.GetValueOrDefault(_job.Id) ?? _job : _job;
+        _validationErrors = validated.ValidateInputs();
         _portValidationErrors = _job.ValidatePortInputs();
 
         // In builder mode, clear port validation errors for ports with internal or external connections
@@ -424,8 +428,69 @@ public partial class JobEditor : ComponentBase, IDisposable
     private ReadOnlyPortOut GetExternalSourcePort(int jobId, string portName) =>
         Session.Space?.FindJob(jobId)?.PortsOut.GetValueOrDefault(portName);
 
+    // Blueprints are unconnected; their wired copies report what an instance's sub-jobs would output,
+    // e.g. a class count that follows upstream class selections.
     private ReadOnlyPortOut GetInternalSourcePort(int jobId, string portName) =>
-        Session.FactoryDefinition?.SubJobs.FirstOrDefault(job => job.Id == jobId)?.PortsOut.GetValueOrDefault(portName);
+        WiredSubJobs?.GetValueOrDefault(jobId)?.PortsOut.GetValueOrDefault(portName);
+
+    private IReadOnlyDictionary<int, ReadOnlyJob> _wiredSubJobs;
+
+    private IReadOnlyDictionary<int, ReadOnlyJob> WiredSubJobs =>
+        _wiredSubJobs ??= Session.FactoryDefinition?.CreateWiredPreview(Session.Space);
+
+    private ClassSelection GetInternalSelection(string portName, int sourceJobId, string sourcePortName)
+    {
+        string source = $"{sourceJobId}.{sourcePortName}", target = $"{_job?.Id}.{portName}";
+        return Session.FactoryDefinition?.InternalEdges
+            .FirstOrDefault(e => e.Source == source && e.Target == target).ClassSelection;
+    }
+
+    private ClassSelection GetExternalSelection(string portName, int externalJobId, string externalPort) =>
+        Session.FactoryDefinition?.ExternalEdges.FirstOrDefault(e =>
+            e.SubJobId == _job?.Id && e.SubJobPort == portName &&
+            e.ExternalJobId == externalJobId && e.ExternalPort == externalPort).ClassSelection;
+
+    private async Task HandleInternalSelectionChanged(
+        (string portName, int sourceJobId, string sourcePortName, ClassSelection selection) args)
+    {
+        var def = Session.FactoryDefinition;
+        if (def == null || _job == null) return;
+        string source = $"{args.sourceJobId}.{args.sourcePortName}", target = $"{_job.Id}.{args.portName}";
+        try
+        {
+            await DataManager.UpdateFactoryDefinition(Session.User, Session.Space, def, d =>
+            {
+                int index = d.InternalEdges.FindIndex(e => e.Source == source && e.Target == target);
+                if (index >= 0)
+                    d.InternalEdges[index] = d.InternalEdges[index] with { ClassSelection = args.selection };
+            });
+        }
+        catch (Exception exc)
+        {
+            _ = ToastService.ShowErrorToastAsync($"Couldn't change the class selection: {exc.Message}");
+        }
+    }
+
+    private async Task HandleExternalSelectionChanged(
+        (string portName, int externalJobId, string externalPort, ClassSelection selection) args)
+    {
+        var def = Session.FactoryDefinition;
+        if (def == null || _job == null) return;
+        try
+        {
+            await DataManager.UpdateFactoryDefinition(Session.User, Session.Space, def, d =>
+            {
+                int index = d.ExternalEdges.FindIndex(e => e.SubJobId == _job.Id && e.SubJobPort == args.portName &&
+                                                           e.ExternalJobId == args.externalJobId && e.ExternalPort == args.externalPort);
+                if (index >= 0)
+                    d.ExternalEdges[index] = d.ExternalEdges[index] with { ClassSelection = args.selection };
+            });
+        }
+        catch (Exception exc)
+        {
+            _ = ToastService.ShowErrorToastAsync($"Couldn't change the class selection: {exc.Message}");
+        }
+    }
 
     /// <summary>
     /// Returns internal edge connections targeting a specific port on the current sub-job.

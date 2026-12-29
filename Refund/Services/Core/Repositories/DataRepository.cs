@@ -647,7 +647,7 @@ public class DataRepository : IDisposable
         // Also copy all input port connections
         foreach (var port in original.PortsIn)
             foreach (var edge in port.Value.Edges)
-                CreateEdge(space, edge.Source, clone.PortsIn[port.Key]);
+                CreateEdge(space, edge.Source, clone.PortsIn[port.Key], edge.ClassSelection);
         
         _logger.Information("Cloned job {OriginalJobId} to new job {CloneJobId} in space {SpaceId} by user {UserId}", original.Id, clone.Id, space.Id, user.Id);
         return clone;
@@ -667,7 +667,7 @@ public class DataRepository : IDisposable
     /// <returns>The newly created edge</returns>
     /// <exception cref="ArgumentNullException">Thrown if space, from, or to is null</exception>
     /// <exception cref="Exception">Thrown if the source isn't an output port or target isn't an input port</exception>
-    public Edge CreateEdge(Space space, Port from, Port to)
+    public Edge CreateEdge(Space space, Port from, Port to, ClassSelection classSelection = null)
     {
         if (space == null) throw new ArgumentNullException(nameof(space));
         if (from == null) throw new ArgumentNullException(nameof(from));
@@ -682,6 +682,7 @@ public class DataRepository : IDisposable
                 throw new Exception($"Target Job {to.Job.Id} doesn't have an input port named {to.Name}");
 
             var edge = space.CreateEdge(fromPort, toPort);
+            edge.ClassSelection = classSelection;
             _pendingUpdateSpaces.Add(space);
 
             _logger.Debug("Created edge {EdgeId} connecting job {SourceJobId} to job {TargetJobId} in space {SpaceId}", edge.Id, from.Job.Id, to.Job.Id, space.Id);

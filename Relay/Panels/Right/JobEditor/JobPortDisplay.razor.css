@@ -13,6 +13,7 @@
 }
 
 .right-panel-port-connection {
+    align-self: stretch;
     font-size: 10pt;
     font-weight: 500;
 }

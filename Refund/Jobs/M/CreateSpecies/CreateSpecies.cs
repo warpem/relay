@@ -227,6 +227,7 @@ public class CreateSpecies : WarpToolsJob, IClusterJob
     {
         var portInPopulation = new PortIn(this, typeof(MPopulation), PortInPopulation, "Population", 1, 1);
         var portInMap = new PortIn(this, typeof(MapList), PortInMap, "Half-maps", 1, 1);
+        portInMap.SingleClassDelegate = _ => true;
         var portInMask = new PortIn(this, typeof(Mask), PortInMask, "Mask", 1, 1);
         var portInParticles = new PortIn(this, typeof(ParticleSet), PortInParticles, "Particles", 1, 1);
         

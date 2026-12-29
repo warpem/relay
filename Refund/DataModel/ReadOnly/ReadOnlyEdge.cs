@@ -43,6 +43,12 @@ public sealed class ReadOnlyEdge
     /// The target port belongs to the job that consumes data.
     /// </summary>
     public ReadOnlyPortIn Target => _edge.Target?.AsReadOnly();
+
+    public ClassSelection ClassSelection => _edge.ClassSelection;
+
+    public Resource GetResource(int iteration = -1) => _edge.GetResource(iteration);
+
+    public List<int> SelectedClassIds() => _edge.SelectedClassIds();
     
     /// <summary>
     /// Converts this edge to a JSON representation.

@@ -722,6 +722,7 @@ public class Refine3D : RelionJob, IClusterJob, IPooledJob, IPoolStatus
     {
         var portInParticles = new PortIn(this, typeof(ParticleSet), PortInParticles, "Particles", 1, int.MaxValue);
         var portInMap = new PortIn(this, typeof(MapList), PortInReference, "Reference", 1, 1);
+        portInMap.SingleClassDelegate = _ => true;
         var portInMask = new PortIn(this, typeof(Mask), PortInMask, "Mask", 0, 1);
 
         PortsIn = new(new Dictionary<string, PortIn>
@@ -825,7 +826,7 @@ public class Refine3D : RelionJob, IClusterJob, IPooledJob, IPoolStatus
 
         if (PortsIn["Mask"].Edges.Count > 0)
         {
-            var mask = PortsIn["Mask"].Edges.First().Source.GetResource() as Mask;
+            var mask = PortsIn["Mask"].Edges.First().GetResource() as Mask;
             result["solvent_mask"] = Space.GetRelativePath(mask.MaskVolumePath);
             result.TryAdd("solvent_correct_fsc", "");
         }

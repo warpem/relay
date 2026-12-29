@@ -9,7 +9,9 @@ public record JobDto(int Id, string Alias, string TypeName, string Status);
 public record JobParamDto(string Name, object? Value, bool Advanced);
 
 /// <summary>The job/port on the other end of an edge.</summary>
-public record JobConnectionDto(int JobId, string PortName);
+/// <param name="SelectedClasses">For inputs from multi-class sources: the class IDs the job receives, repeated as
+/// often as selected. Null when the source carries no classes or they are not known yet.</param>
+public record JobConnectionDto(int JobId, string PortName, IReadOnlyList<int>? SelectedClasses = null);
 
 /// <summary>A job port and the ports it is connected to (upstream for inputs, downstream for outputs).</summary>
 public record JobPortDto(string Name, string ResourceType, IReadOnlyList<JobConnectionDto> ConnectedTo);

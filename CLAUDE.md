@@ -33,7 +33,12 @@ Relay is a platform for cryo-EM data processing workflows with these key compone
 
 #### Edge (`/Refund/DataModel/Edge.cs`)
 - Connects `PortOut` to `PortIn`
-- Properties: `Id`, `Source`, `Target`, `Space`
+- Properties: `Id`, `Source`, `Target`, `Space`, `ClassSelection`
+- Consumers read inputs through `edge.GetResource()` (or `PortIn.GetSingleResource`), never
+  `edge.Source.GetResource()`: the edge applies its class selection (per-class map counts, or
+  included particle classes staged by `ClassSelectionInputs`). Class lists come from
+  `PortOut.GetClassIds()`, which multi-class producers make path-free via `ClassIdsDelegate` /
+  `ClassMaps`; single-map inputs set `PortIn.SingleClassDelegate`.
 
 #### Space (`/Refund/DataModel/Space.cs`)
 - Properties: `Id`, `Project`, `RootDirectory`, `Jobs`, `Edges`, `Views`

@@ -322,8 +322,8 @@ public class Class2DSelect : Job, ILocalJob
                     throw new Exception("Parent job is not a 2D classification job");
                 
                 // Get input resources
-                ParticleSet ResourceParticles = (ParticleSet)PortsIn["Particles"].Edges[0].Source.GetResource();
-                TemplateSet ResourceTemplates = (TemplateSet)PortsIn["Templates"].Edges[0].Source.GetResource();
+                ParticleSet ResourceParticles = (ParticleSet)PortsIn["Particles"].Edges[0].GetResource();
+                TemplateSet ResourceTemplates = (TemplateSet)PortsIn["Templates"].Edges[0].GetResource();
                 
                 logger.WriteLine($"Performing 2D class selection from job {ParentJob.AliasOrId}");
 

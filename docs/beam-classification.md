@@ -8,9 +8,10 @@ as Beam refinement.
 - **Unsupervised:** connect one reference map and choose the class count (default
   four). Beam replicates the reference and bootstraps a balanced partition.
 - **Supervised:** connect multiple reference maps or map collections. Every map
-  becomes one class, and Relay calculates the class count. At least two maps
-  are required. Paired half-maps take precedence over an average; average-only
-  maps seed both halves. Relay stages two reference-list STAR files.
+  the connections select becomes one class, and Relay calculates the class count.
+  At least two maps are required. Paired half-maps take precedence over an
+  average; average-only maps seed both halves. Relay stages two reference-list
+  STAR files.
 
 Both modes accept ordinary images or raw particle tilt stacks. Tilt stacks
 require a connected Warp tilt-series metadata resource. Outputs include
@@ -35,3 +36,23 @@ independently refine selected particles for a final resolution estimate.
 
 This integration requires Beam's classification iteration headings and
 `run_itNNN_classCCC_projection_directions.npy` exports for tilt stacks.
+
+## Choosing classes at the input
+
+A connection from a multi-class output (Beam or RELION 3D classes, initial
+models, PCA selection references, or their particles) lists the source's classes
+under the connection in the job editor, the factory builder and the factory
+instance editor. Map inputs take a count per class: 0 leaves the class out, and
+counts above 1 repeat its map, for example to seed supervised classification
+with several copies of one state. Inputs that read one map, such as refinement
+or unsupervised classification, take exactly one class. Particle inputs include
+or exclude each class by its `rlnClassNumber`; Relay writes the remaining
+particles to `inputs/edges/<edge>/` in the receiving job's folder while staging.
+
+Classes are identified by number, and classes that a selection does not list
+arrive once. The class list is read from the source's current settings, so it
+is available before the source runs and follows reconfiguration anywhere
+upstream; a selection that no longer fits blocks queueing and staging. Finished
+classification and initial-model runs render a z-projection miniature of each
+final class for the selector; earlier runs show class numbers only. Selecting
+from an intermediate iteration still uses the expanded view's selection job.

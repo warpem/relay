@@ -33,6 +33,19 @@ namespace Refund.JobResources
             ItemCount = Maps.Count;
         }
 
+        /// <summary>One-based class ID of the map at an index; maps without one are numbered by position.</summary>
+        public int ClassIdAt(int index) => Maps[index].ClassId ?? index + 1;
+
+        public IReadOnlyList<int> ClassIds => Enumerable.Range(0, Maps.Count).Select(ClassIdAt).ToList();
+
+        /// <summary>
+        /// The maps a selection includes, each repeated as often as selected. The model file
+        /// describes every class of the source, so the selection carries none.
+        /// </summary>
+        public MapList Select(ClassSelection selection) => new(Enumerable.Range(0, Maps.Count)
+            .SelectMany(i => Enumerable.Repeat(Maps[i], selection.CountFor(ClassIdAt(i))))
+            .ToList());
+
         /// <summary>
         /// Returns a collection of all downloadable resources from all maps in the collection.
         /// </summary>

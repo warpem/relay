@@ -143,6 +143,7 @@ public sealed class RelayExecutionOperations : IExecutionOperations
             await job.WriteToLifecycleLog("Finalizing job");
             job.FinalizeRun((updatedJob, action) =>
                 _updateJob(updatedJob, action).GetAwaiter().GetResult());
+            await RenderClassPreviewsAsync(job, cancellationToken);
             await SaveOutputItemCountsAsync(job, cancellationToken);
             await job.WriteToLifecycleLog("Job finalization finished");
             return;
@@ -159,7 +160,10 @@ public sealed class RelayExecutionOperations : IExecutionOperations
         }
 
         if (outcome == ExecutionOutcome.Succeeded)
+        {
+            await RenderClassPreviewsAsync(job, cancellationToken);
             await SaveOutputItemCountsAsync(job, cancellationToken);
+        }
 
         await job.WriteToLifecycleLog(outcome switch
         {
@@ -168,6 +172,21 @@ public sealed class RelayExecutionOperations : IExecutionOperations
             ExecutionOutcome.Interrupted => "Job interrupted",
             _ => "Job failed"
         });
+    }
+
+    // Miniatures only help class selection; a rendering failure must not fail the run.
+    private static async Task RenderClassPreviewsAsync(Job job, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await Task.Run(() => job.RenderClassPreviews(cancellationToken), cancellationToken);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            Log.ForContext<RelayExecutionOperations>().Warning(exception,
+                "Could not render class previews for job {JobId}", job.Id);
+            await job.WriteToLifecycleLog($"Class previews could not be rendered: {exception.Message}");
+        }
     }
 
     private async Task SaveOutputItemCountsAsync(Job job, CancellationToken cancellationToken)

@@ -201,7 +201,7 @@ public class ImportDataSetTs : WarpToolsJob, IClusterJob
     /// <returns>A dictionary of command arguments to be passed to the Warp program.</returns>
     public override Dictionary<string, string> ComposeCommandArguments()
     {
-        var micrographSet = PortsIn["Micrographs"].Edges.First().Source.GetResource() as MicrographSet;
+        var micrographSet = PortsIn["Micrographs"].Edges.First().GetResource() as MicrographSet;
 
         var result = base.ComposeCommandArguments();
 

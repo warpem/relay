@@ -77,6 +77,7 @@ public class PeakAlign : WarpToolsJobGpu, IClusterJob
         var portInDataSetTs = new PortIn(this, typeof(TiltSeriesSet), PortInDataSetTs, "Aligned tilt-series", 1, 1);
         var portInParticlePositions = new PortIn(this, typeof(ParticleSet), PortInParticlePositions, "Particle positions", 1, 1);
         var portInTemplate = new PortIn(this, typeof(MapList), PortInTemplate, "Template volume", 1, 1);
+        portInTemplate.SingleClassDelegate = _ => true;
 
         PortsIn = new(new Dictionary<string, PortIn>
         {

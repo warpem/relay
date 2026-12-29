@@ -191,6 +191,18 @@ public partial class FactoryEditor : ComponentBase, IDisposable
         }
     }
 
+    private async Task HandleEdgeSelectionChanged(ReadOnlyEdge edge, ClassSelection selection)
+    {
+        try
+        {
+            await DataManager.UpdateEdgeClassSelection(edge, selection);
+        }
+        catch (Exception exc)
+        {
+            _ = ToastService.ShowErrorToastAsync($"Couldn't change the class selection: {exc.Message}");
+        }
+    }
+
     /// <summary>
     /// Checks if the factory instance can be queued (has at least one sub-job in Building status).
     /// </summary>

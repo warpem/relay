@@ -277,10 +277,10 @@ public class Class3DSelect : Job, ILocalJob
 
         var sourceMaps = PortsIn["Maps"].GetSingleResource<MapList>(SelectedIteration);
         foreach (int c in SelectedClasses)
-            maps.Add(new Map(half1VolumePath: sourceMaps?.Maps[c - 1].Half1VolumePath,
-                             half2VolumePath: sourceMaps?.Maps[c - 1].Half2VolumePath,
+            maps.Add(new Map(half1VolumePath: SourceMap(sourceMaps, c)?.Half1VolumePath,
+                             half2VolumePath: SourceMap(sourceMaps, c)?.Half2VolumePath,
                              averageVolumePath: ResSelectedClassFile(c),
-                             classId: sourceMaps?.Maps[c - 1].ClassId ?? c,
+                             classId: SourceMap(sourceMaps, c)?.ClassId ?? c,
                              visualizationPaths: new()
                              {
                                  { Map.VisTypes.OrthoSlices, VisFilteredSlices(c) },
@@ -292,6 +292,14 @@ public class Class3DSelect : Job, ILocalJob
                              isAbsoluteScale: true));
 
         return new MapList(maps);
+    }
+
+    /// <summary>The source map of a selected class, by its class ID rather than its position.</summary>
+    private static Map SourceMap(MapList maps, int classId)
+    {
+        if (maps == null) return null;
+        int index = maps.ClassIds.ToList().IndexOf(classId);
+        return index >= 0 ? maps.Maps[index] : null;
     }
 
     #endregion
@@ -324,7 +332,8 @@ public class Class3DSelect : Job, ILocalJob
                 ParticleSet resourceParticles = PortsIn[PortInParticles].GetSingleResource<ParticleSet>(SelectedIteration);
                 MapList resourceClasses = PortsIn[PortInMaps].GetSingleResource<MapList>(SelectedIteration);
                 
-                Map[] selectedMaps = SelectedClasses.Select(c => resourceClasses.Maps[c - 1]).ToArray();
+                Map[] selectedMaps = SelectedClasses.Select(c => SourceMap(resourceClasses, c)
+                    ?? throw new InvalidDataException($"The input has no class {c}.")).ToArray();
                 
                 logger.WriteLine($"Performing 3D class selection from job {parentJob.AliasOrId}");
 

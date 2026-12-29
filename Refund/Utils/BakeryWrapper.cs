@@ -125,6 +125,14 @@ public static class BakeryWrapper
     }
 
     /// <summary>
+    /// Square z-projection miniature of a map, with the same contrast and zoom as job cards.
+    /// Class selectors show these beside each class.
+    /// </summary>
+    public static void MapPreview(string volumeFile, string outputFile, int sizePx = 160) =>
+        RunArguments(["map-preview", "--volume-file", volumeFile, "--output-file", outputFile,
+            "--size-px", sizePx.ToString(System.Globalization.CultureInfo.InvariantCulture)]);
+
+    /// <summary>
     /// Creates an orthoslice atlas visualization from a 3D density map.
     /// </summary>
     /// <param name="volumeFile">Path to the input 3D volume file (typically in MRC format).</param>

@@ -815,6 +815,8 @@ public class Class3D : RelionJob, IClusterJob, IPooledJob, IPoolStatus
         // Initialize input ports
         var portInParticles = new PortIn(this, typeof(ParticleSet), PortInParticles, "Particles", 1, int.MaxValue);
         var portInMaps = new PortIn(this, typeof(MapList), PortInMaps, "Reference", 1, 1);
+        // Unsupervised classification replicates one reference; the supervised variant takes one per class.
+        portInMaps.SingleClassDelegate = job => job is not Class3DSupervised;
         var portInMask = new PortIn(this, typeof(Mask), PortInMask, "Mask", 0, 1);
 
         PortsIn = new(new Dictionary<string, PortIn>
@@ -837,6 +839,9 @@ public class Class3D : RelionJob, IClusterJob, IPooledJob, IPoolStatus
             [portOutMask.Name] = portOutMask,
             [portOutOptimizer.Name] = portOutOptimizer
         });
+
+        portOutMaps.ClassIdsDelegate = () => Enumerable.Range(1, NClasses).ToList();
+        portOutParticles.ClassMaps = portOutMaps;
     }
 
     /// <summary>
@@ -878,6 +883,8 @@ public class Class3D : RelionJob, IClusterJob, IPooledJob, IPoolStatus
     /// <returns>A MapList containing the 3D reconstructions for each class with visualization paths</returns>
     protected MapList GetClassesResource(int iter)
     {
+        // Class previews are rendered from the final maps only.
+        bool final = iter == -1;
         // Use the latest available iteration if not specified
         if (iter == -1)
             iter = VisAvailableIteration;
@@ -899,6 +906,10 @@ public class Class3D : RelionJob, IClusterJob, IPooledJob, IPoolStatus
                                  { Map.VisTypes.FourierSampling, VisFourierSampling(iter, c) },
                                  { Map.VisTypes.Statistics, VisClassStats(iter) }
                              }));
+
+        if (final)
+            for (int c = 1; c <= Maps.Count; c++)
+                Maps[c - 1] = Maps[c - 1].WithVisualization(Map.VisTypes.Projections, ClassPreviewPath(c));
 
         // Return the MapList with all classes and the path to the model metadata
         return new MapList(Maps, ResModelStarFile(iter));
@@ -1031,7 +1042,7 @@ public class Class3D : RelionJob, IClusterJob, IPooledJob, IPoolStatus
         // Add optional mask if provided
         if (PortsIn[PortInMask].Edges.Count > 0)
         {
-            var mask = PortsIn[PortInMask].Edges.First().Source.GetResource() as Mask;
+            var mask = PortsIn[PortInMask].Edges.First().GetResource() as Mask;
             if (!string.IsNullOrWhiteSpace(mask?.MaskVolumePath))
                 result["solvent_mask"] = Space.GetRelativePath(mask.MaskVolumePath);
             else

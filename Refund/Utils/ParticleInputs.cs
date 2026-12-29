@@ -73,7 +73,7 @@ public static class ParticleInputs
     }
 
     public static List<(string Label, ParticleSet Resource)> Sources(PortIn port) => port.Edges
-        .Select(e => ($"J{e.Source.Job.Id} → {e.Source.Alias}", TryDescribe(() => e.Source.GetResource()))).ToList();
+        .Select(e => ($"J{e.Source.Job.Id} → {e.Source.Alias}", TryDescribe(() => e.GetResource()))).ToList();
 
     public static ParticleSet Describe(PortIn port)
     {

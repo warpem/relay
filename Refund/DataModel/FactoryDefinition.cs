@@ -58,6 +58,52 @@ public class FactoryDefinition : RelayBase
         CardLayout = Utils.FolderLayoutComputer.ComputeCardLayoutForDefinition(definition, CardLayout);
     }
 
+    /// <summary>
+    /// Copies of the sub-job blueprints, connected as an instance would be, so that the builder can
+    /// read what each input receives (e.g. a class list that depends on upstream selections). The
+    /// blueprints stay unconnected, and external jobs gain no edges.
+    /// </summary>
+    public IReadOnlyDictionary<int, ReadOnlyJob> CreateWiredPreview(Func<int, Job> findExternalJob)
+    {
+        var users = new ReadOnlyCollection<User>([]);
+        var copies = SubJobs.ToDictionary(job => job.Id, job =>
+        {
+            JsonNode node = new JsonObject();
+            Job.WritePolymorphicJson(node, job);
+            return Job.CreateFromPolymorphicJson(node, null, users, isBlueprint: true);
+        });
+
+        foreach (var edge in InternalEdges)
+        {
+            if (ParsePortReference(edge.Source) is not (int sourceId, string sourcePort) ||
+                ParsePortReference(edge.Target) is not (int targetId, string targetPort) ||
+                !copies.TryGetValue(sourceId, out var source) || !copies.TryGetValue(targetId, out var target) ||
+                !source.PortsOut.TryGetValue(sourcePort, out var output) || !target.PortsIn.TryGetValue(targetPort, out var input))
+                continue;
+            var wired = new Edge { Source = output, Target = input, ClassSelection = edge.ClassSelection };
+            output.Edges.Add(wired);
+            input.Edges.Add(wired);
+        }
+
+        foreach (var edge in ExternalEdges)
+        {
+            var external = findExternalJob(edge.ExternalJobId);
+            if (external == null || !copies.TryGetValue(edge.SubJobId, out var target) ||
+                !external.PortsOut.TryGetValue(edge.ExternalPort, out var output) ||
+                !target.PortsIn.TryGetValue(edge.SubJobPort, out var input))
+                continue;
+            input.Edges.Add(new Edge { Source = output, Target = input, ClassSelection = edge.ClassSelection });
+        }
+
+        return copies.ToDictionary(p => p.Key, p => p.Value.AsReadOnly());
+    }
+
+    private static (int JobId, string Port)? ParsePortReference(string reference)
+    {
+        int dot = reference.IndexOf('.');
+        return dot > 0 && int.TryParse(reference[..dot], out int id) ? (id, reference[(dot + 1)..]) : null;
+    }
+
     public ReadOnlyFactoryDefinition AsReadOnly()
     {
         return ReadOnlyCache.GetValue(this, d => new ReadOnlyFactoryDefinition(d));

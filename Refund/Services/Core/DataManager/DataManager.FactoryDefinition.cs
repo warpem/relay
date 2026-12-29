@@ -284,7 +284,8 @@ public partial class DataManager
                         // Internal edge
                         def.InternalEdges.Add(new FactoryEdge(
                             $"{realIdToBlueprintId[sourceJobId]}.{edge.Source.Name}",
-                            $"{realIdToBlueprintId[targetJobId]}.{edge.Target.Name}"));
+                            $"{realIdToBlueprintId[targetJobId]}.{edge.Target.Name}",
+                            edge.ClassSelection));
                     }
                 }
 
@@ -304,7 +305,8 @@ public partial class DataManager
                                     realIdToBlueprintId[roJob.Id],
                                     portIn.Name,
                                     edge.Source.Job.Id,
-                                    edge.Source.Name));
+                                    edge.Source.Name,
+                                    edge.ClassSelection));
                             }
                         }
                     }

@@ -1,7 +1,9 @@
 using Microsoft.AspNetCore.Components;
 using Microsoft.FluentUI.AspNetCore.Components;
+using Refund.DataModel;
 using Refund.DataModel.ReadOnly;
 using Refund.JobResources;
+using Refund.Services;
 using Refund.Utils;
 using Refund.Services.Core.DataManager;
 using Icons = Microsoft.FluentUI.AspNetCore.Components.Icons;
@@ -27,6 +29,9 @@ public partial class JobPortDisplay : ComponentBase, IDisposable
 {
     [Inject]
     private DataManager DataManager { get; set; }
+
+    [Inject]
+    private INotificationService ToastService { get; set; }
 
     private readonly Dictionary<string, GroupEventSubscription> _sourceSubscriptions = new();
 
@@ -126,6 +131,20 @@ public partial class JobPortDisplay : ComponentBase, IDisposable
     [Parameter]
     public EventCallback<(string portName, int externalJobId, string externalPort)> OnExternalEdgeRemoved { get; set; }
 
+    /// <summary>Class selection of an internal connection (builder mode): (portName, sourceJobId, sourcePortName).</summary>
+    [Parameter]
+    public Func<string, int, string, ClassSelection> GetInternalSelection { get; set; }
+
+    [Parameter]
+    public EventCallback<(string portName, int sourceJobId, string sourcePortName, ClassSelection selection)> OnInternalSelectionChanged { get; set; }
+
+    /// <summary>Class selection of an external connection (builder mode): (portName, externalJobId, externalPort).</summary>
+    [Parameter]
+    public Func<string, int, string, ClassSelection> GetExternalSelection { get; set; }
+
+    [Parameter]
+    public EventCallback<(string portName, int externalJobId, string externalPort, ClassSelection selection)> OnExternalSelectionChanged { get; set; }
+
     /// <summary>
     /// Revalidate the editor when a connected producer changes its resource metadata.
     /// </summary>
@@ -135,24 +154,47 @@ public partial class JobPortDisplay : ComponentBase, IDisposable
     private Dictionary<string, List<string>> GetResourceErrors(ReadOnlyPortIn port)
     {
         var result = new Dictionary<string, List<string>>();
-        if (IsDisabled || !port.IsActive() || port.ResourceType != typeof(ParticleSet) || port.MaxItems <= 1)
+        if (IsDisabled || !port.IsActive())
             return result;
-        var sources = new List<(string Key, ReadOnlyPortOut Port)>();
-        sources.AddRange(port.Edges.Select(e => ($"r:{e.Source.Job.Id}:{e.Source.Name}", e.Source)));
+        var sources = new List<(string Key, ReadOnlyPortOut Port, ClassSelection Selection)>();
+        sources.AddRange(port.Edges.Select(e => ($"r:{e.Source.Job.Id}:{e.Source.Name}", e.Source, e.ClassSelection)));
         if (GetInternalConnections != null && GetInternalSourcePort != null)
             sources.AddRange(GetInternalConnections(port.Name).Select(c =>
-                ($"i:{c.sourceJobId}:{c.sourcePortName}", GetInternalSourcePort(c.sourceJobId, c.sourcePortName))));
+                ($"i:{c.sourceJobId}:{c.sourcePortName}", GetInternalSourcePort(c.sourceJobId, c.sourcePortName),
+                    GetInternalSelection?.Invoke(port.Name, c.sourceJobId, c.sourcePortName))));
         if (GetExternalConnections != null && GetExternalSourcePort != null)
             sources.AddRange(GetExternalConnections(port.Name).Select(c =>
-                ($"e:{c.externalJobId}:{c.externalPort}", GetExternalSourcePort(c.externalJobId, c.externalPort))));
+                ($"e:{c.externalJobId}:{c.externalPort}", GetExternalSourcePort(c.externalJobId, c.externalPort),
+                    GetExternalSelection?.Invoke(port.Name, c.externalJobId, c.externalPort))));
+
+        void Add(string key, string message)
+        {
+            if (!result.TryGetValue(key, out var errors)) result[key] = errors = [];
+            errors.Add(message);
+        }
+
+        foreach (var (key, source, selection) in sources)
+            if (source != null && port.ClassSelectionError(source, selection) is { } message)
+                Add(key, message);
+
+        if (port.ResourceType != typeof(ParticleSet) || port.MaxItems <= 1)
+            return result;
         var descriptions = sources.Select(s => ($"J{s.Port?.Job.Id} → {s.Port?.Alias}", ParticleInputs.GetDescription(s.Port))).ToList();
         foreach (var issue in ParticleInputs.Validate(descriptions))
-        {
-            string key = sources[issue.SourceIndex].Key;
-            if (!result.TryGetValue(key, out var errors)) result[key] = errors = [];
-            errors.Add(issue.Message);
-        }
+            Add(sources[issue.SourceIndex].Key, issue.Message);
         return result;
+    }
+
+    private async Task HandleEdgeSelectionChanged(ReadOnlyEdge edge, ClassSelection selection)
+    {
+        try
+        {
+            await DataManager.UpdateEdgeClassSelection(edge, selection);
+        }
+        catch (Exception exc)
+        {
+            _ = ToastService.ShowErrorToastAsync($"Couldn't change the class selection: {exc.Message}");
+        }
     }
 
     private static RenderFragment ResourceErrors(Dictionary<string, List<string>> errors, string key) => builder =>
@@ -189,7 +231,16 @@ public partial class JobPortDisplay : ComponentBase, IDisposable
                     .Select(connection => GetExternalSourcePort(connection.externalJobId, connection.externalPort)?.Job));
         }
 
-        var groups = sources.Where(source => source?.Space?.Project != null)
+        // A source's class list can follow settings anywhere upstream, e.g. a selection two jobs back
+        // that sets the class count of supervised classification.
+        var ancestors = new Dictionary<int, ReadOnlyJob>();
+        var pending = new Stack<ReadOnlyJob>(sources.Where(source => source?.Space?.Project != null));
+        while (pending.TryPop(out var job))
+            if (ancestors.TryAdd(job.Id, job))
+                foreach (var edge in job.PortsIn.Values.SelectMany(port => port.Edges))
+                    pending.Push(edge.Source.Job);
+
+        var groups = ancestors.Values
             .Select(source => GroupName.Job(source.Space.Project.Id, source.Space.Id, source.Id))
             .ToHashSet();
 

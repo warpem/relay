@@ -97,6 +97,8 @@ public class BeamInit3D : BeamParticleJob
         var outputs = PortsOut.ToDictionary(p => p.Key, p => p.Value);
         outputs["Reference"] = new(this, typeof(MapList), "Reference", "Initial models", GetMaps);
         PortsOut = new(outputs);
+        PortsOut["Reference"].ClassIdsDelegate = () => Enumerable.Range(1, NClasses).ToList();
+        PortsOut["Particles"].ClassMaps = PortsOut["Reference"];
     }
 
     public override Dictionary<string, string> ValidateInputs()
@@ -185,7 +187,9 @@ public class BeamInit3D : BeamParticleJob
             [Map.VisTypes.OrthoSlices] = VisFilteredSlices(iteration, c),
             [Map.VisTypes.Statistics] = VisClassStats(iteration),
             [Map.VisTypes.AngularDistribution] = HasParticleAssignment(iteration) ? VisAngularDistribution(iteration, c) : null,
-            [Map.VisTypes.FourierSampling] = HasParticleAssignment(iteration) ? VisFourierSampling(iteration, c) : null
+            [Map.VisTypes.FourierSampling] = HasParticleAssignment(iteration) ? VisFourierSampling(iteration, c) : null,
+            // Class previews are rendered from the final maps only.
+            [Map.VisTypes.Projections] = iteration < 0 ? ClassPreviewPath(c) : null
         })).ToList());
 
     public override Action TrackProgressResults()

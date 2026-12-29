@@ -100,7 +100,14 @@ public class FactoryEditorService : IDisposable
                 _subscriptions.Add(_dataManager.JobUpdated.Add(
                     GroupName.Job(instance.Space.Project.Id, instance.Space.Id, null), async args =>
                     {
-                        if (!IsCurrent(version) || !instance.SubJobIds.Contains(args.Object.Id)) return;
+                        if (!IsCurrent(version)) return;
+                        if (!instance.SubJobIds.Contains(args.Object.Id))
+                        {
+                            // Class lists on the exposed inputs follow settings anywhere upstream.
+                            if (IsUpstreamOf(instance, args.Object.Id))
+                                await Notify(version, OnInstanceUpdated, instance);
+                            return;
+                        }
                         if (!instance.SubJobs.Any(j => j.Status == JobStatus.Building))
                             await SetInstance(null, version);
                         else
@@ -118,6 +125,20 @@ public class FactoryEditorService : IDisposable
                 await _session.SetRightPanelCollapsed(false);
         }
         await Notify(version, OnInstanceChanged, instance);
+    }
+
+    private static bool IsUpstreamOf(ReadOnlyFactoryInstance instance, int jobId)
+    {
+        var visited = new HashSet<int>();
+        var pending = new Stack<ReadOnlyJob>(instance.SubJobs);
+        while (pending.TryPop(out var job))
+            foreach (var edge in job.PortsIn.Values.SelectMany(port => port.Edges))
+            {
+                var source = edge.Source.Job;
+                if (source.Id == jobId) return true;
+                if (visited.Add(source.Id)) pending.Push(source);
+            }
+        return false;
     }
 
     private bool IsCurrent(long version)

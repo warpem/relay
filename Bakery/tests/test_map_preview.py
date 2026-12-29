@@ -82,16 +82,28 @@ def test_class_and_refinement_cli_render_the_same_projection(tmp_path, monkeypat
         ('refine3d-job-card', ['--model-star-file', str(model)]),
         ('import-map-3d-job-card', []),
         ('xy-slice', ['--slice-thickness-angstroms', '1']),
+        ('map-preview', ['--size-px', '64']),
     ]:
         output = tmp_path / f'{command}.png'
         result = CliRunner().invoke(cli, [command, '--volume-file', str(path),
                                         '--output-file', str(output), *args])
         assert result.exit_code == 0, result.exception
         assert output.stat().st_size > 0
-    assert len(previews) == 4
+    assert len(previews) == 5
     for image, limits in previews:
         np.testing.assert_array_equal(image, volume.sum(axis=0))
         assert limits == (0, 7)
+    assert not plt.get_fignums()
+
+
+def test_map_preview_has_the_requested_pixel_size(tmp_path):
+    path = tmp_path / 'volume.mrc'
+    mrcfile.write(path, np.random.default_rng(1).normal(size=(10, 30, 20)).astype(np.float32))
+    output = tmp_path / 'preview.png'
+    result = CliRunner().invoke(cli, ['map-preview', '--volume-file', str(path),
+                                    '--output-file', str(output), '--size-px', '72'])
+    assert result.exit_code == 0, result.exception
+    assert plt.imread(output).shape[:2] == (72, 72)
     assert not plt.get_fignums()
 
 

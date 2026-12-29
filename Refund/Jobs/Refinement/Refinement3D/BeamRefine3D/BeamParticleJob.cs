@@ -145,6 +145,7 @@ public abstract class BeamParticleJob : Job, IClusterJob
             ["Mask"] = new(this, typeof(Mask), "Mask", "Mask", 0, 1),
             ["TiltSeries"] = new(this, typeof(TiltSeriesSet), "TiltSeries", "Tilt-series metadata", 0, 1)
         });
+        PortsIn["Reference"].SingleClassDelegate = _ => true;
         PortsOut = new(new Dictionary<string, PortOut>
         {
             ["Particles"] = new(this, typeof(ParticleSet), "Particles", "Particles", GetParticles),

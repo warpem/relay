@@ -472,9 +472,9 @@ public class MotionAndCTF2D : WarpToolsJobGpu, IClusterJob
         DataSetFs dataSetFs = null;
 
         if (PortsIn["DataSet"].Edges.Any())
-            dataSetFs = PortsIn["DataSet"].Edges.First().Source.GetResource() as DataSetFs;
+            dataSetFs = PortsIn["DataSet"].Edges.First().GetResource() as DataSetFs;
         else if (PortsIn["Micrographs"].Edges.Any())
-            dataSetFs = (PortsIn["Micrographs"].Edges.First().Source.GetResource() as MicrographSet).DataSetFs;
+            dataSetFs = (PortsIn["Micrographs"].Edges.First().GetResource() as MicrographSet).DataSetFs;
         else
             throw new Exception("No input micrographs or dataset connected");
 

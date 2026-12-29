@@ -129,6 +129,35 @@ public partial class DataManager
     }
 
     /// <summary>
+    /// Changes which classes of the edge's source reach its target, and how often. Like other
+    /// input changes, this requires the target to be in Building.
+    /// </summary>
+    public async Task<ReadOnlyEdge> UpdateEdgeClassSelection(ReadOnlyEdge edge, ClassSelection selection)
+    {
+        ReadOnlyEdge updatedEdge = null;
+        ReadOnlyJob targetJob = null;
+        await ExecuteSpaceChange(edge.Space, async () =>
+        {
+            var originalEdge = ResolveEdge(edge.Space.Project.Id, edge.Space.Id, edge.Id);
+            var target = originalEdge.Target.Job;
+            if (target.Status != JobStatus.Building)
+                throw new InvalidOperationException(
+                    $"Job {target.QualifiedName} is {target.Status}; clear it before changing its inputs.");
+            EnsureNoPendingExecutions([target], $"Job {target.QualifiedName}", allowWaitingDependents: true);
+
+            _dataRepository.UpdateEdge(originalEdge, e => e.ClassSelection = selection);
+            updatedEdge = originalEdge.AsReadOnly();
+            targetJob = target.AsReadOnly();
+        });
+
+        await EdgeUpdated.InvokeHierarchy(updatedEdge, GroupName.EdgeHierarchy(edge.Space.Project.Id, edge.Space.Id, edge.Id));
+        // The target's derived settings (e.g. the class count of supervised classification) follow its inputs.
+        await JobUpdated.InvokeHierarchy(targetJob, GroupName.JobHierarchy(targetJob.Space.Project.Id, targetJob.Space.Id, targetJob.Id));
+
+        return updatedEdge;
+    }
+
+    /// <summary>
     /// Deletes an existing edge connection between jobs.
     /// </summary>
     /// <param name="edge">The edge to delete</param>

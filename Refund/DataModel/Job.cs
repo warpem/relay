@@ -176,6 +176,10 @@ public abstract class Job : RelayBase, IFolderContent
     /// </summary>
     public string RelayResultsDirectoryPath => Path.Combine(DirectoryPath, RelayResultsDirectoryName);
 
+    /// <summary>Miniature of a final class map, rendered by <see cref="RenderClassPreviews"/>.</summary>
+    public string ClassPreviewPath(int classId) =>
+        Path.Combine(RelayResultsDirectoryPath, $"class{classId:D3}_preview.png");
+
     /// <summary>
     /// User-defined name for the job.
     /// This is a human-readable identifier displayed in the UI.
@@ -659,6 +663,9 @@ public abstract class Job : RelayBase, IFolderContent
             foreach (var issue in ParticleInputs.Validate(sources, ParticleInputs.UsesWarpMetadata(port)))
                 AddPortValidationError(errors, port.Name, $"{sources[issue.SourceIndex].Label}: {issue.Message}");
         }
+
+        foreach (var (port, edge, message) in ClassSelectionInputs.Errors(this))
+            AddPortValidationError(errors, port.Name, $"J{edge.Source.Job.Id} → {edge.Source.Alias}: {message}");
         return errors;
     }
 
@@ -708,6 +715,8 @@ public abstract class Job : RelayBase, IFolderContent
     public void Stage(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        // Class-filtered particle inputs are written first, so that merging reads the filtered files.
+        ClassSelectionInputs.Stage(this, cancellationToken);
         ParticleInputs.Stage(this, cancellationToken);
         Stage();
         cancellationToken.ThrowIfCancellationRequested();
@@ -885,6 +894,42 @@ public abstract class Job : RelayBase, IFolderContent
     public virtual void FinalizeRun(Action<Job, Action<Job>> updateCallback)
     {
         // Default implementation does nothing, subclasses should override as needed
+    }
+
+    /// <summary>
+    /// Renders miniatures of the final maps of every map-list output that declares a projection
+    /// path. Runs once the results are complete, so intermediate iterations are never rendered;
+    /// re-finalizing overwrites them.
+    /// </summary>
+    public void RenderClassPreviews(CancellationToken cancellationToken = default)
+    {
+        var previews = PortsOut.Values
+            .Where(port => port.ResourceType == typeof(JobResources.MapList))
+            .Select(DescribeFinalMaps)
+            .Where(list => list != null)
+            .SelectMany(list => list.Maps)
+            .Select(map => (Volume: map.GetAverageOrSimilar(),
+                Preview: map.VisualizationPaths.GetValueOrDefault(JobResources.Map.VisTypes.Projections)))
+            .Where(p => p.Preview != null && p.Volume != null && File.Exists(p.Volume))
+            .DistinctBy(p => p.Preview)
+            .ToList();
+        if (previews.Count == 0)
+            return;
+        using var batch = BakeryWrapper.BeginBatch();
+        foreach (var (volume, preview) in previews)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Directory.CreateDirectory(Path.GetDirectoryName(preview)!);
+            BakeryWrapper.MapPreview(volume, preview);
+        }
+    }
+
+    private static JobResources.MapList DescribeFinalMaps(PortOut port)
+    {
+        // Outputs that cannot describe themselves have nothing to preview.
+        try { return port.GetResource() as JobResources.MapList; }
+        catch (Exception e) when (e is InvalidOperationException or NullReferenceException or KeyNotFoundException
+                                       or ArgumentException or NotImplementedException) { return null; }
     }
 
     /// <summary>

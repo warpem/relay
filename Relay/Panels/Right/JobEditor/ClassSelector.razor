@@ -1,0 +1,49 @@
+@using Refund.Components
+@using Refund.DataModel
+
+@if (_classes.Count > 0)
+{
+    <div class="class-selector" role="group" aria-label="@($"Classes from J{Source.Job.Id} → {Source.Alias}")">
+        @if (Summary is { } summary)
+        {
+            <div class="class-selector-summary">@summary</div>
+        }
+        <div class="class-selector-grid">
+            @foreach (var entry in _classes)
+            {
+                var id = entry.Id;
+                int count = CountFor(id);
+                bool chosen = _mode == Mode.Single ? _chosen == id : count > 0;
+                string state = chosen ? "" : "excluded";
+                <div class="class-tile @state" @key="id">
+                    <button type="button" class="class-tile-face" disabled="@Disabled"
+                            aria-pressed="@(chosen ? "true" : "false")"
+                            title="@TileTitle(id, count)"
+                            @onclick="() => Toggle(id)">
+                        @if (entry.PreviewPath != null)
+                        {
+                            <ServerImage class="class-preview" ServerPath="@entry.PreviewPath" CacheKey="@_cacheKey" alt="" />
+                        }
+                        else
+                        {
+                            <span class="class-preview class-preview-missing"></span>
+                        }
+                        <span class="class-id">@id</span>
+                    </button>
+                    @if (_mode == Mode.Counter)
+                    {
+                        <div class="class-counter">
+                            <button type="button" disabled="@(Disabled || count == 0)"
+                                    aria-label="@($"Fewer copies of class {id}")"
+                                    @onclick="() => SetCount(id, count - 1)">−</button>
+                            <span aria-label="@($"Copies of class {id}")">@count</span>
+                            <button type="button" disabled="@(Disabled || count >= ClassSelection.MaxCount)"
+                                    aria-label="@($"More copies of class {id}")"
+                                    @onclick="() => SetCount(id, count + 1)">+</button>
+                        </div>
+                    }
+                </div>
+            }
+        </div>
+    </div>
+}

@@ -242,6 +242,7 @@ public class TemplateMatch : WarpToolsJobGpu, IClusterJob
     {
         var portInTomogramSet = new PortIn(this, typeof(TomogramSet), PortInTomogramSet, "Tomograms", 1, 1);
         var portInMapList = new PortIn(this, typeof(MapList), PortInMapList, "Template", 0, 1);
+        portInMapList.SingleClassDelegate = _ => true;
 
         PortsIn = new(new Dictionary<string, PortIn>
         {

@@ -73,20 +73,10 @@ public class Class3DSupervised : Class3D
     
     #region Parameters
     
-    [UiFieldGroup("Optimization", 1)]
-    [UiStatic("K", "Number of classes",
-              helpText: "The number of classes (K) for a multi-reference refinement. Set automatically based on the number of input maps.")]
     public override int NClasses
     {
-        get
-        {
-            int nClasses = 0;
-            foreach (var edge in PortsIn[PortInMaps].Edges)
-                if (edge.Source.GetResource() is MapList mapList)
-                    nClasses += mapList.Maps.Count;
-            
-            return nClasses;
-        }
+        // Class IDs need no storage, so blueprints and unconfigured upstream jobs report their count too.
+        get => PortsIn[PortInMaps].Edges.Sum(edge => edge.SelectedClassIds()?.Count ?? 0);
         set
         {}
     }
@@ -117,7 +107,7 @@ public class Class3DSupervised : Class3D
         bool needsFirstIterCc = false;
         int nClasses = 0;
         foreach (var edge in PortsIn[PortInMaps].Edges)
-            if (edge.Source.GetResource() is MapList mapList)
+            if (edge.GetResource() is MapList mapList)
             {
                 foreach (var map in mapList.Maps)
                     if (!map.IsAbsoluteScale)
@@ -140,7 +130,7 @@ public class Class3DSupervised : Class3D
         Star table = new Star(["rlnReferenceImage"]);
         
         foreach (var edge in PortsIn[PortInMaps].Edges)
-            if (edge.Source.GetResource() is MapList mapList)
+            if (edge.GetResource() is MapList mapList)
                 foreach (var map in mapList.Maps)
                     table.AddRow([Space.GetRelativePath(map.GetAverageOrSimilar())]);
 

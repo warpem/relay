@@ -82,6 +82,11 @@
                                         </FluentButton>
                                     }
                                 </div>
+                                <ClassSelector Source="@edge.Source"
+                                               Selection="@edge.ClassSelection"
+                                               SingleClass="@_portIn.AcceptsSingleClass()"
+                                               Disabled="@IsDisabled"
+                                               SelectionChanged="@(selection => HandleEdgeSelectionChanged(edge, selection))" />
                             }
                             @if (internalConns != null)
                             {
@@ -106,6 +111,14 @@
                                             </FluentButton>
                                         }
                                     </div>
+                                    @if (GetInternalSourcePort?.Invoke(conn.sourceJobId, conn.sourcePortName) is { } internalSource)
+                                    {
+                                        <ClassSelector Source="@internalSource"
+                                                       Selection="@GetInternalSelection?.Invoke(capturedPortName, capturedConn.sourceJobId, capturedConn.sourcePortName)"
+                                                       SingleClass="@_portIn.AcceptsSingleClass()"
+                                                       Disabled="@IsDisabled"
+                                                       SelectionChanged="@(selection => OnInternalSelectionChanged.InvokeAsync((capturedPortName, capturedConn.sourceJobId, capturedConn.sourcePortName, selection)))" />
+                                    }
                                 }
                             }
                             @if (externalConns != null)
@@ -131,6 +144,14 @@
                                             </FluentButton>
                                         }
                                     </div>
+                                    @if (GetExternalSourcePort?.Invoke(conn.externalJobId, conn.externalPort) is { } externalSource)
+                                    {
+                                        <ClassSelector Source="@externalSource"
+                                                       Selection="@GetExternalSelection?.Invoke(capturedPortName, capturedConn.externalJobId, capturedConn.externalPort)"
+                                                       SingleClass="@_portIn.AcceptsSingleClass()"
+                                                       Disabled="@IsDisabled"
+                                                       SelectionChanged="@(selection => OnExternalSelectionChanged.InvokeAsync((capturedPortName, capturedConn.externalJobId, capturedConn.externalPort, selection)))" />
+                                    }
                                 }
                             }
                         </div>

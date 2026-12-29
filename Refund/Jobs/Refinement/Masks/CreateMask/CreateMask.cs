@@ -182,6 +182,7 @@ public class CreateMask : RelionJob, IClusterJob
     public CreateMask()
     {
         var portInMap = new PortIn(this, typeof(MapList), PortInMap, "Map", 1, 1);
+        portInMap.SingleClassDelegate = _ => true;
 
         PortsIn = new(new Dictionary<string, PortIn>
         {
@@ -225,7 +226,7 @@ public class CreateMask : RelionJob, IClusterJob
             foreach (var kv in ArgumentStringToDictionary(AdditionalArguments))
                 result[kv.Key] = kv.Value;
 
-        var map = (PortsIn["Map"].Edges.First().Source.GetResource() as MapList).Maps.First();
+        var map = (PortsIn["Map"].Edges.First().GetResource() as MapList).Maps.First();
         
         // We don't know the types of maps available, so this is the order of preference
         List<string> possibleMaps = new()

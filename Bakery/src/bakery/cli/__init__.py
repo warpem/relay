@@ -6,6 +6,7 @@ from .map_orthoslice_atlas import map_orthoslice_atlas
 from .mask_orthoslice_atlas import mask_orthoslice_atlas
 from .mask_orthoslice_isoline_atlas import mask_orthoslice_isoline_atlas
 from .xy_slice import xy_slice
+from .map_preview import map_preview
 from .orientation_and_fourier_sampling import orientation_and_fourier_sampling
 from .fsc import fsc
 from .particle_image_atlas import particle_image_atlas

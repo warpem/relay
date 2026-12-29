@@ -541,6 +541,44 @@ public class RelayMcpTools(IHttpContextAccessor contextAccessor, DataManager dat
         return new OkDto(true);
     }
 
+    [McpServerTool(Name = "select_input_classes"), Description(
+        "Choose which classes of a multi-class source (e.g. 3D classes or their particles) an input receives. " +
+        "Classes are one-based IDs; counts above 1 repeat a map, e.g. for supervised classification, and particle " +
+        "inputs only distinguish 0 (excluded) from included. Classes not listed get 'unlisted'. Omit counts and " +
+        "leave unlisted at 1 to pass every class once. The target job must be in Building.")]
+    public async Task<OkDto> SelectInputClasses(
+        [Description("The project id.")] int projectId,
+        [Description("The space id.")] int spaceId,
+        [Description("Source (upstream) job id.")] int fromJobId,
+        [Description("Source output port name.")] string fromPort,
+        [Description("Target (downstream) job id.")] int toJobId,
+        [Description("Target input port name.")] string toPort,
+        [Description("Class ID → count, e.g. {\"1\": 0, \"3\": 2}.")] Dictionary<string, int>? counts = null,
+        [Description("Count for classes not listed in counts.")] int unlisted = 1)
+    {
+        var user = CurrentUser();
+        Require(PermTier.Job, AccessLevel.EditRun);
+        var space = dataManager.GetUserProjects(user).FirstOrDefault(p => p.Id == projectId)?.FindSpace(spaceId);
+        if (space == null) throw new McpException($"Space {spaceId} not found.");
+        var edge = space.Edges.FirstOrDefault(e =>
+            e.Source.Job.Id == fromJobId && e.Source.Name == fromPort &&
+            e.Target.Job.Id == toJobId && e.Target.Name == toPort);
+        if (edge == null) throw new McpException("No such edge.");
+        ClassSelection selection;
+        try
+        {
+            var parsed = (counts ?? new()).ToDictionary(
+                p => int.Parse(p.Key, System.Globalization.CultureInfo.InvariantCulture), p => p.Value);
+            selection = parsed.Count == 0 && unlisted == 1 ? null : new ClassSelection(parsed, unlisted);
+        }
+        catch (Exception e) when (e is FormatException or OverflowException or ArgumentException)
+        {
+            throw new McpException($"Invalid class selection: {e.Message}");
+        }
+        await Invoke(() => dataManager.UpdateEdgeClassSelection(edge, selection));
+        return new OkDto(true);
+    }
+
     [McpServerTool(Name = "disconnect_jobs"), Description("Remove the edge between two job ports.")]
     public async Task<OkDto> DisconnectJobs(
         [Description("The project id.")] int projectId,

@@ -283,6 +283,9 @@ public class InitialReference : RelionJob, IClusterJob
             [portOutParticles.Name] = portOutParticles,
             [portOutMaps.Name] = portOutMaps
         });
+
+        portOutMaps.ClassIdsDelegate = () => Enumerable.Range(1, NClasses).ToList();
+        portOutParticles.ClassMaps = portOutMaps;
     }
 
     private ParticleSet GetParticlesResource(int iter)
@@ -309,6 +312,8 @@ public class InitialReference : RelionJob, IClusterJob
 
     private MapList GetClassesResource(int iter)
     {
+        // Class previews are rendered from the final maps only.
+        bool final = iter == -1;
         if (iter == -1)
             iter = VisAvailableIteration;
 
@@ -325,6 +330,10 @@ public class InitialReference : RelionJob, IClusterJob
                                  { Map.VisTypes.Statistics, VisClassStats(iter) }
                              },
                              isAbsoluteScale: true));
+
+        if (final)
+            for (int c = 1; c <= maps.Count; c++)
+                maps[c - 1] = maps[c - 1].WithVisualization(Map.VisTypes.Projections, ClassPreviewPath(c));
 
         return new MapList(maps, ResModelStarFile(iter));
     }

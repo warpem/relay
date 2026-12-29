@@ -33,6 +33,10 @@ public sealed class ReadOnlyFactoryDefinition
         }
     }
 
+    /// <inheritdoc cref="FactoryDefinition.CreateWiredPreview"/>
+    public IReadOnlyDictionary<int, ReadOnlyJob> CreateWiredPreview(ReadOnlySpace space) =>
+        _definition.CreateWiredPreview(id => space?.FindJob(id)?.Mutable);
+
     public IReadOnlyList<ReadOnlyJob> SubJobs =>
         _definition.SubJobs.Select(j => j.AsReadOnly()).ToList().AsReadOnly();
 }

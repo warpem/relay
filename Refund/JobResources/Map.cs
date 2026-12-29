@@ -122,6 +122,11 @@ public class Map : Resource
             VisualizationPaths = new Dictionary<VisTypes, string>().AsReadOnly();
     }
 
+    /// <summary>A copy of this map with one more visualization.</summary>
+    public Map WithVisualization(VisTypes type, string path) => new(
+        Half1VolumePath, Half2VolumePath, AverageVolumePath, PostprocessedVolumePath, MaskVolumePath, FSCStarPath,
+        IsAbsoluteScale, new Dictionary<VisTypes, string>(VisualizationPaths) { [type] = path }, ClassId);
+
     /// <summary>
     /// Types of visualization resources that can be associated with a map.
     /// </summary>
@@ -130,7 +135,7 @@ public class Map : Resource
         /// <summary>Orthogonal slice images through the 3D volume</summary>
         OrthoSlices,
         
-        /// <summary>2D projections of the 3D volume</summary>
+        /// <summary>Z-projection miniature of the 3D volume</summary>
         Projections,
         
         /// <summary>Fourier Shell Correlation plots for resolution estimation</summary>

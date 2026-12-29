@@ -60,7 +60,7 @@ public static class RelayMcpProjections
             foreach (var edge in portIn.Edges)
             {
                 var src = edge.Source; // wrappers are rebuilt per access; cache the local
-                conns.Add(new JobConnectionDto(src.Job.Id, src.Name));
+                conns.Add(new JobConnectionDto(src.Job.Id, src.Name, edge.SelectedClassIds()));
             }
             inputs.Add(new JobPortDto(name, portIn.ResourceType.Name, conns));
         }

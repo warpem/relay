@@ -78,7 +78,7 @@ public partial class DataManager
                         if (sourceJob.PortsOut.TryGetValue(sourcePort, out var fromPort) &&
                             targetJob.PortsIn.TryGetValue(targetPort, out var toPort))
                         {
-                            _dataRepository.CreateEdge(originalSpace, fromPort, toPort);
+                            _dataRepository.CreateEdge(originalSpace, fromPort, toPort, ie.ClassSelection);
                         }
                     }
                 }
@@ -94,7 +94,7 @@ public partial class DataManager
                         if (subJob.PortsIn.TryGetValue(ext.SubJobPort, out var subPortIn) &&
                             externalJob.PortsOut.TryGetValue(ext.ExternalPort, out var extPortOut))
                         {
-                            _dataRepository.CreateEdge(originalSpace, extPortOut, subPortIn);
+                            _dataRepository.CreateEdge(originalSpace, extPortOut, subPortIn, ext.ClassSelection);
                         }
                         else if (subJob.PortsOut.TryGetValue(ext.SubJobPort, out var subPortOut) &&
                                  externalJob.PortsIn.TryGetValue(ext.ExternalPort, out var extPortIn))
@@ -538,7 +538,7 @@ public partial class DataManager
                                 _dataRepository.DeleteEdge(edge);
                                 _dataRepository.CreateEdge(originalSpace,
                                     oldIdToNewJob[sourceJobId].PortsOut[sourcePortName],
-                                    newJob.PortsIn[targetPortName]);
+                                    newJob.PortsIn[targetPortName], edge.ClassSelection);
                             }
                             // Also remove edges pointing to the original instance's sub-jobs
                             // (the clone should only connect to other clones internally)

@@ -2,6 +2,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Refund.DataModel.ReadOnly;
+using Refund.JobResources;
 
 namespace Refund.DataModel;
 
@@ -37,6 +38,88 @@ public class Edge : RelayBase
     /// The target (input) port to which data flows.
     /// </summary>
     public PortIn Target;
+
+    /// <summary>
+    /// Which classes of a multi-class source reach the target, and how often. Null passes the
+    /// source through unchanged.
+    /// </summary>
+    public ClassSelection ClassSelection;
+
+    /// <summary>The source's resource as the target receives it, after the class selection.</summary>
+    public Resource GetResource(int iteration = -1)
+    {
+        var resource = Source.GetResource(iteration);
+        if (ClassSelection == null || resource == null)
+            return resource;
+        if (resource is MapList maps)
+            return ClassSelection.IsIdentityFor(maps.ClassIds) ? maps : maps.Select(ClassSelection);
+        if (resource is ParticleSet particles && FiltersParticles)
+            return SelectedParticles(particles);
+        return resource;
+    }
+
+    /// <summary>Class IDs the target receives, repeated as selected; null when the source's classes are unknown.</summary>
+    public List<int> SelectedClassIds() => SelectClassIds(Source, ClassSelection);
+
+    public static List<int> SelectClassIds(PortOut source, ClassSelection selection)
+    {
+        var ids = source?.GetClassIds();
+        if (ids == null)
+            return null;
+        if (selection == null)
+            return ids.ToList();
+        // Particles are included or excluded; repeating them would duplicate particles.
+        if (source.ResourceType == typeof(ParticleSet))
+            return ids.Where(id => selection.CountFor(id) > 0).ToList();
+        return selection.Expand(ids);
+    }
+
+    /// <summary>Why a selection cannot be used by a target port, or null when it can.</summary>
+    public static string SelectionError(PortIn target, PortOut source, ClassSelection selection)
+    {
+        var available = source?.GetClassIds();
+        if (available == null || available.Count == 0)
+            return null;
+        var selected = SelectClassIds(source, selection);
+        if (target.AcceptsSingleClass() && selected.Count != 1)
+            return "Choose one class.";
+        if (selected.Count == 0)
+            return "No classes selected.";
+        return null;
+    }
+
+    /// <summary>
+    /// Whether the selection removes classes from a particle source. Such an input is staged as a
+    /// filtered copy in the target's directory, because the source's STAR file lists every class.
+    /// </summary>
+    public bool FiltersParticles
+    {
+        get
+        {
+            if (ClassSelection == null || Source.ResourceType != typeof(ParticleSet) || Source.ClassMaps == null)
+                return false;
+            var ids = Source.GetClassIds();
+            return ids == null
+                ? ClassSelection.Unlisted == 0 || ClassSelection.Counts.Values.Any(count => count == 0)
+                : ids.Any(id => ClassSelection.CountFor(id) == 0);
+        }
+    }
+
+    /// <summary>Where a filtered particle input is staged.</summary>
+    public string SelectedInputDirectory =>
+        Path.Combine(Target.Job.DirectoryPath, "inputs", "edges", Id.ToString(System.Globalization.CultureInfo.InvariantCulture));
+
+    private ParticleSet SelectedParticles(ParticleSet source)
+    {
+        var result = source.Copy();
+        result.ParticlesSingleStarPath = Path.Combine(SelectedInputDirectory, "particles.star");
+        result.ParticlesMultiStarDirectory = "";
+        result.ToMultiStarPath = null;
+        result.ItemCount = null;
+        if (!string.IsNullOrEmpty(source.OptimisationSetStarPath))
+            result.OptimisationSetStarPath = Path.Combine(SelectedInputDirectory, "optimisation_set.star");
+        return result;
+    }
         
     /// <summary>
     /// Returns a read-only wrapper for this edge.
@@ -61,6 +144,8 @@ public class Edge : RelayBase
 
         writer["Source"] = $"{Source.Job.Id}.{Source.Name}";
         writer["Target"] = $"{Target.Job.Id}.{Target.Name}";
+        if (ClassSelection != null)
+            writer["ClassSelection"] = ClassSelection.ToJson();
     }
 
     /// <summary>
@@ -109,6 +194,8 @@ public class Edge : RelayBase
         Target = targetJob.PortsIn[mixedTarget[1]];
 
         #endregion
+
+        ClassSelection = ClassSelection.FromJson(reader["ClassSelection"]);
     }
 
     /// <summary>
@@ -138,6 +225,7 @@ public class Edge : RelayBase
         clone.AdoptState(this);
 
         clone.Space = Space;
+        clone.ClassSelection = ClassSelection;
 
         return clone;
     }

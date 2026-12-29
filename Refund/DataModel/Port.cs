@@ -110,6 +110,12 @@ public class PortIn : Port
     public Func<Job, bool> IsActiveDelegate;
 
     /// <summary>
+    /// Whether the job reads exactly one class from this input, e.g. a single reference map.
+    /// Null means the port accepts any number of classes.
+    /// </summary>
+    public Func<Job, bool> SingleClassDelegate;
+
+    /// <summary>
     /// Gets the current number of connections to this input port.
     /// TODO: Replace with counting logic that considers resource collections
     /// </summary>
@@ -149,7 +155,7 @@ public class PortIn : Port
     /// </summary>
     /// <typeparam name="T">The resource type to check for</typeparam>
     /// <returns>True if at least one resource of type T is available, otherwise false</returns>
-    public bool HasResource<T>() where T : Resource => Edges.Any(edge => edge.Source.GetResource() is T);
+    public bool HasResource<T>() where T : Resource => Edges.Any(edge => edge.GetResource() is T);
     
     /// <summary>
     /// Gets the single resource of the specified type T from this input port.
@@ -160,8 +166,11 @@ public class PortIn : Port
     {
         if (typeof(T) == typeof(Refund.JobResources.ParticleSet) && Edges.Count > 1)
             throw new InvalidOperationException($"Port '{Alias}' has multiple particle inputs; use ParticleInputs.Describe to resolve the merged input.");
-        return Edges.FirstOrDefault()?.Source.GetResource(iteration) as T;
+        return Edges.FirstOrDefault()?.GetResource(iteration) as T;
     }
+
+    /// <summary>Whether the job reads exactly one class from this input.</summary>
+    public bool AcceptsSingleClass() => SingleClassDelegate?.Invoke(Job) ?? false;
     
     /// <summary>
     /// Determines if this port is currently active based on the job's state.
@@ -221,6 +230,61 @@ public class PortOut : Port
         ResourceDelegate = resourceDelegate;
     }
     
+    /// <summary>
+    /// Class IDs this output carries, computed from the job's settings without file I/O, so that
+    /// unconfigured jobs and factory blueprints can list them. Outputs that set neither this nor
+    /// <see cref="ClassMaps"/> read the IDs from their map list description.
+    /// </summary>
+    public Func<IReadOnlyList<int>> ClassIdsDelegate;
+
+    /// <summary>
+    /// For particle outputs whose rlnClassNumber refers to the producer's classes: the output
+    /// carrying those class maps. Particle outputs without it carry no selectable classes, even
+    /// if their STAR file has a class column inherited from an earlier job.
+    /// </summary>
+    public PortOut ClassMaps;
+
+    /// <summary>
+    /// Class IDs this output carries, or null when it carries no selectable classes or they
+    /// cannot be determined yet.
+    /// </summary>
+    public IReadOnlyList<int> GetClassIds()
+    {
+        if (ClassMaps != null)
+            return ClassMaps.GetClassIds();
+        if (ClassIdsDelegate != null)
+            return Describe(ClassIdsDelegate);
+        if (ResourceType != typeof(Refund.JobResources.MapList))
+            return null;
+        return Describe(() => GetResourceDescription() as Refund.JobResources.MapList)?.ClassIds;
+    }
+
+    /// <summary>Pre-rendered z projections of the classes, for those the producer has rendered.</summary>
+    public IReadOnlyDictionary<int, string> GetClassPreviewPaths()
+    {
+        var result = new Dictionary<int, string>();
+        var maps = ClassMaps ?? this;
+        if (maps.Job.IsBlueprint || maps.ResourceType != typeof(Refund.JobResources.MapList))
+            return result;
+        var list = Describe(() => maps.GetResourceDescription() as Refund.JobResources.MapList);
+        for (int i = 0; i < (list?.Maps.Count ?? 0); i++)
+            if (list.Maps[i].VisualizationPaths.TryGetValue(Refund.JobResources.Map.VisTypes.Projections, out string path) &&
+                path != null && File.Exists(path))
+                result.TryAdd(list.ClassIdAt(i), path);
+        return result;
+    }
+
+    // Like ItemCount, metadata inspection must tolerate unconfigured producers and blueprints.
+    private static T Describe<T>(Func<T> describe) where T : class
+    {
+        try { return describe(); }
+        catch (InvalidOperationException) { return null; }
+        catch (NotImplementedException) { return null; }
+        catch (NullReferenceException) { return null; }
+        catch (KeyNotFoundException) { return null; }
+        catch (ArgumentException) { return null; }
+    }
+
     /// <summary>
     /// Returns a read-only wrapper for this output port.
     /// The read-only wrapper provides a safe view that prevents accidental modification.

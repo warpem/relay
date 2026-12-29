@@ -60,8 +60,9 @@ public class BeamClass3D : BeamParticleJob
         ConditionalOnField = nameof(ClassificationType), ConditionalOnValue = BeamClassificationType.Unsupervised)]
     [RelayProperty] public int ClassCount { get; set; } = 4;
 
-    [UiStatic("", "Number of classes", ConditionalOnField = nameof(ClassificationType), ConditionalOnValue = BeamClassificationType.Supervised)]
-    public int NClasses => ClassificationType == BeamClassificationType.Unsupervised ? ClassCount : ReferenceMaps().Count;
+    public int NClasses => ClassificationType == BeamClassificationType.Unsupervised
+        ? ClassCount
+        : PortsIn["Reference"].Edges.Sum(edge => edge.SelectedClassIds()?.Count ?? 0);
 
     [UiBool("skip-alignment", "Skip alignment",
         helpText: "Classify and reconstruct using the input particle orientations and shifts without searching or updating poses. Requires existing angles and shifts; a mask is optional.")]
@@ -109,10 +110,13 @@ public class BeamClass3D : BeamParticleJob
         var outputs = PortsOut.ToDictionary(p => p.Key, p => p.Value);
         outputs["Reference"] = new(this, typeof(MapList), "Reference", "3D classes", GetMaps);
         PortsOut = new(outputs);
+        PortsOut["Reference"].ClassIdsDelegate = () => Enumerable.Range(1, NClasses).ToList();
+        PortsOut["Particles"].ClassMaps = PortsOut["Reference"];
+        PortsIn["Reference"].SingleClassDelegate = job => ((BeamClass3D)job).ClassificationType == BeamClassificationType.Unsupervised;
     }
 
     private List<Map> ReferenceMaps() => PortsIn["Reference"].Edges
-        .SelectMany(e => (e.Source.GetResource() as MapList)?.Maps.AsEnumerable() ?? Enumerable.Empty<Map>()).ToList();
+        .SelectMany(e => (e.GetResource() as MapList)?.Maps.AsEnumerable() ?? Enumerable.Empty<Map>()).ToList();
 
     public override Dictionary<string, List<string>> ValidatePortInputs()
     {
@@ -203,7 +207,9 @@ public class BeamClass3D : BeamParticleJob
             {
                 [Map.VisTypes.OrthoSlices] = VisFilteredSlices(i, c), [Map.VisTypes.Fsc] = VisFsc(i, c),
                 [Map.VisTypes.AngularDistribution] = VisAngularDistribution(i, c),
-                [Map.VisTypes.FourierSampling] = VisFourierSampling(i, c), [Map.VisTypes.Statistics] = VisClassStats(i)
+                [Map.VisTypes.FourierSampling] = VisFourierSampling(i, c), [Map.VisTypes.Statistics] = VisClassStats(i),
+                // Class previews are rendered from the final maps only.
+                [Map.VisTypes.Projections] = iteration < 0 ? ClassPreviewPath(c) : null
             })).ToList(), IterationFile(i, "model.star"));
     }
 

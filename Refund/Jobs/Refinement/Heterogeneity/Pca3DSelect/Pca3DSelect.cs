@@ -136,6 +136,8 @@ public class Pca3DSelect : Job, ILocalJob
             [PortOutTiltSeries] = new(this, typeof(TiltSeriesSet), PortOutTiltSeries, "Tilt-series metadata",
                 _ => PortsIn[PortInModel].GetSingleResource<Pca3DModel>()?.TiltSeries?.Copy()),
         });
+        // With several gates, a selected particle's class is its gate.
+        PortsOut[PortOutSelected].ClassMaps = PortsOut[PortOutReferences];
     }
 
     private Pca3DModel Model => PortsIn[PortInModel].GetSingleResource<Pca3DModel>();
@@ -159,7 +161,8 @@ public class Pca3DSelect : Job, ILocalJob
     {
         if (GateCount == 0) return null;
         return new MapList(Enumerable.Range(1, GateCount)
-            .Select(gate => new Map(averageVolumePath: ReferencePath(gate), classId: gate))
+            .Select(gate => new Map(averageVolumePath: ReferencePath(gate), classId: gate,
+                visualizationPaths: new() { [Map.VisTypes.Projections] = ClassPreviewPath(gate) }))
             .ToList());
     }
 

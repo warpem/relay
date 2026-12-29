@@ -270,6 +270,7 @@ public partial class BeamPca3D : BeamParticleJob
             ["Mask"] = new(this, typeof(Mask), "Mask", "Refinement mask", 1, 1),
             ["TiltSeries"] = new(this, typeof(TiltSeriesSet), "TiltSeries", "Tilt-series metadata", 0, 1)
         });
+        PortsIn["Reference"].SingleClassDelegate = _ => true;
         PortsOut = new(new Dictionary<string, PortOut>
         {
             [PortOutModel] = new(this, typeof(Pca3DModel), PortOutModel, "Principal components", GetModel)

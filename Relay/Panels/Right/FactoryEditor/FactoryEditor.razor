@@ -65,7 +65,7 @@
                                 <h6>
                                     <span>@(!string.IsNullOrWhiteSpace(exposedPort.CustomName) ? exposedPort.CustomName : realPort.Alias) (@realPort.Edges.Count / @GetPortRequirementText(realPort))</span>
                                 </h6>
-                                <div style="font-size: 10pt; font-weight: 500;">
+                                <div style="align-self: stretch; font-size: 10pt; font-weight: 500;">
                                     @foreach (var _edge in realPort.Edges)
                                     {
                                         var edge = _edge;
@@ -79,6 +79,15 @@
                                                 </FluentButton>
                                             }
                                         </div>
+                                        <ClassSelector Source="@edge.Source"
+                                                       Selection="@edge.ClassSelection"
+                                                       SingleClass="@realPort.AcceptsSingleClass()"
+                                                       Disabled="@isDisabled"
+                                                       SelectionChanged="@(selection => HandleEdgeSelectionChanged(edge, selection))" />
+                                        @if (!isDisabled && realPort.ClassSelectionError(edge.Source, edge.ClassSelection) is { } selectionError)
+                                        {
+                                            <div style="color: var(--error-normal); font-size: 12px;">@selectionError</div>
+                                        }
                                     }
                                 </div>
                             </FluentStack>

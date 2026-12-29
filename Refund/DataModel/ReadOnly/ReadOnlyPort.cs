@@ -121,6 +121,12 @@ public sealed class ReadOnlyPortIn : ReadOnlyPort
     /// </summary>
     /// <returns>True if the port is active, false if inactive</returns>
     public bool IsActive() => _portIn.IsActive();
+
+    public bool AcceptsSingleClass() => _portIn.AcceptsSingleClass();
+
+    /// <summary>Why this input cannot use a class selection from a source, or null when it can.</summary>
+    public string ClassSelectionError(ReadOnlyPortOut source, ClassSelection selection) =>
+        Edge.SelectionError(_portIn, source?.Mutable, selection);
 }
 
 /// <summary>
@@ -153,4 +159,13 @@ public sealed class ReadOnlyPortOut : ReadOnlyPort
     public Resource GetResource(int iteration = -1) => _portOut.GetResource(iteration);
 
     public long? ItemCount => _portOut.ItemCount;
+
+    public IReadOnlyList<int> GetClassIds() => _portOut.GetClassIds();
+
+    /// <summary>Class IDs a target receives through a selection, repeated as selected.</summary>
+    public List<int> SelectClassIds(ClassSelection selection) => Edge.SelectClassIds(_portOut, selection);
+
+    internal PortOut Mutable => _portOut;
+
+    public IReadOnlyDictionary<int, string> GetClassPreviewPaths() => _portOut.GetClassPreviewPaths();
 }

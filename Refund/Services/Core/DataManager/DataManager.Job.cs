@@ -316,7 +316,7 @@ public partial class DataManager
                                 _dataRepository.DeleteEdge(edge);
                                 _dataRepository.CreateEdge(originalSpace,
                                     cloneMap[sourceJobId].PortsOut[sourcePortName],
-                                    clone.PortsIn[targetPortName]);
+                                    clone.PortsIn[targetPortName], edge.ClassSelection);
                             }
                         }
                     }

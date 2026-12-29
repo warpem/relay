@@ -304,6 +304,7 @@ public class  PostProcess : RelionJob, IClusterJob
     public PostProcess()
     {
         var portInMap = new PortIn(this, typeof(MapList), PortInMap, "Refined map", 1, 1);
+        portInMap.SingleClassDelegate = _ => true;
         var portInMask = new PortIn(this, typeof(Mask), PortInMask, "Mask", 0, 1);
 
         PortsIn = new(new Dictionary<string, PortIn>
@@ -364,10 +365,10 @@ public class  PostProcess : RelionJob, IClusterJob
             foreach (var kv in ArgumentStringToDictionary(AdditionalArguments))
                 result[kv.Key] = kv.Value;
 
-        var map = (PortsIn[PortInMap].Edges.First().Source.GetResource() as MapList).Maps.First();
+        var map = (PortsIn[PortInMap].Edges.First().GetResource() as MapList).Maps.First();
         Mask mask = null;
         if (PortsIn[PortInMask].IsConnected)
-            mask = PortsIn[PortInMask].Edges.First().Source.GetResource() as Mask;
+            mask = PortsIn[PortInMask].Edges.First().GetResource() as Mask;
         
         if (string.IsNullOrWhiteSpace(map.Half1VolumePath) ||
             string.IsNullOrWhiteSpace(map.Half2VolumePath))
