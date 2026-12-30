@@ -78,6 +78,14 @@
                            style="@style"
                            transform="rotate(@GetRotation(i), @(ImageDimensions.X / 2), @(ImageDimensions.Y / 2)) translate(@GetTranslateX(i), @GetTranslateY(i))"/>
                 }
+                @if (ShowTiltAxis && ImageDimensions.X > 0)
+                {
+                    @* Rotating each tilt by its axis angle and undoing its axis offset puts the tilt axis on the vertical
+                       through the images' centre. *@
+                    string x = (ImageDimensions.X / 2f).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    <line class="tilt-axis" x1="@x" x2="@x" y1="@((-viewBoxOffsetY).ToString(System.Globalization.CultureInfo.InvariantCulture))"
+                          y2="@((viewBoxHeight - viewBoxOffsetY).ToString(System.Globalization.CultureInfo.InvariantCulture))" vector-effect="non-scaling-stroke"><title>Tilt axis</title></line>
+                }
             </svg>
         </div>
     </div>

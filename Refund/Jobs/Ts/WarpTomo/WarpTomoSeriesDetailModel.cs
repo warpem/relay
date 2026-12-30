@@ -185,14 +185,24 @@ public static class WarpTomoSeriesDetailModel
     public static double AngleRange(IEnumerable<double> angles) => Math.Max(30, Math.Ceiling(angles.Select(Math.Abs).DefaultIfEmpty(60).Max() / 10) * 10);
 
     /// <summary>
-    /// The session tilt of each tilt of a fit's metadata, by its tilt movie: the series' tilt whose processing path the
+    /// The session tilt of each tilt of a stage's metadata, by its tilt movie: the series' tilt whose processing path the
     /// metadata names; null where none of them is (a tilt of an earlier import).
     /// </summary>
     /// <param name="movies">The series' session tilts (<see cref="WarpTomoSession.TiltsOf"/>).</param>
-    public static IReadOnlyList<WarpTomoTilt> MetadataMovies(IReadOnlyList<WarpTomoTilt> movies, IReadOnlyList<WarpTomoCtfTilt> tilts)
+    /// <param name="paths">The metadata's tilt movie paths, absolute; "" for a tilt without one.</param>
+    public static IReadOnlyList<WarpTomoTilt> MetadataMovies(IReadOnlyList<WarpTomoTilt> movies, IEnumerable<string> paths) => MetadataMatches(movies, movies, paths);
+
+    /// <summary>
+    /// For each tilt of a stage's metadata, the item in the place of the session tilt its movie names (see
+    /// <see cref="MetadataMovies"/>): with the series' mdoc tilts, which <see cref="WarpTomoSession.TiltsOf"/> parallels,
+    /// the mdoc entry of the tilt; default where none is.
+    /// </summary>
+    public static IReadOnlyList<T> MetadataMatches<T>(IReadOnlyList<WarpTomoTilt> movies, IReadOnlyList<T> items, IEnumerable<string> paths)
     {
-        var byPath = movies.Where(m => m is { ProcessingPath.Length: > 0 }).GroupBy(m => Path.GetFullPath(m.ProcessingPath), StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
-        return tilts.Select(t => t.MoviePath.Length > 0 && byPath.TryGetValue(t.MoviePath, out var movie) ? movie : null).ToArray();
+        var byPath = new Dictionary<string, int>(StringComparer.Ordinal);
+        for (int i = 0; i < movies.Count && i < items.Count; i++)
+            if (movies[i] is { ProcessingPath.Length: > 0 } movie) byPath.TryAdd(Path.GetFullPath(movie.ProcessingPath), i);
+        return paths.Select(p => p.Length > 0 && byPath.TryGetValue(p, out int i) ? items[i] : default).ToArray();
     }
 
     /// <summary>The X/Y plots' keys: X as circles, Y as squares, apart by shape as well as colour.</summary>
@@ -205,6 +215,30 @@ public static class WarpTomoSeriesDetailModel
     /// <summary>The axis offsets of the tilts the alignment kept, X and Y (Å).</summary>
     public static IReadOnlyList<WarpTomoTiltPlot.Set> ShiftSets(IReadOnlyList<WarpTomoAlignedTilt> tilts) =>
         XySets(tilts.Where(t => t.Used).Select(t => (t.Index, t.AngleDegrees, t.ShiftXAngstrom, t.ShiftYAngstrom)));
+
+    /// <summary>The tilt axis angle of each tilt the alignment kept (°), and as a reference its mdoc entry's.</summary>
+    /// <param name="mdoc">Each alignment tilt's mdoc entry, by its index (<see cref="MetadataMatches{T}"/>); null where it has none.</param>
+    public static IReadOnlyList<WarpTomoTiltPlot.Set> AxisSets(IReadOnlyList<WarpTomoAlignedTilt> tilts, IReadOnlyList<WarpTomoSeriesTilt> mdoc)
+    {
+        var used = tilts.Where(t => t.Used).ToList();
+        return
+        [
+            new("ref", used.Select(t => new WarpTomoTiltPlot.Point(t.AngleDegrees, mdoc.ElementAtOrDefault(t.Index)?.AxisAngleDegrees, t.Index)).ToList()),
+            new("used", used.Select(t => new WarpTomoTiltPlot.Point(t.AngleDegrees, t.AxisDegrees, t.Index)).ToList())
+        ];
+    }
+
+    /// <summary>The tilts the alignment viewer steps through: those the alignment kept that have a thumbnail, by angle.</summary>
+    public static IReadOnlyList<WarpTomoAlignedTilt> ViewerTilts(IReadOnlyList<WarpTomoAlignedTilt> tilts, WarpTomoTiltImages images) =>
+        tilts == null || images == null ? [] : tilts.Where(t => t.Used && images.Thumbnails.ContainsKey(t.Index)).OrderBy(t => t.AngleDegrees).ToList();
+
+    /// <summary>The viewer tilt to show for the selected tilt: itself, else the nearest in angle; else the one nearest 0°.</summary>
+    public static int ViewerIndex(IReadOnlyList<WarpTomoAlignedTilt> shown, IReadOnlyList<WarpTomoAlignedTilt> tilts, int? selected)
+    {
+        if (shown.Count == 0) return 0;
+        double angle = tilts?.FirstOrDefault(t => t.Index == selected)?.AngleDegrees ?? 0;
+        return shown.Select((t, i) => (i, d: t.Index == selected ? -1 : Math.Abs(t.AngleDegrees - angle))).MinBy(x => x.d).i;
+    }
 
     /// <summary>MissAlignment's axis offset correction of each used tilt, X and Y (Å).</summary>
     public static IReadOnlyList<WarpTomoTiltPlot.Set> CorrectionSets(MissAlignmentResult miss) =>

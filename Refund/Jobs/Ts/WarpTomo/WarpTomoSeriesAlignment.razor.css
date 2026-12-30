@@ -1,8 +1,20 @@
-.alignment-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--w-space) var(--w-space-l); align-items: start; }
+/* Alignment above MissAlignment. Wide: the aligned tilts on the left, the per-tilt plots beside them; MissAlignment's
+   plots side by side. Narrow: one column. */
+.alignment-grid { display: flex; flex-direction: column; gap: var(--w-space-l); }
 .block { min-width: 0; }
 .block .readings { margin-bottom: var(--w-space-s); }
-.block ::deep .xy-plot { margin-top: var(--w-space-m); }
+.align-view-grid { display: grid; grid-template-columns: minmax(280px, 420px) minmax(0, 1fr); gap: var(--w-space-s) var(--w-space-l); align-items: start; }
+.tilt-view { min-width: 0; }
+.tilt-caption { display: flex; align-items: center; gap: 0 var(--w-space-xs); flex-wrap: wrap; min-height: 32px; margin: 0; font-size: var(--w-text-s); color: var(--w-muted); }
+.tilt-caption b { font-size: var(--w-text); font-weight: 600; color: var(--colorNeutralForeground1); }
+.axis-key { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; }
+.axis-key i { width: 16px; height: 0; border-top: 2px dashed var(--tilt-axis-color, #4cc2ff); }
+.tilt-stack { height: 440px; }
+.tilt-placeholder { width: 100%; aspect-ratio: 3 / 4; max-height: 440px; }
+.align-plots, .miss-plots { display: flex; flex-direction: column; gap: var(--w-space-m); min-width: 0; }
+.miss-plots { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--w-space-m) var(--w-space-l); align-items: start; }
 
 @container series-detail (max-width: 720px) {
-    .alignment-grid { grid-template-columns: minmax(0, 1fr); }
+    .align-view-grid, .miss-plots { grid-template-columns: minmax(0, 1fr); }
+    .tilt-view { max-width: 420px; }
 }

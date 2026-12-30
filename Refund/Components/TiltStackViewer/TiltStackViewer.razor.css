@@ -1,1 +1,2 @@
-/* Minimal styling for TiltStackViewer */
+/* The tilt axis over the aligned tilts: a dashed line of constant screen width. */
+.tilt-axis { stroke: var(--tilt-axis-color, #4cc2ff); stroke-width: 1.5; stroke-dasharray: 6 4; pointer-events: visibleStroke; }

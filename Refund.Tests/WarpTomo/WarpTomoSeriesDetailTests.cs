@@ -83,7 +83,7 @@ public sealed class WarpTomoSeriesDetailTests
         string log = Path.ChangeExtension(series.Path, ".log");
         File.WriteAllLines(log, [" view   rotation    tilt    deltilt     mag      dmag      skew    resid-nm", "    1     -85.0"]);
 
-        var (tilts, error) = new WarpTomoEvidenceReader().Alignment(series.Path, series.Path, log);
+        var (tilts, error) = new WarpTomoEvidenceReader().Alignment(series.Path, series.Path, log, Path.GetDirectoryName(series.Path)!);
         Assert.Equal(3, tilts.Count);
         Assert.All(tilts, t => Assert.Null(t.ResidualNanometer));
         Assert.StartsWith("Can't read the residuals in tiltalign's log: Line 2", error);
@@ -92,7 +92,7 @@ public sealed class WarpTomoSeriesDetailTests
     [Fact]
     public void AViewIsTheStacksKthTiltAndACutTiltHasNoResidual()
     {
-        WarpTomoAlignedTilt Tilt(int t, bool used) => new(t, -40 + 20 * t, used, 0, 0, null);
+        WarpTomoAlignedTilt Tilt(int t, bool used) => new(t, -40 + 20 * t, used, 85, 0, 0, null);
         WarpTomoAlignedTilt[] tilts = [Tilt(0, true), Tilt(1, false), Tilt(2, true), Tilt(3, true), Tilt(4, false)];
         // Tilt 1 is not in the stack; the aligner cut tilt 4, whose view tiltalign still lists.
         bool[] stack = [true, false, true, true, true];
@@ -116,7 +116,7 @@ public sealed class WarpTomoSeriesDetailTests
         series.TiltAxisOffsetX = [12, -4, 99];
         series.TiltAxisOffsetY = [-3, 7, 99];
 
-        var tilts = WarpTomoEvidenceReader.ReadAlignment(series);
+        var tilts = WarpTomoEvidenceReader.ReadAlignment(series, Path.GetDirectoryName(series.Path)!);
         Assert.Equal([(-20.0, true, 12.0, -3.0), (0.0, true, -4.0, 7.0), (20.0, false, 99.0, 99.0)], tilts.Select(t => (t.AngleDegrees, t.Used, t.ShiftXAngstrom, t.ShiftYAngstrom)));
 
         var sets = WarpTomoSeriesDetailModel.ShiftSets(tilts);
@@ -125,6 +125,68 @@ public sealed class WarpTomoSeriesDetailTests
         Assert.Equal(new double?[] { -3, 7 }, sets[1].Points.Select(p => p.Y));
         Assert.Equal("X +12.0 · Y −3.0 Å", WarpTomoSeriesDetailModel.XyReading(sets, 0));
         Assert.Null(WarpTomoSeriesDetailModel.XyReading(sets, 2));
+    }
+
+    [Fact]
+    public void TheAlignmentViewerStepsThroughTheKeptTiltsWithThumbnailsAndPlotsTheAxisBesideTheMdocs()
+    {
+        using var synthetic = new SyntheticTiltSeries();
+        var series = synthetic.Series([0, -20, 20, 40]);
+        series.UseTilt = [true, true, true, false];
+        series.TiltAxisAngles = [84.5f, 84.1f, 0.2f, 84];
+        series.TiltAxisOffsetX = [16, -8, 0, 0];
+        series.TiltAxisOffsetY = [-4, 2, 0, 0];
+        string directory = Path.GetDirectoryName(series.Path)!;
+        var tilts = WarpTomoEvidenceReader.ReadAlignment(series, directory);
+        Assert.Equal([84.5, 84.1, 0.2, 84], tilts.Select(t => Math.Round(t.AxisDegrees, 2)));
+        // The tomostar's movie names are relative to its folder.
+        Assert.Equal(Path.Combine(directory, "series0_tilt1.mrc"), tilts[1].MoviePath);
+
+        // A 64 × 48 stack at 4 Å/px with 32 × 24 thumbnails: the thumbnails are at 8 Å/px. The tilt the aligner cut and
+        // the one without a thumbnail are not shown.
+        string folder = Path.Combine(Path.GetDirectoryName(series.Path)!, "tiltstack", "series0"), thumbnails = Path.Combine(folder, "thumbnails");
+        Directory.CreateDirectory(thumbnails);
+        using (var stack = new Image(new[] { new float[64 * 48] }, new int3(64, 48, 1))) stack.WriteMRC(Path.Combine(folder, "series0.st"), 4, true);
+        foreach (int t in new[] { 0, 1, 3 })
+            using (var png = new Image(new[] { new float[32 * 24] }, new int3(32, 24, 1))) png.WritePNG(Path.Combine(thumbnails, $"series0_tilt{t}.png"));
+        var images = new WarpTomoEvidenceReader().TiltImages(tilts, Path.Combine(folder, "series0.st"), movie => Path.Combine(thumbnails, Path.GetFileNameWithoutExtension(movie) + ".png"));
+        Assert.Equal(8, images!.PixelSizeAngstrom);
+        Assert.Equal([0, 1], images.Thumbnails.Keys.Order());
+        Assert.Null(new WarpTomoEvidenceReader().TiltImages(tilts, Path.Combine(folder, "missing.st"), movie => Path.Combine(thumbnails, Path.GetFileNameWithoutExtension(movie) + ".png")));
+
+        var shown = WarpTomoSeriesDetailModel.ViewerTilts(tilts, images);
+        Assert.Equal([1, 0], shown.Select(t => t.Index));
+        // The selected tilt, or the shown one nearest it in angle; without a selection the one nearest 0°.
+        Assert.Equal((0, 1, 1), (WarpTomoSeriesDetailModel.ViewerIndex(shown, tilts, 1), WarpTomoSeriesDetailModel.ViewerIndex(shown, tilts, 2), WarpTomoSeriesDetailModel.ViewerIndex(shown, tilts, null)));
+
+        // The mdoc entry of each tilt is the one whose session tilt has the tilt's processing path: the session's tilts
+        // parallel the mdoc's, and a tilt without a session tilt (one of an earlier import) has none.
+        WarpTomoSeriesTilt Mdoc(string movie, float axis) => new() { MovieName = movie, AxisAngleDegrees = axis };
+        WarpTomoSeriesTilt[] mdoc = [Mdoc("TS_001.eer", 84.2f), Mdoc("TS_000.eer", 84.3f), Mdoc("TS_002.eer", 84.4f)];
+        WarpTomoTilt[] movies = [new() { ProcessingPath = Path.Combine(directory, "series0_tilt1.mrc") }, new() { ProcessingPath = Path.Combine(directory, "sub", "..", "series0_tilt0.mrc") }, null];
+        var matched = WarpTomoSeriesDetailModel.MetadataMatches(movies, mdoc, tilts.Select(t => t.MoviePath));
+        Assert.Equal([mdoc[1], mdoc[0], null, null], matched);
+        var axes = WarpTomoSeriesDetailModel.AxisSets(tilts, matched);
+        Assert.Equal(["ref", "used"], axes.Select(a => a.Class));
+        Assert.Equal(new double?[] { 84.3f, 84.2f, null }, axes[0].Points.Select(p => p.Y));
+        Assert.Equal(new double?[] { 84.5f, 84.1f, 0.2f }, axes[1].Points.Select(p => p.Y));
+    }
+
+    [Theory]
+    [InlineData(84, 0)]
+    [InlineData(84, -50)]
+    [InlineData(-95.5, 30)]
+    [InlineData(3, 60)]
+    public void TheViewersRotationByTheAxisAnglePutsWarpsTiltAxisOnTheVertical(float axis, float tilt)
+    {
+        // Warp projects the specimen's tilt axis (its Y) into a tilt image with its tilt matrix; the thumbnail is written
+        // with Y up, and the viewer draws it in SVG's Y-down frame, rotated by the axis angle (clockwise on screen).
+        float3 direction = Matrix3.Euler(tilt: tilt * MathF.PI / 180, rot: 0, psi: -axis * MathF.PI / 180) * new float3(0, 1, 0);
+        (double x, double y) screen = (direction.X, -direction.Y);
+        double a = axis * Math.PI / 180;
+        var rotated = (x: screen.x * Math.Cos(a) - screen.y * Math.Sin(a), y: screen.x * Math.Sin(a) + screen.y * Math.Cos(a));
+        Assert.Equal(0, rotated.x, 5);
+        Assert.Equal(-1, rotated.y, 5);
     }
 
     [Fact]
@@ -205,7 +267,7 @@ public sealed class WarpTomoSeriesDetailTests
         IReadOnlyList<WarpTomoTilt> movies = [Imported(0, "TS_000.eer"), Imported(1, "TS_001.eer"), null];
         // The aligner refined −40° to −40.27° and 0° to +0.18°; a tilt from a movie the import no longer has, or without one, has none.
         WarpTomoCtfTilt[] tilts = [Fitted(0, -40.27, "TS_001.eer"), Fitted(1, 0.18, "TS_000.eer"), Fitted(2, 20, "TS_009.eer"), Fitted(3, 40, "")];
-        Assert.Equal([movies[1], movies[0], null, null], WarpTomoSeriesDetailModel.MetadataMovies(movies, tilts));
+        Assert.Equal([movies[1], movies[0], null, null], WarpTomoSeriesDetailModel.MetadataMovies(movies, tilts.Select(t => t.MoviePath)));
     }
 
     [Fact]

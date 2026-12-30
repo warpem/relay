@@ -8,7 +8,7 @@
     var ctf = WarpTomoText.Status(Series, "ctf");
     var tilts = Evidence.Ctf ?? [];
     var used = tilts.Where(t => t.Used).ToList();
-    var movies = WarpTomoSeriesDetailModel.MetadataMovies(Movies, tilts);
+    var movies = WarpTomoSeriesDetailModel.MetadataMovies(Movies, tilts.Select(t => t.MoviePath));
     var shown = tilts.FirstOrDefault(t => t.Index == _tilt) ?? used.MinBy(t => Math.Abs(t.AngleDegrees)) ?? tilts.FirstOrDefault();
     // The slider runs over the tilts the fit used; a tilt it left out, picked in a plot, puts it at the used tilt nearest in angle.
     int slider = shown == null || used.Count == 0 ? 0 : used.IndexOf(used.MinBy(t => Math.Abs(t.AngleDegrees - shown.AngleDegrees)));

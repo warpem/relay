@@ -5,15 +5,24 @@ using Refund.Services.LiveSession;
 using Warp;
 using Warp.Headers;
 using Warp.Tools;
+using SkiaSharp;
 
 namespace Refund.Services.WarpTomo;
 
 /// <summary>
 /// One tilt of a series' alignment, by its index in the series' metadata: its angle (°), whether the aligner kept it,
-/// its axis offsets (Warp's TiltAxisOffsetX/Y, Å) and IMOD tiltalign's residual for its view (nm), null where tiltalign
-/// reported none (AreTomo, a view tiltalign left out, a log in pixels).
+/// its tilt axis angle (Warp's TiltAxisAngles, °), its axis offsets (Warp's TiltAxisOffsetX/Y, Å), IMOD tiltalign's
+/// residual for its view (nm), null where tiltalign reported none (AreTomo, a view tiltalign left out, a log in pixels),
+/// and its tilt movie's processing path (Warp's TiltMoviePaths, made absolute), whose name names its tilt-stack thumbnail.
 /// </summary>
-public sealed record WarpTomoAlignedTilt(int Index, double AngleDegrees, bool Used, double ShiftXAngstrom, double ShiftYAngstrom, double? ResidualNanometer);
+public sealed record WarpTomoAlignedTilt(int Index, double AngleDegrees, bool Used, double AxisDegrees, double ShiftXAngstrom, double ShiftYAngstrom, double? ResidualNanometer,
+    string MoviePath = "");
+
+/// <summary>
+/// The tilt-stack thumbnails of the tilts an alignment kept, by their index in its metadata, and the thumbnails' pixel
+/// size (Å/px): the stack's, scaled by the stack's width over the thumbnails'.
+/// </summary>
+public sealed record WarpTomoTiltImages(IReadOnlyDictionary<int, string> Thumbnails, double PixelSizeAngstrom);
 
 /// <summary>
 /// One tilt of a series' tilt-series CTF fit, by its index in the fit's metadata: its angle (°), whether the fit used it,
@@ -26,12 +35,13 @@ public sealed record WarpTomoCtfTilt(int Index, double AngleDegrees, bool Used, 
 /// <summary>
 /// What a series' collected stages left per tilt: its alignment, the MissAlignment result collected with it and its
 /// tilt-series CTF fit, each empty (null) before the stage was collected. <see cref="CtfSeriesPath"/> is the CTF fit's
-/// metadata, its power spectra beside it, for the spectrum viewer; null without both. <see cref="ResidualError"/> says why
-/// tiltalign's residuals could not be read beside the alignment; <see cref="ReadError"/> why the files could not be read,
-/// with nothing else.
+/// metadata, its power spectra beside it, for the spectrum viewer; null without both. <see cref="AlignedImages"/> are the
+/// thumbnails of the alignment's tilts; null without the alignment, the stack or any thumbnail. <see cref="ResidualError"/>
+/// says why tiltalign's residuals could not be read beside the alignment; <see cref="ReadError"/> why the files could not
+/// be read, with nothing else.
 /// </summary>
 public sealed record WarpTomoSeriesEvidence(IReadOnlyList<WarpTomoAlignedTilt> Alignment, MissAlignmentResult Miss, IReadOnlyList<WarpTomoCtfTilt> Ctf, string CtfSeriesPath,
-    string ResidualError = null, string ReadError = null)
+    string ResidualError = null, string ReadError = null, WarpTomoTiltImages AlignedImages = null)
 {
     public static readonly WarpTomoSeriesEvidence Empty = new(null, null, null, null);
     public static WarpTomoSeriesEvidence Unreadable(string error) => new(null, null, null, null, ReadError: error);
@@ -109,10 +119,11 @@ internal sealed class WarpTomoEvidenceReader
     /// <param name="stack">The tilt-stack snapshot: its used tilts are the stack's views, in order.</param>
     /// <param name="align">The alignment snapshot.</param>
     /// <param name="log">The tiltalign log copied with the alignment; there is none for AreTomo.</param>
+    /// <param name="seriesDirectory">The folder of the series' .tomostar, which the alignment's movie paths are relative to.</param>
     /// <returns>The tilts, with their residuals when the log has them, and why the log's residuals can't be read.</returns>
-    public (IReadOnlyList<WarpTomoAlignedTilt> Tilts, string ResidualError) Alignment(string stack, string align, string log)
+    public (IReadOnlyList<WarpTomoAlignedTilt> Tilts, string ResidualError) Alignment(string stack, string align, string log, string seriesDirectory)
     {
-        var tilts = Cached(align, path => ReadAlignment(new TiltSeries(path)));
+        var tilts = Cached(align, path => ReadAlignment(new TiltSeries(path), seriesDirectory));
         if (tilts == null) return (null, null);
         TiltAlignLog views;
         try { views = Cached(log, path => TiltAlignLog.Parse(File.ReadLines(path))); }
@@ -122,8 +133,25 @@ internal sealed class WarpTomoEvidenceReader
         return (WithResiduals(tilts, used, views), null);
     }
 
-    internal static WarpTomoAlignedTilt[] ReadAlignment(TiltSeries s) => Enumerable.Range(0, s.NTilts)
-        .Select(t => new WarpTomoAlignedTilt(t, s.Angles[t], s.UseTilt[t], s.TiltAxisOffsetX[t], s.TiltAxisOffsetY[t], null)).ToArray();
+    internal static WarpTomoAlignedTilt[] ReadAlignment(TiltSeries s, string seriesDirectory) => Enumerable.Range(0, s.NTilts)
+        .Select(t => new WarpTomoAlignedTilt(t, s.Angles[t], s.UseTilt[t], s.TiltAxisAngles[t], s.TiltAxisOffsetX[t], s.TiltAxisOffsetY[t], null,
+            s.TiltMoviePaths.ElementAtOrDefault(t) is { Length: > 0 } movie ? Path.GetFullPath(movie, seriesDirectory) : "")).ToArray();
+
+    /// <summary>
+    /// The thumbnails <paramref name="thumbnail"/> names for the tilts the alignment kept, those that are there, with
+    /// their pixel size from the stack's header; null without the stack, its pixel size or any thumbnail.
+    /// </summary>
+    /// <param name="stack">The series' tilt stack, which the thumbnails were made with.</param>
+    /// <param name="thumbnail">The thumbnail path of a tilt movie.</param>
+    public WarpTomoTiltImages TiltImages(IReadOnlyList<WarpTomoAlignedTilt> tilts, string stack, Func<string, string> thumbnail)
+    {
+        var paths = tilts.Where(t => t.Used && t.MoviePath.Length > 0).Select(t => (t.Index, Path: thumbnail(t.MoviePath))).Where(t => File.Exists(t.Path))
+            .ToDictionary(t => t.Index, t => t.Path);
+        if (paths.Count == 0 || Volume(stack) is not { X: > 0, PixelSizeAngstrom: > 0 } header) return null;
+        using var codec = SKCodec.Create(paths.Values.First());
+        if (codec is not { Info.Width: > 0 }) return null;
+        return new(paths, header.PixelSizeAngstrom * header.X / codec.Info.Width);
+    }
 
     /// <summary>
     /// The tilts with tiltalign's residual of their view: view k is the k-th tilt the stack holds (those <paramref name="stackUsed"/>,

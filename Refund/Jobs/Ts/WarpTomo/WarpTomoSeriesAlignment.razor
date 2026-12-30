@@ -1,7 +1,8 @@
 @using Refund.Services.WarpTomo
 @using Refund.Services.LiveSession
-@* Series › Alignment: the alignment's residual and axis offsets per tilt, and MissAlignment's failed steps and per-tilt
-   changes. *@
+@using Refund.Components.TiltStackViewer
+@* Series › Alignment: the tilts as aligned, with the tilt axis, beside the alignment's residual, axis offsets and axis
+   angle per tilt; then MissAlignment's failed steps and per-tilt changes. *@
 
 @{
     var align = WarpTomoText.Status(Series, "align");
@@ -18,17 +19,51 @@
         </WarpTomoSubTabHead>
         <dl class="readings">
             <div><dt>Axis</dt><dd>@WarpTomoSeriesDetailModel.Reading(Series.AlignedAxisDegrees, "0.00;−0.00", "°")</dd></div>
+            <div><dt>Mdoc axis</dt><dd>@WarpTomoSeriesDetailModel.Reading(Series.ImportedTilts.Count > 0 ? WarpTomoSession.MdocAxis(Series) : null, "0.00;−0.00", "°")</dd></div>
             <div><dt>Residual</dt><dd>@WarpTomoSeriesDetailModel.Reading(Series.AlignedResidualNanometer, "0.00", " nm")</dd></div>
             @if (tilts != null) { <div><dt>Tilts kept</dt><dd>@tilts.Count(t => t.Used)<span> of @tilts.Count</span></dd></div> }
         </dl>
         @if (align == StageStatus.Failed && WarpTomoText.Failure(Series, "align") is { Length: > 0 } error) { <WarpTomoStageError Error="@error" /> }
         @if (Series.AlignedAxisProblem.Length > 0) { <p class="stage-warning">@Series.AlignedAxisProblem</p> }
         @if (Evidence.ResidualError is { } residualError) { <p class="stage-warning" role="status">@residualError</p> }
-        @{ var residuals = tilts == null ? [] : WarpTomoSeriesDetailModel.ResidualSets(tilts); var shifts = tilts == null ? [] : WarpTomoSeriesDetailModel.ShiftSets(tilts); }
-        <WarpTomoTiltPlot Label="Residual per tilt" Unit="nm" Format="0.00" Sets="residuals" Include="0" Height="110" XMin="-range" XMax="range" Selected="_selected" OnSelect="@(i => _selected = i)"
-                          Reading="@Read(residuals, "0.00", "nm")" Empty="@(tilts == null ? WarpTomoSeriesDetailModel.Waiting(align, "alignment") : "No residuals: the aligner's log has none per view")" />
-        <WarpTomoTiltPlot Label="Axis offset per tilt" Unit="Å" Sets="shifts" Keys="WarpTomoSeriesDetailModel.XyKeys" Include="0" Height="110" XMin="-range" XMax="range" Selected="_selected" OnSelect="@(i => _selected = i)"
-                          Reading="@(tilts == null ? null : WarpTomoSeriesDetailModel.XyReading(shifts, _selected))" Empty="@WarpTomoSeriesDetailModel.Waiting(align, "alignment")" Class="xy-plot" />
+        @{
+            var residuals = tilts == null ? [] : WarpTomoSeriesDetailModel.ResidualSets(tilts);
+            var shifts = tilts == null ? [] : WarpTomoSeriesDetailModel.ShiftSets(tilts);
+            var axes = tilts == null ? [] : WarpTomoSeriesDetailModel.AxisSets(tilts, WarpTomoSeriesDetailModel.MetadataMatches(Movies, Series.Tilts, tilts.Select(t => t.MoviePath)));
+            var images = Evidence.AlignedImages;
+            var viewed = WarpTomoSeriesDetailModel.ViewerTilts(tilts, images);
+            int at = WarpTomoSeriesDetailModel.ViewerIndex(viewed, tilts, _selected);
+            // Until a tilt is picked, the plots mark the one the viewer opens on.
+            int? selected = _selected ?? (viewed.Count > 0 ? viewed[at].Index : null);
+        }
+        <div class="align-view-grid">
+            <div class="tilt-view">
+                @if (viewed.Count > 0)
+                {
+                    var shown = viewed[at];
+                    <p class="tilt-caption"><b>@WarpTomoSeriesDetailModel.Angle(shown.AngleDegrees)</b> · tilt @(at + 1) of @viewed.Count kept<span class="axis-key"><i aria-hidden="true"></i>tilt axis</span></p>
+                    <div class="tilt-stack">
+                        <TiltStackViewer @key="@($"{Series.Name}:{Revision}")" ImagePaths="@viewed.Select(t => images.Thumbnails[t.Index]).ToArray()"
+                                         TiltAngles="@viewed.Select(t => (float)t.AngleDegrees).ToArray()" AxisAngles="@viewed.Select(t => (float)t.AxisDegrees).ToArray()"
+                                         AxisShiftsX="@viewed.Select(t => (float)(t.ShiftXAngstrom / images.PixelSizeAngstrom)).ToArray()"
+                                         AxisShiftsY="@viewed.Select(t => (float)(t.ShiftYAngstrom / images.PixelSizeAngstrom)).ToArray()"
+                                         Index="at" IndexChanged="@(i => _selected = viewed[Math.Clamp(i, 0, viewed.Count - 1)].Index)" ShowTiltAxis="true" MinWidth="240" MinHeight="300" />
+                    </div>
+                }
+                else
+                {
+                    <div class="tilt-placeholder image-well"><div class="empty-evidence">@(tilts == null ? WarpTomoSeriesDetailModel.Waiting(align, "alignment") : "No tilt-stack thumbnails for this alignment")</div></div>
+                }
+            </div>
+            <div class="align-plots">
+                <WarpTomoTiltPlot Label="Residual per tilt" Unit="nm" Format="0.00" Sets="residuals" Include="0" Height="110" XMin="-range" XMax="range" Selected="selected" OnSelect="@(i => _selected = i)"
+                                  Reading="@Read(residuals, "0.00", "nm", selected)" Empty="@(tilts == null ? WarpTomoSeriesDetailModel.Waiting(align, "alignment") : "No residuals: the aligner's log has none per view")" />
+                <WarpTomoTiltPlot Label="Axis offset per tilt" Unit="Å" Sets="shifts" Keys="WarpTomoSeriesDetailModel.XyKeys" Include="0" Height="110" XMin="-range" XMax="range" Selected="selected" OnSelect="@(i => _selected = i)"
+                                  Reading="@(tilts == null ? null : WarpTomoSeriesDetailModel.XyReading(shifts, selected))" Empty="@WarpTomoSeriesDetailModel.Waiting(align, "alignment")" />
+                <WarpTomoTiltPlot Label="Tilt axis per tilt" Unit="°" Format="0.00" Sets="axes" Keys="AxisKeys" Height="110" XMin="-range" XMax="range" Selected="selected" OnSelect="@(i => _selected = i)"
+                                  Reading="@AxisReading(axes, selected)" Empty="@WarpTomoSeriesDetailModel.Waiting(align, "alignment")" />
+            </div>
+        </div>
     </section>
 
     <section class="block" aria-label="MissAlignment">
@@ -48,10 +83,12 @@
             @if (Series.Miss is { Error.Length: > 0 } failedRun) { <WarpTomoStageError Error="@failedRun.Error" /> }
             else if (miss == StageStatus.Failed && WarpTomoText.Failure(Series, "miss") is { Length: > 0 } missError) { <WarpTomoStageError Error="@missError" /> }
             var corrections = result is { Error.Length: 0 } ? WarpTomoSeriesDetailModel.CorrectionSets(result) : []; var warps = result is { Error.Length: 0 } ? WarpTomoSeriesDetailModel.WarpSets(result) : [];
-            <WarpTomoTiltPlot Label="Axis offset correction per tilt" Unit="Å" Sets="corrections" Keys="WarpTomoSeriesDetailModel.XyKeys" Include="0" Height="110" XMin="-range" XMax="range" Selected="_missSelected" OnSelect="@(i => _missSelected = i)"
-                              Reading="@(corrections.Count == 0 ? null : WarpTomoSeriesDetailModel.XyReading(corrections, _missSelected))" Empty="@WarpTomoSeriesDetailModel.Waiting(miss, "MissAlignment")" Class="xy-plot" />
-            <WarpTomoTiltPlot Label="Largest warp change per tilt" Unit="Å" Sets="warps" Include="0" Height="88" XMin="-range" XMax="range" Selected="_missSelected" OnSelect="@(i => _missSelected = i)"
-                              Reading="@Read(warps, "0.0", "Å", _missSelected)" Empty="@WarpTomoSeriesDetailModel.Waiting(miss, "MissAlignment")" />
+            <div class="miss-plots">
+                <WarpTomoTiltPlot Label="Axis offset correction per tilt" Unit="Å" Sets="corrections" Keys="WarpTomoSeriesDetailModel.XyKeys" Include="0" Height="110" XMin="-range" XMax="range" Selected="_missSelected" OnSelect="@(i => _missSelected = i)"
+                                  Reading="@(corrections.Count == 0 ? null : WarpTomoSeriesDetailModel.XyReading(corrections, _missSelected))" Empty="@WarpTomoSeriesDetailModel.Waiting(miss, "MissAlignment")" />
+                <WarpTomoTiltPlot Label="Largest warp change per tilt" Unit="Å" Sets="warps" Include="0" Height="110" XMin="-range" XMax="range" Selected="_missSelected" OnSelect="@(i => _missSelected = i)"
+                                  Reading="@Read(warps, "0.0", "Å", _missSelected)" Empty="@WarpTomoSeriesDetailModel.Waiting(miss, "MissAlignment")" />
+            </div>
         }
     </section>
 </div>
@@ -59,11 +96,26 @@
 @code {
     [Parameter, EditorRequired] public WarpTomoSeries Series { get; set; }
     [Parameter, EditorRequired] public WarpTomoSeriesEvidence Evidence { get; set; }
+    /// <summary>The series' session tilts, which the alignment's tilts are matched to by their movie.</summary>
+    [Parameter, EditorRequired] public IReadOnlyList<WarpTomoTilt> Movies { get; set; }
+    /// <summary>Changes when the series' stages are collected anew, so the tilt viewer reloads the rewritten thumbnails.</summary>
+    [Parameter] public string Revision { get; set; }
     [Parameter] public EventCallback<WarpTomoSetupPage> OpenSetup { get; set; }
 
+    /// <summary>The selected tilt, by its index in the alignment's metadata; null shows the kept tilt nearest 0°.</summary>
     private int? _selected, _missSelected;
 
-    private string Read(IReadOnlyList<WarpTomoTiltPlot.Set> sets, string format, string unit) => Read(sets, format, unit, _selected);
+    private static readonly IReadOnlyList<(string, string, string)> AxisKeys = [("used", "Aligned", null), ("ref", "Mdoc", null)];
+
+    /// <param name="sets">The <see cref="WarpTomoSeriesDetailModel.AxisSets"/>: the mdoc's first, then the alignment's.</param>
+    private static string AxisReading(IReadOnlyList<WarpTomoTiltPlot.Set> sets, int? selected)
+    {
+        var aligned = sets.ElementAtOrDefault(1)?.Points.FirstOrDefault(p => p.Key == selected)?.Y;
+        if (aligned is not { } a) return null;
+        var mdoc = sets[0].Points.FirstOrDefault(p => p.Key == selected)?.Y;
+        return $"{a:0.00;−0.00}°" + (mdoc is { } m ? $" · mdoc {m:0.00;−0.00}°" : "");
+    }
+
     private static string Read(IReadOnlyList<WarpTomoTiltPlot.Set> sets, string format, string unit, int? selected) =>
         sets.SelectMany(s => s.Points).FirstOrDefault(p => p.Key == selected) is { Y: { } v } p ? $"{WarpTomoSeriesDetailModel.Angle(p.X)} · {v.ToString(format)} {unit}" : null;
 }

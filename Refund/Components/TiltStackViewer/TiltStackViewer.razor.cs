@@ -247,6 +247,24 @@ public partial class TiltStackViewer : ComponentBase, IDisposable
     public float[] AxisShiftsY { get; set; } = Array.Empty<float>();
 
     /// <summary>
+    /// The shown tilt's index into <see cref="ImagePaths"/>; null leaves it to the slider.
+    /// </summary>
+    [Parameter]
+    public int? Index { get; set; }
+
+    /// <summary>
+    /// Raised with the shown tilt's index when the slider moves it.
+    /// </summary>
+    [Parameter]
+    public EventCallback<int> IndexChanged { get; set; }
+
+    /// <summary>
+    /// Draws the tilt axis: the vertical through the images' centre once each is rotated by its axis angle.
+    /// </summary>
+    [Parameter]
+    public bool ShowTiltAxis { get; set; }
+
+    /// <summary>
     /// Minimum width of the viewer component in pixels.
     /// </summary>
     [Parameter]
@@ -517,6 +535,9 @@ public partial class TiltStackViewer : ComponentBase, IDisposable
     
     protected override async Task OnParametersSetAsync()
     {
+        if (Index is { } index && index >= 0 && index < ImagePaths.Length)
+            currentImageIndex = index;
+
         // Cancel any pending parameter change operations
         _parameterChangeCts.Cancel();
         _parameterChangeCts.Dispose();
@@ -619,6 +640,7 @@ public partial class TiltStackViewer : ComponentBase, IDisposable
             
             // Trigger state change
             await InvokeAsync(StateHasChanged);
+            await IndexChanged.InvokeAsync(newValue);
         }
         catch (OperationCanceledException)
         {

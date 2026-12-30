@@ -246,15 +246,18 @@ public sealed partial class WarpTomoSession
         File.Copy(source, temporary, true); File.Move(temporary, target, true);
     }
     /// <summary>
-    /// Outside the lock: the per-tilt results of the series' collected alignment, MissAlignment and tilt-series CTF fit,
-    /// the latter with the power spectra kept beside its snapshot.
+    /// Outside the lock: the per-tilt results of the series' collected alignment, with the thumbnails its stack made,
+    /// MissAlignment and tilt-series CTF fit, the latter with the power spectra kept beside its snapshot.
     /// </summary>
     public WarpTomoSeriesEvidence SeriesEvidence(string name)
     {
         string ctf = SnapshotPath(name, "ctf");
         var tilts = _evidence.Ctf(ctf, SeriesDirectory);
-        var (aligned, residualError) = _evidence.Alignment(SnapshotPath(name, "stack"), SnapshotPath(name, "align"), AlignLogPath(name));
-        return new(aligned, _evidence.Miss(MissKeptPath(name)), tilts, tilts != null && File.Exists(CtfSpectrumPath(name)) ? ctf : null, residualError);
+        var (aligned, residualError) = _evidence.Alignment(SnapshotPath(name, "stack"), SnapshotPath(name, "align"), AlignLogPath(name), SeriesDirectory);
+        string aligner = AlignerDirectory(name);
+        var images = aligned == null ? null
+            : _evidence.TiltImages(aligned, Path.Combine(aligner, name + ".st"), movie => Path.Combine(aligner, TiltSeries.TiltStackThumbnailDirName, global::Warp.Tools.Helper.PathToName(movie) + ".png"));
+        return new(aligned, _evidence.Miss(MissKeptPath(name)), tilts, tilts != null && File.Exists(CtfSpectrumPath(name)) ? ctf : null, residualError, AlignedImages: images);
     }
 
     /// <summary>A tomogram's size and pixel size from its header, outside the lock; null when the file is not there, and the read's exception when its header can't be read.</summary>

@@ -295,7 +295,7 @@ public sealed partial class WarpTomoSession
     }
 
     /// <summary>The mdoc's tilt axis of a series, ° within (−180, 180]: the circular mean over the tilts its import uses.</summary>
-    private static double MdocAxis(WarpTomoSeries s)
+    internal static double MdocAxis(WarpTomoSeries s)
     {
         var used = s.ImportedTilts.Where(t => t.Excluded == null).Select(t => t.Identity).ToHashSet();
         return TiltAxisConsensus.CircularMeanDegrees(s.Tilts.Where(t => used.Contains(t.Identity)).Select(t => (double)t.AxisAngleDegrees).ToArray()) ?? 0;

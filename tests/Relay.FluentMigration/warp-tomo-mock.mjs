@@ -414,6 +414,47 @@ async function seriesSubTabs(name) {
     await shot('detail-alignment');
     console.log(`PASS: Alignment draws ${residuals} residuals per tilt and ${offsets} X/Y axis offsets`);
 
+    // The tilts as aligned: one thumbnail per kept tilt, one shown, rotated by its axis angle, with the tilt axis drawn
+    // on the vertical through the images' centre. The axis per tilt sits beside the mdoc's.
+    // The axis is drawn once the viewer has read the thumbnails' size.
+    await d.locator('.tilt-stack svg line.tilt-axis').waitFor({ state: 'attached', timeout: 30000 });
+    const tiltView = () => page.evaluate(() => {
+        const images = [...document.querySelectorAll('.series-detail .tilt-stack svg image')];
+        const shown = images.filter(i => i.style.display !== 'none');
+        const axis = document.querySelector('.series-detail .tilt-stack svg line.tilt-axis');
+        const plot = [...document.querySelectorAll('.series-detail .tilt-plot')].find(p => /^Tilt axis per tilt/.test(p.querySelector('.metric-name')?.textContent));
+        return { images: images.length, shown: shown.length, transform: shown[0]?.getAttribute('transform') ?? '', width: Number(images[0]?.getAttribute('width')),
+            axis: axis && [axis.getAttribute('x1'), axis.getAttribute('x2')].map(Number), caption: document.querySelector('.series-detail .tilt-caption')?.textContent.trim() ?? '',
+            aligned: plot?.querySelectorAll('.pt.used').length ?? 0, mdoc: plot?.querySelectorAll('.pt.ref').length ?? 0,
+            readings: [...document.querySelectorAll('.series-detail .tilt-plot .selected-reading')].map(r => r.textContent.trim()) };
+    });
+    const opened = await tiltView();
+    assert.equal(opened.images, residuals, `${opened.images} tilt images for ${residuals} kept tilts`);
+    assert.equal(opened.shown, 1);
+    assert.deepEqual([opened.aligned, opened.mdoc], [residuals, residuals], 'The axis plot lacks an aligned or mdoc point per kept tilt');
+    assert.match(opened.transform, /^rotate\(-?[\d.]+, [\d.]+, [\d.]+\) translate\(/);
+    assert.deepEqual(opened.axis, [opened.width / 2, opened.width / 2], 'The tilt axis is not the vertical through the centre');
+    assert.match(await reading('Mdoc axis'), /^−?\d+\.\d\d°$/);
+    assert.match(opened.caption, new RegExp(`^([+−]\\d+|0)° · tilt \\d+ of ${residuals} kept`));
+    // Until a tilt is picked, the plots read the tilt the viewer opens on.
+    assert.ok(opened.readings[0]?.startsWith(opened.caption.split(' ')[0]), `The residual plot reads "${opened.readings[0]}" for the shown "${opened.caption}"`);
+    // A point picked in a plot moves the viewer to its tilt; the viewer's slider moves the plots' selection.
+    const pickPoint = d.locator('.align-plots .tilt-plot').first().locator('.pt').last();
+    const pointAngle = (await pickPoint.locator('title').textContent()).split(' ')[0];
+    await pickPoint.click();
+    await page.waitForFunction(a => document.querySelector('.series-detail .tilt-caption')?.textContent.trim().startsWith(a + ' '), pointAngle, { timeout: 10000 });
+    const pickedView = await tiltView();
+    assert.notEqual(pickedView.transform, opened.transform, 'The viewer still shows the tilt it opened on');
+    // The slider's first tilt, or its last when the picked point is the first.
+    const toLast = pickedView.caption.includes('· tilt 1 of ');
+    await d.locator('.tilt-stack fluent-slider').focus();
+    await page.keyboard.press(toLast ? 'End' : 'Home');
+    await page.waitForFunction(c => document.querySelector('.series-detail .tilt-caption')?.textContent.trim() !== c, pickedView.caption, { timeout: 10000 });
+    const slidView = await tiltView();
+    assert.match(slidView.caption, toLast ? new RegExp(`· tilt ${residuals} of `) : /· tilt 1 of /);
+    assert.ok(slidView.readings[0]?.startsWith(slidView.caption.split(' ')[0]), `The residual plot reads "${slidView.readings[0]}" after the slider showed "${slidView.caption}"`);
+    console.log(`PASS: Alignment shows ${opened.images} tilts as aligned with the tilt axis; a plot point showed ${pointAngle}, the slider ${slidView.caption.split(' ')[0]}`);
+
     await subTab('tomogram');
     const viewer = d.locator('.slab-viewer > div[id]');
     await viewer.waitFor({ timeout: 30000 });

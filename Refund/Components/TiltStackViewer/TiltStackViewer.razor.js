@@ -2,13 +2,13 @@
  * JavaScript interop functions for the TiltStackViewer component
  */
 
-// Store observer instances by element reference to allow cleanup
+// Observer state by element id, for cleanup
 let resizeObservers = {};
 
 /**
  * Initializes a ResizeObserver for the tilt stack viewer element.
  * The observer will call the provided .NET callback when the element's size changes.
- * 
+ *
  * @param {HTMLElement} element The element to observe for resize events
  * @param {DotNet.DotNetObject} dotNetRef The .NET object reference for callbacks
  * @param {number} debounceMs The debounce time in milliseconds
@@ -16,51 +16,40 @@ let resizeObservers = {};
 export function observeResize(element, dotNetRef, debounceMs = 100) {
     // Clean up any existing observer for this element
     disposeResizeObserver(element);
-    
-    let timeout = null;
-    const observer = new ResizeObserver(entries => {
+
+    const state = { observer: null, timeout: null, disposed: false };
+    state.observer = new ResizeObserver(entries => {
         // Debounce the resize event to avoid overwhelming the server
-        clearTimeout(timeout);
-        timeout = setTimeout(() => {
+        clearTimeout(state.timeout);
+        state.timeout = setTimeout(() => {
+            if (state.disposed)
+                return;
             for (const entry of entries) {
                 const width = Math.round(entry.contentRect.width);
                 const height = Math.round(entry.contentRect.height);
-                
-                // Call back to the .NET component with the new dimensions
-                dotNetRef.invokeMethodAsync('OnResized', width, height);
+
+                // The component can be disposed while the call is under way; its reference is then gone.
+                dotNetRef.invokeMethodAsync('OnResized', width, height).catch(() => {});
             }
         }, debounceMs);
     });
-    
-    // Start observing the element
-    observer.observe(element);
-    
-    // Store the observer instance for later cleanup
-    resizeObservers[element.id] = { 
-        observer, 
-        timeout,
-        dotNetRef 
-    };
+
+    state.observer.observe(element);
+    resizeObservers[element.id] = state;
 }
 
 /**
- * Disposes a ResizeObserver for the given element
- * 
+ * Disposes a ResizeObserver for the given element, dropping a pending debounced call
+ *
  * @param {HTMLElement} element The element to stop observing
  */
 export function disposeResizeObserver(element) {
-    if (element && element.id && resizeObservers[element.id]) {
-        const { observer, timeout, dotNetRef } = resizeObservers[element.id];
-        
-        // Clear any pending timeout
-        if (timeout) {
-            clearTimeout(timeout);
-        }
-        
-        // Stop observing the element
-        observer.disconnect();
-        
-        // Remove from the tracking object
-        delete resizeObservers[element.id];
-    }
+    const state = element && element.id && resizeObservers[element.id];
+    if (!state)
+        return;
+
+    state.disposed = true;
+    clearTimeout(state.timeout);
+    state.observer.disconnect();
+    delete resizeObservers[element.id];
 }
