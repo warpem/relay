@@ -69,7 +69,7 @@ public sealed partial class WarpTomoSession
         ProcessingOptionsTomoSubReconstruction Options, string Table, float3[] PositionsAngstrom, float3[] Angles) : LaneTask;
     private sealed record ExportPlan(WarpTomoSeries Series, ulong ImportKey, ulong CtfKey, ulong Key, ulong Base, ulong Within, WarpTomoScoreBounds Bounds, string Picks,
         string Folder, WarpTomoExportOrigin Origin);
-    /// <summary>What the session read of a finished export: its particles, or why it failed; <see cref="Missing"/> marks outputs not there (yet).</summary>
+    /// <summary>What the session read of a finished export: its particles, or why it failed; <see cref="Missing"/> marks outputs not there.</summary>
     private sealed record ExportOutcome(int Particles, string Error, bool Transient, bool Missing = false);
 
     internal string ExportDirectory => Path.Combine(Identity.SessionDirectory, "particleexport");
@@ -231,13 +231,13 @@ public sealed partial class WarpTomoSession
 
     /// <summary>
     /// Outside the lock: checks what a finished export left. Tilt series count the particles the export keeps, those
-    /// visible in enough tilts; subtomograms get the series' table, written relative to the space. A file-system error,
-    /// or an output not there (yet), is transient.
+    /// visible in enough tilts; subtomograms get the series' table, written relative to the space. A file-system error
+    /// is transient.
     /// </summary>
     private ExportOutcome ReadExport(ExportTask task, string error)
     {
         if (error != null) return new(0, error, false);
-        static ExportOutcome NotWritten(string what) => new(0, "The worker did not write " + what + ".", true, Missing: true);
+        static ExportOutcome NotWritten(string what) => new(0, "The worker did not write " + what + ".", false, Missing: true);
         try
         {
             if (task.Spec.TiltSeries)
@@ -262,8 +262,7 @@ public sealed partial class WarpTomoSession
 
     /// <summary>
     /// Under the lock: records a finished export under its key, unless the series' inputs or the bounds changed since it
-    /// was issued; the folder of one not recorded goes. A failure is kept with its key and holds only the export; outputs
-    /// not there are looked for again with an export made anew a while later, and missing again, the export failed.
+    /// was issued; the folder of one not recorded goes. A failure is kept with its key and holds only the export.
     /// </summary>
     private void ApplyExport(ExportTask task, ExportOutcome outcome)
     {
@@ -275,7 +274,7 @@ public sealed partial class WarpTomoSession
         }
         if (outcome.Error != null)
         {
-            s.ExportFailure = new("export", task.Key, outcome.Error, FailureRetryAt(s.ExportFailure, task.Key, outcome.Transient, outcome.Missing));
+            s.ExportFailure = new("export", task.Key, outcome.Error, outcome.Transient ? Clock() + StageRetryInterval : null);
             _forgottenExports.Add(task.Folder);
             _logger.Warning("Warp Tomo series {Series}: particle export failed: {Error}", s.Name, outcome.Error);
             return;

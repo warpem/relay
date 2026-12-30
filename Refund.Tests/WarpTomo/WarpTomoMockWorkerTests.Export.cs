@@ -341,26 +341,22 @@ public sealed partial class WarpTomoMockWorkerTests
         AssertImagesAreUnder(f, OwnParticles(job), new Star(job.StarPath, "particles").GetColumn("rlnImageName"));
     }
 
-    // An export whose table the worker did not leave is made anew a while later; missing again under the same key, the
-    // export failed.
+    // An export whose table the worker did not leave is looked for a while, then failed under its key without a retry.
     [Fact]
-    public async Task AnExportWhoseTableIsMissingAgainFails()
+    public async Task AnExportWhoseTableStaysMissingFails()
     {
         const string name = "lostexportA", missing = "The worker did not write the particle table.";
         await using var f = new Fixture(s => Exporting(s));
         WriteTemplate(Path.Combine(f.Root, TemplateFile), 5);
         f.WriteSeries(name);
-        f.Session.StageRetryInterval = TimeSpan.FromSeconds(2);
+        f.Session.MissingOutputGrace = TimeSpan.FromSeconds(2);
         await f.StartAsync(heavy: true);
         await f.UntilAsync(() => AllMatched(f, 1), 120);
         f.Session.SetScoreBounds(new() { MinScore = .5 });
         f.Session.ApplyScoreBounds(f.Session.Picking.DraftVersion);
-        await f.UntilAsync(() => Named(f, name).ExportFailure is { RetryAt: not null }, 120);
-        var first = Named(f, name).ExportFailure!;
-        Assert.Equal((missing, Named(f, name).StageKeys["export"]), (first.Error, first.Key));
-        await f.UntilAsync(() => Named(f, name).ExportFailure is { RetryAt: null }, 60);
+        await f.UntilAsync(() => Named(f, name).ExportFailure != null, 120);
         var s = Named(f, name);
-        Assert.Equal((first.Key, missing, StageStatus.Failed), (s.ExportFailure!.Key, s.ExportFailure.Error, s.Stages["export"]));
+        Assert.Equal((s.StageKeys["export"], missing, (DateTime?)null, StageStatus.Failed), (s.ExportFailure!.Key, s.ExportFailure.Error, s.ExportFailure.RetryAt, s.Stages["export"]));
         Assert.False(s.Completed.ContainsKey("export"));
         Assert.Equal(1, f.Session.ParticleExport.Failed);
     }

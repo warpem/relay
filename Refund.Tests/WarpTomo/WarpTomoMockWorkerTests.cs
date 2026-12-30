@@ -180,12 +180,12 @@ public sealed partial class WarpTomoMockWorkerTests
         /// <param name="denoiserDelayMs">The Denoiser lane's worker pauses this long at each training progress report.</param>
         /// <param name="denoiserArgs">The Denoiser lane's worker's other mock options.</param>
         public Task StartAsync(string? failCommand = null, string? failPath = null, bool worker = true, bool heavy = false, bool denoiser = false, int denoiserDelayMs = 0,
-            string[]? denoiserArgs = null)
+            string[]? denoiserArgs = null, string[]? workerArgs = null)
         {
             // Mirrors the job's Stage: only terminal attempts have their task directories cleared.
             if (Directory.Exists(Identity.QueueDirectory)) Directory.Delete(Identity.QueueDirectory, true);
             _cancel = new(); _run = Manager.RunAsync(Identity, Session.Settings, _cancel.Token);
-            if (worker) StartWorker("live", failCommand, failPath);
+            if (worker) StartWorker("live", failCommand, failPath, 0, workerArgs ?? []);
             if (heavy) StartWorker("heavy", failCommand, failPath);
             if (denoiser) StartWorker("denoiser", failCommand, failPath, denoiserDelayMs, denoiserArgs ?? []);
             return Task.CompletedTask;

@@ -290,7 +290,7 @@ public sealed partial class WarpTomoSession
             var unclaimed = new List<(TaskDispatcher<LaneTask> Dispatcher, string[] Ids)>();
             lock (_sync)
             {
-                Running = false; _claimed = []; _finishedCommands = []; EndRuns(); _movieListing.EndPass(); _mdocListing.EndPass(); _toAdd.Clear();
+                Running = false; _claimed = []; _finishedCommands = []; _missingOutputs.Clear(); EndRuns(); _movieListing.EndPass(); _mdocListing.EndPass(); _toAdd.Clear();
                 foreach (var dispatcher in _dispatchers.Values)
                 {
                     foreach (var task in dispatcher.InFlight.Values)
@@ -569,20 +569,22 @@ public sealed partial class WarpTomoSession
     {
         foreach (var dispatcher in _dispatchers.Values)
         {
-            KeyValuePair<string, LaneTask>[] pending; Dictionary<string, string> inputs;
+            KeyValuePair<string, LaneTask>[] pending; Dictionary<string, (string Input, string Metadata, string Average)> paths;
             lock (_sync)
             {
-                pending = dispatcher.InFlight.Where(p => p.Value is TiltTask).ToArray();
-                inputs = pending.ToDictionary(p => p.Key, p => _tilts[((TiltTask)p.Value).Tilt].InputPath);
+                pending = dispatcher.InFlight.Where(p => p.Value is TiltTask && DueForCollection(p.Key)).ToArray();
+                paths = pending.ToDictionary(p => p.Key, p => { var t = _tilts[((TiltTask)p.Value).Tilt]; return (t.InputPath, t.MetadataPath, t.AveragePath); });
             }
-            // Read before taking the lock: a failed task's record, and the raw movie's size and time.
+            // Read before taking the lock: a failed task's record, the raw movie's size and time, and whether what a
+            // finished task made is there.
             foreach (var (id, laneTask, success, record, unreadable, recordFile) in dispatcher.Collect(pending, 16, token))
             {
                 var task = (TiltTask)laneTask;
-                var found = FileStats.Of(new FileInfo(inputs[id]));
+                var found = FileStats.Of(new FileInfo(paths[id].Input));
+                bool missing = success && (!File.Exists(paths[id].Metadata) || task.Stages.Any(x => x.Stage == "average") && !File.Exists(paths[id].Average));
                 lock (_sync)
                 {
-                    if (!dispatcher.InFlight.ContainsKey(id)) continue;
+                    if (!dispatcher.InFlight.ContainsKey(id) || LookAgainLater(id, missing)) continue;
                     bool failed = false; var t = _tilts[task.Tilt];
                     try
                     {

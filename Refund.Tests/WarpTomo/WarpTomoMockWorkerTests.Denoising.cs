@@ -335,8 +335,8 @@ public sealed partial class WarpTomoMockWorkerTests
         Assert.Equal(StageStatus.Failed, f.Session.Series.Single(s => s.Name == "broken").Stages["denoise"]);
     }
 
-    // A re-denoising the worker reports done without writing fails with its version; the series keeps the older
-    // version's denoised tomogram, which still shows as made with an older version.
+    // A re-denoising the worker reports done without writing fails with its version once it stays missing; the series
+    // keeps the older version's denoised tomogram, which still shows as made with an older version.
     [Fact]
     public async Task AFailedRedenoisingKeepsTheOlderDenoisedTomogram()
     {
@@ -349,6 +349,7 @@ public sealed partial class WarpTomoMockWorkerTests
         var (tomogram, model, completed) = (DenoisedFiles(kept), DenoisedWith(kept.DenoisedTomogramPath), kept.Completed["denoise"]);
         var written = File.GetLastWriteTimeUtc(kept.DenoisedTomogramPath);
 
+        f.Session.MissingOutputGrace = TimeSpan.FromSeconds(2);
         await f.StartAsync(denoiser: true, denoiserArgs: ["--mock-skip-path", Path.GetFileNameWithoutExtension(Versioned(f, "keep", 2).Tomogram)]);
         f.WriteSeries("third");
         await f.UntilAsync(() => f.Session.Series.Count == 3 && Named(f, "keep").StageFailure?.Model == 2

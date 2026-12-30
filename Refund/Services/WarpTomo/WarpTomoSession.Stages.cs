@@ -81,6 +81,29 @@ public sealed partial class WarpTomoSession
     private const int SeriesTaskSeconds = 4 * 3600;
     /// <summary>How long after a file-system error a series stage is made again.</summary>
     internal TimeSpan StageRetryInterval { get; set; } = TimeSpan.FromSeconds(60);
+    /// <summary>
+    /// How long the outputs of a task its worker finished are looked for before its stage fails without them: the shared
+    /// filesystem can show this host a worker's new file late, the more so where an earlier result was just deleted.
+    /// </summary>
+    internal TimeSpan MissingOutputGrace { get; set; } = TimeSpan.FromMinutes(2);
+    private static readonly TimeSpan MissingOutputLook = TimeSpan.FromSeconds(5);
+    // Under the lock: finished tasks whose outputs were not there, since when, and when to look again.
+    private readonly Dictionary<string, (DateTime Since, DateTime Next)> _missingOutputs = new();
+    /// <summary>
+    /// Under the lock: whether a finished task whose outputs are not all there (<paramref name="missing"/>) stays in flight
+    /// to be read again in a while, rather than failing; it does until <see cref="MissingOutputGrace"/> has passed.
+    /// </summary>
+    private bool LookAgainLater(string id, bool missing)
+    {
+        DateTime now = Clock();
+        if (missing && (_missingOutputs.TryGetValue(id, out var seen) ? seen.Since : now) is var since && now - since < MissingOutputGrace)
+        {
+            _missingOutputs[id] = (since, now + MissingOutputLook); return true;
+        }
+        _missingOutputs.Remove(id); return false;
+    }
+    /// <summary>Under the lock: a finished task is read now, unless its outputs were missing at a look too recent.</summary>
+    private bool DueForCollection(string id) => !_missingOutputs.TryGetValue(id, out var seen) || seen.Next <= Clock();
 
     /// <summary>
     /// The series stages' keys: the import's, then each stage's own settings, the keys of its inputs and the checkpoint
@@ -317,13 +340,6 @@ public sealed partial class WarpTomoSession
         int waiting = _series.Count(s => s.State == WarpTomoSeriesState.Imported && s.ActiveStage.Length == 0 && s.PendingStages.Length > 0 && StageLane(s.PendingStages[0]).Lane == lane);
         return SeriesRoom(lane) - waiting - _dispatchers[lane].InFlight.Values.Count(t => t is MatchTask or ExportTask);
     }
-    /// <summary>
-    /// When a stage that failed under <paramref name="key"/> is made again: a while later when the failure is transient,
-    /// otherwise not on its own. An output the worker did not leave is transient once; missing again under the same key
-    /// after a transient failure (<paramref name="earlier"/>), it is not.
-    /// </summary>
-    private DateTime? FailureRetryAt(WarpTomoStageFailure earlier, ulong key, bool transient, bool missing) =>
-        transient && !(missing && earlier is { RetryAt: not null } e && e.Key == key) ? Clock() + StageRetryInterval : null;
     private string MissConfigDirectory => Path.Combine(Identity.SessionDirectory, "missalignment");
     /// <summary>One file per configuration, so a task waiting for a worker keeps the one it was issued with.</summary>
     private string MissConfigPath(string config) => Path.Combine(MissConfigDirectory, $"infer-{StageKey.Fingerprint(config):x16}.yaml");
@@ -562,11 +578,12 @@ public sealed partial class WarpTomoSession
 
     /// <summary>
     /// What the session read of one finished stage of a series task; a stage with <see cref="Error"/> failed, and a
-    /// <see cref="Transient"/> failure is made again after <see cref="StageRetryInterval"/>. A denoising whose denoiser
+    /// <see cref="Transient"/> failure is made again after <see cref="StageRetryInterval"/>; one whose output was not there
+    /// (<see cref="Missing"/>) is read again for a while first (<see cref="LookAgainLater"/>). A denoising whose denoiser
     /// version's file is gone (<see cref="ModelGone"/>) waits for the next version instead.
     /// </summary>
     internal sealed record StageOutcome(TaskStage Stage, string Error, bool Transient = false, double? AxisDegrees = null, string AxisProblem = "", WarpTomoMissOutcome Miss = null,
-        bool ModelGone = false, double? CtfResolutionAngstrom = null, double? DefocusMicrometer = null, double? ResidualNanometer = null)
+        bool ModelGone = false, double? CtfResolutionAngstrom = null, double? DefocusMicrometer = null, double? ResidualNanometer = null, bool Missing = false)
     {
         /// <summary>The stage failed: a MissAlignment error is a result done with a warning, and a gone model waits for the next version.</summary>
         public bool Failed => Error != null && !ModelGone;
@@ -584,7 +601,7 @@ public sealed partial class WarpTomoSession
         foreach (var dispatcher in _dispatchers.Values)
         {
             KeyValuePair<string, LaneTask>[] pending;
-            lock (_sync) pending = dispatcher.InFlight.Where(p => p.Value is SeriesTask or TrainTask or MatchTask or ExportTask).ToArray();
+            lock (_sync) pending = dispatcher.InFlight.Where(p => p.Value is SeriesTask or TrainTask or MatchTask or ExportTask && DueForCollection(p.Key)).ToArray();
             foreach (var (id, task, success, record, unreadable, recordFile) in dispatcher.Collect(pending, 16, token))
             {
                 bool current; int taken = 0;
@@ -606,8 +623,11 @@ public sealed partial class WarpTomoSession
                 if (task is SeriesTask series) outcomes = ReadSeriesStages(series, taken, finished, error);
                 if (current && task is MatchTask matching) match = ReadMatch(matching, error);
                 if (current && task is ExportTask exporting) export = ReadExport(exporting, error);
-                // A denoising left out names none of its version's files.
+                lock (_sync) if (LookAgainLater(id, outcomes?.LastOrDefault()?.Missing == true || match?.Missing == true || export?.Missing == true)) continue;
+                // A denoising left out names none of its version's files; one that failed may have left part of them, and
+                // an older version's stay.
                 if (task is SeriesTask { Model: > 0 } stale && Array.FindIndex(stale.Stages, x => x.Stage == "denoise") >= taken) DeleteDenoised(stale);
+                if (task is SeriesTask failing && outcomes.LastOrDefault() is { Error: not null, Stage.Stage: "denoise" }) DeleteDenoised(failing);
                 bool transient = false;
                 if (task is TrainTask train)
                 {
@@ -644,12 +664,12 @@ public sealed partial class WarpTomoSession
 
     /// <summary>
     /// Outside the lock: checks and takes in each of the task's first <paramref name="taken"/> stages it finished, in
-    /// order, up to the first that failed. A file-system error is transient; a result the worker did not leave is not.
+    /// order, up to the first that failed. A file-system error is transient; a result the worker did not leave is missing.
     /// </summary>
     private List<StageOutcome> ReadSeriesStages(SeriesTask task, int taken, int finished, string error)
     {
         var outcomes = new List<StageOutcome>(); string name = task.Series.Name, path = SeriesPath(name);
-        static InvalidDataException NotWritten(string what) => new("The worker did not write " + what + ".");
+        static OutputMissingException NotWritten(string what) => new("The worker did not write " + what + ".");
         foreach (var stage in task.Stages.Take(taken))
         {
             if (stage.End > finished) { outcomes.Add(new(stage, error, ModelGone: stage.Stage == "denoise" && ModelGone(task, error))); break; }
@@ -674,6 +694,7 @@ public sealed partial class WarpTomoSession
                             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { _logger.Warning(ex, "Warp Tomo could not delete the aligner's files of {Series}", name); }
                         outcomes.Add(new(stage, null, AxisDegrees: axis, AxisProblem: problem ?? "", ResidualNanometer: residual)); break;
                     case "miss":
+                        if (!File.Exists(task.Outputs.MissResult)) throw NotWritten("MissAlignment's result");
                         var result = MissAlignmentResult.Load(task.Outputs.MissResult) ?? throw new InvalidDataException("MissAlignment's result is empty.");
                         var miss = new WarpTomoMissOutcome(result.StepsTotal, result.StepsFailed, result.FailedSteps, result.MedianCorrectionAngstrom, result.Error ?? "", task.Settings.MissAlignment);
                         // A run with failed steps still refined the series and is kept; one the tool failed left it unchanged.
@@ -700,13 +721,14 @@ public sealed partial class WarpTomoSession
                         outcomes.Add(new(stage, null)); break;
                 }
             }
+            catch (OutputMissingException ex) { outcomes.Add(new(stage, ex.Message, Missing: true)); break; }
             catch (Exception ex) when (ex is IOException and not FileNotFoundException and not DirectoryNotFoundException or UnauthorizedAccessException) { outcomes.Add(new(stage, ex.Message, Transient: true)); break; }
             catch (Exception ex) when (ex is not OperationCanceledException) { outcomes.Add(new(stage, ex.Message)); break; }
         }
-        // A denoising that failed may have left part of its version's files; an older version's stay.
-        if (outcomes.LastOrDefault() is { Error: not null, Stage.Stage: "denoise" }) DeleteDenoised(task);
         return outcomes;
     }
+    /// <summary>A finished task's output that is not there.</summary>
+    private sealed class OutputMissingException(string message) : Exception(message);
     /// <summary>Outside the lock: deletes the denoised files a series task made with its version.</summary>
     private void DeleteDenoised(SeriesTask task)
     {

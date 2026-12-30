@@ -438,17 +438,17 @@ public sealed partial class WarpTomoSession
         && s.Completed.TryGetValue("ctf", out ulong ctf) && ctf == ctfKey && KeyCurrent(s, "ctf")
         && s.StageKeys.TryGetValue("match", out ulong current) && current == key;
 
-    /// <summary>What the session read of a finished matching: its picks, or why it failed; <see cref="Missing"/> marks outputs not there (yet).</summary>
+    /// <summary>What the session read of a finished matching: its picks, or why it failed; <see cref="Missing"/> marks outputs not there.</summary>
     private sealed record MatchOutcome(PickValues Picks, string Error, bool Transient, bool Missing = false);
 
-    /// <summary>Outside the lock: reads the picks table a matching left; a file-system error, or an output not there yet, is transient.</summary>
+    /// <summary>Outside the lock: reads the picks table a matching left; a file-system error is transient.</summary>
     private static MatchOutcome ReadMatch(MatchTask task, string error)
     {
         if (error != null) return new(null, error, false);
         try
         {
             if (task.Outputs.All.FirstOrDefault(file => !File.Exists(file)) is { } absent)
-                return new(null, "The worker did not write " + Path.GetFileName(absent) + ".", true, Missing: true);
+                return new(null, "The worker did not write " + Path.GetFileName(absent) + ".", false, Missing: true);
             return new(ReadPicks(task.Outputs.Table, task.DepthAngstrom), null, false);
         }
         catch (Exception ex) when (ex is IOException and not FileNotFoundException and not DirectoryNotFoundException or UnauthorizedAccessException) { return new(null, ex.Message, true); }
@@ -474,8 +474,7 @@ public sealed partial class WarpTomoSession
 
     /// <summary>
     /// Under the lock: records a finished matching under its key, unless the series' import, CTF or matching key changed
-    /// since it was issued; that one's folder goes. A failure is kept with its key, and holds only the matching. Outputs
-    /// not there are looked for again with a matching made anew a while later; missing again, the matching failed.
+    /// since it was issued; that one's folder goes. A failure is kept with its key, and holds only the matching.
     /// </summary>
     private void ApplyMatch(MatchTask task, MatchOutcome outcome)
     {
@@ -489,7 +488,7 @@ public sealed partial class WarpTomoSession
         }
         if (outcome.Error != null)
         {
-            s.MatchFailure = new("match", task.Key, outcome.Error, FailureRetryAt(s.MatchFailure, task.Key, outcome.Transient, outcome.Missing));
+            s.MatchFailure = new("match", task.Key, outcome.Error, outcome.Transient ? Clock() + StageRetryInterval : null);
             _logger.Warning("Warp Tomo series {Series}: template matching failed: {Error}", s.Name, outcome.Error);
             return;
         }

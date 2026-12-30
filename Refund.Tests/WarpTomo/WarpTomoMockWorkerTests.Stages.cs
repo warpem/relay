@@ -36,6 +36,29 @@ public sealed partial class WarpTomoMockWorkerTests
     static TiltSeries Metadata(Fixture f, string name) => new(Path.Combine(f.Session.SeriesDirectory, name + ".tomostar"));
     static TiltSeries Snapshot(Fixture f, string name, string stage) => new(Path.Combine(f.Session.SeriesDirectory, "stages", $"{name}.{stage}.tomostar"));
 
+    // A finished task whose output this host sees only later stays in flight and is read again: the stage takes the
+    // output once it is there, within MissingOutputGrace, rather than failing at the first look.
+    [Fact]
+    public async Task AnOutputThatShowsUpLateIsTaken()
+    {
+        await using var f = new Fixture(s => SeriesSettings(s) with { MissAlignment = new() { Enabled = false }, Denoising = new() { Enabled = false } });
+        f.WriteSeries("A"); f.WriteSeries("late");
+        await f.StartAsync(workerArgs: ["--mock-skip-command", WorkerCommandNames.TomoSlabThumbnail, "--mock-skip-path", "late"]);
+        string Thumbnail(string name) => Path.Combine(f.Session.SeriesDirectory, TiltSeries.ToReconstructionSlabThumbnailPath(name, 4));
+        var layout = new QueueLayout(f.Identity.LaneQueue("live"));
+        bool Reported() => Directory.EnumerateFiles(layout.Done).Any(p => Path.GetFileName(p).Contains("-late-") && TaskItem.FromJson(File.ReadAllText(p)).Main.Any(c => c.Name == WorkerCommandNames.TomoSlabThumbnail));
+        await f.UntilAsync(() => f.Session.Series.Count == 2 && Finished(Named(f, "A")) && Reported(), 120);
+        await f.PassesAsync();
+        var late = Named(f, "late");
+        Assert.Equal((null, StageStatus.Queued), (late.StageFailure, late.Stages["thumbnail"]));
+        Assert.True(Reported());
+
+        File.Copy(Thumbnail("A"), Thumbnail("late"));
+        await f.UntilAsync(() => Finished(Named(f, "late")), 60);
+        late = Named(f, "late");
+        Assert.Equal((null, Thumbnail("late")), (late.StageFailure, late.ThumbnailPath));
+    }
+
     // A worker runs a task's commands in order, its log showing each one it finished: the stage it is in is running, those
     // before done and those after queued; the lane's load names the stage.
     [Fact]
