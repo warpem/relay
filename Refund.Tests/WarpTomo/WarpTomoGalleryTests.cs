@@ -305,6 +305,23 @@ public sealed class WarpTomoGalleryTests
             WarpTomoDenoiserStatus.Unknown, 1, [], [], null, null);
         Assert.Equal(("5 series failed", "#1 TS_1: Alignment; #2 TS_2: Alignment; #3 TS_3: Alignment; and 2 more.", "align"), (many[0].Title, many[0].Text, many[0].Step));
 
+        // Series MissAlignment failed on, which went on from their alignment, with the commonest error; one whose
+        // MissAlignment runs again, or that succeeded, is left out.
+        WarpTomoSeries Missed(string name, int number, string error, bool rerunning = false)
+        {
+            var s = Series(name, number, 0);
+            s.State = WarpTomoSeriesState.Imported;
+            s.Completed = rerunning ? new Dictionary<string, ulong> { ["align"] = 1 } : new Dictionary<string, ulong> { ["align"] = 1, ["miss"] = 2 };
+            s.Miss = new(8, 0, [], null, error, new());
+            return s;
+        }
+        const string padding = "miss-alignment exited with code 1: RuntimeError: Alignment failed for 1 tilt series";
+        var missed = WarpTomoBanners.Of(true, Checkpoint(WarpTomoCheckpointPhase.Settled), Summary(), WarpTomoDenoiserStatus.Unknown, 1, [],
+            [Missed("TS_1", 1, padding), Missed("TS_2", 2, padding), Missed("TS_3", 3, "out of memory"), Missed("TS_4", 4, padding, rerunning: true), Missed("TS_5", 5, "")], null, null).Single();
+        Assert.Equal(("miss", WarpTomoBannerTone.Warning, "miss", "MissAlignment failed on 3 series"), (missed.Kind, missed.Tone, missed.Step, missed.Title));
+        Assert.Equal($"{padding} (2 series), and 1 other error; they went on from their alignment.", missed.Text);
+        Assert.Equal((WarpTomoBannerAction.RetryMissAlignment, "Retry all"), (missed.Action, missed.ActionLabel));
+
         // Before the first start, and once settled, the checkpoint shows nothing.
         Assert.Empty(WarpTomoBanners.Of(false, Checkpoint(WarpTomoCheckpointPhase.Collecting), Summary(), WarpTomoDenoiserStatus.Unknown, 1, [], [], null, null));
         Assert.Empty(WarpTomoBanners.Of(true, Checkpoint(WarpTomoCheckpointPhase.Settled), Summary(), WarpTomoDenoiserStatus.Unknown, 1, [], [], null, null));

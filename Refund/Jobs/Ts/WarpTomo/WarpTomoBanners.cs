@@ -5,7 +5,7 @@ namespace Refund.Jobs.Ts.WarpTomo;
 
 public enum WarpTomoBannerTone { Danger, Warning, Info }
 
-public enum WarpTomoBannerAction { None, RetryHandedness, RevertSetting, ReviewCheckpoint, DenoisingSettings, RetryTraining, RetryFailed }
+public enum WarpTomoBannerAction { None, RetryHandedness, RevertSetting, ReviewCheckpoint, DenoisingSettings, RetryTraining, RetryFailed, RetryMissAlignment }
 
 /// <summary>
 /// A message bar under the tabs: its kind, tone and the step it is about (null for the session as a whole), its title,
@@ -23,8 +23,8 @@ public sealed record WarpTomoBanner(string Kind, WarpTomoBannerTone Tone, string
 /// <summary>
 /// The banners under the tabs, in display order: severity first (danger, warning, info), then pipeline order, the session
 /// as a whole before any step. They are the session's problems, the tilt axis &amp; defocus handedness checkpoint while it
-/// collects, estimates, needs a value, failed or is stale, the denoiser's training, and the failed series that are not
-/// tried again on their own.
+/// collects, estimates, needs a value, failed or is stale, the denoiser's training, the failed series that are not
+/// tried again on their own, and the series MissAlignment failed on.
 /// </summary>
 public static class WarpTomoBanners
 {
@@ -43,6 +43,7 @@ public static class WarpTomoBanners
         if (started && Checkpoint(checkpoint, summary, history, zone) is { } bar) list.Add(bar);
         if (Denoiser(denoiser, denoiserWorkers) is { } training) list.Add(training);
         if (Failed(summary, series) is { } failed) list.Add(failed);
+        if (MissAlignmentFailed(series) is { } miss) list.Add(miss);
         return Sorted(list);
     }
 
@@ -176,6 +177,18 @@ public static class WarpTomoBanners
         })) + (failed.Count > Listed ? $"; and {failed.Count - Listed:N0} more." : ".");
         return new("failed", WarpTomoBannerTone.Warning, failed.MinBy(x => steps.IndexOf(x.f.Step)).f.Step, $"{failed.Count:N0} series failed", text,
             WarpTomoBannerAction.RetryFailed, failed.Count == 1 ? "Retry" : "Retry all");
+    }
+
+    /// <summary>The series MissAlignment failed on, which went on from their alignment, with the commonest error.</summary>
+    private static WarpTomoBanner MissAlignmentFailed(IReadOnlyList<WarpTomoSeries> series)
+    {
+        var failed = series.Where(WarpTomoSession.MissAlignmentFailed).ToList();
+        if (failed.Count == 0) return null;
+        var errors = failed.GroupBy(s => WarpTomoText.ErrorLine(s.Miss.Error, 240)).OrderByDescending(g => g.Count()).ToList();
+        string text = (errors.Count == 1 ? errors[0].Key.TrimEnd('.') : $"{errors[0].Key.TrimEnd('.')} ({errors[0].Count():N0} series), and {WarpTomoSetupModel.Count(errors.Count - 1, "other error")}")
+            + (failed.Count == 1 ? "; it went on from its alignment." : "; they went on from their alignment.");
+        return new("miss", WarpTomoBannerTone.Warning, "miss", $"{WarpTomoText.Name("miss")} failed on {failed.Count:N0} series", text,
+            WarpTomoBannerAction.RetryMissAlignment, failed.Count == 1 ? "Retry" : "Retry all");
     }
 
     private static string Sentence(string text) => text.Length == 0 ? "" : char.ToUpperInvariant(text[0]) + text[1..] + (text.EndsWith('.') ? "" : ".");

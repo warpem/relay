@@ -89,6 +89,7 @@ public partial class WarpTomoExpandedView
         WarpTomoBannerAction.ReviewCheckpoint => OpenSetup(WarpTomoSetupPage.Checkpoint),
         WarpTomoBannerAction.DenoisingSettings => OpenSetup(WarpTomoSetupPage.Denoising),
         WarpTomoBannerAction.RetryFailed => Run(() => DataManager.RetryWarpTomoFailedSeries(RelaySession.User, Job)),
+        WarpTomoBannerAction.RetryMissAlignment => Run(() => DataManager.RetryWarpTomoFailedMissAlignment(RelaySession.User, Job)),
         // Drafts the values before the change on the first setting's page; the changes bar in Setup applies them.
         WarpTomoBannerAction.RevertSetting => Run(async () =>
         {

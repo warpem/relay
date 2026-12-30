@@ -36,6 +36,29 @@ public sealed partial class WarpTomoMockWorkerTests
     static TiltSeries Metadata(Fixture f, string name) => new(Path.Combine(f.Session.SeriesDirectory, name + ".tomostar"));
     static TiltSeries Snapshot(Fixture f, string name, string stage) => new(Path.Combine(f.Session.SeriesDirectory, "stages", $"{name}.{stage}.tomostar"));
 
+    // Retry all runs MissAlignment again, with the stages after it, on the series it failed on, under one history entry;
+    // the series it succeeded on keep their results.
+    [Fact]
+    public async Task RetryAllRunsMissAlignmentAgainWhereItFailed()
+    {
+        await using var f = new Fixture(s => Known(s, 84, WarpTomoHandedness.Flipped));
+        f.WriteSeries("good"); f.WriteSeries("missfail");
+        await f.StartAsync(heavy: true);
+        await f.UntilAsync(() => f.Session.Series.Count == 2 && f.Session.Series.All(Finished), 120);
+        int MissRuns(string name) => Named(f, name).Runs.Count(r => r.Stages.Contains("miss"));
+        var good = Named(f, "good").Completed; int runs = MissRuns("missfail"), history = f.Session.Setup.History.Count;
+        Assert.Equal(["missfail"], f.Session.Series.Where(WarpTomoSession.MissAlignmentFailed).Select(s => s.Name));
+
+        Assert.Equal(1, f.Session.RetryFailedMissAlignment("tester"));
+        Assert.Equal((history + 1, "Ran MissAlignment of 1 series again"), (f.Session.Setup.History.Count, f.Session.Setup.History[^1].SeriesAction));
+        Assert.Empty(f.Session.Series.Where(WarpTomoSession.MissAlignmentFailed));
+        await f.UntilAsync(() => MissRuns("missfail") == runs + 1 && Finished(Named(f, "missfail")), 120);
+        Assert.Contains("exited with code 1", Named(f, "missfail").Miss!.Error);
+        Assert.Equal(good, Named(f, "good").Completed);
+        // The mock fails it again: it is listed again.
+        Assert.Equal(["missfail"], f.Session.Series.Where(WarpTomoSession.MissAlignmentFailed).Select(s => s.Name));
+    }
+
     // A finished task whose output this host sees only later stays in flight and is read again: the stage takes the
     // output once it is there, within MissingOutputGrace, rather than failing at the first look.
     [Fact]

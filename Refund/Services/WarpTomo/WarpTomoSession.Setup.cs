@@ -479,36 +479,49 @@ public sealed partial class WarpTomoSession
     /// imports it again.
     /// </summary>
     public WarpTomoImpact RedoSeriesFrom(string series, string stage, string by = "") =>
-        RedoSeriesFrom(series, stage, by, $"Made {series} anew from {StageName(stage)}");
-    private WarpTomoImpact RedoSeriesFrom(string series, string stage, string by, string action)
+        RedoSeriesFrom(() => [SeriesNamed(series)], stage, by, _ => $"Made {series} anew from {StageName(stage)}").Impact;
+    /// <summary>
+    /// Under one history entry: makes the series <paramref name="select"/> picks under the lock anew from
+    /// <paramref name="stage"/>, as <see cref="RedoSeriesFrom(string, string, string)"/> does one; none, and nothing is recorded.
+    /// </summary>
+    private (WarpTomoImpact Impact, int Count) RedoSeriesFrom(Func<IReadOnlyList<WarpTomoSeries>> select, string stage, string by, Func<int, string> action)
     {
-        WarpTomoImpact impact;
+        WarpTomoImpact impact; IReadOnlyList<WarpTomoSeries> series;
         lock (_sync)
         {
-            var s = SeriesNamed(series); var redo = RedoSet(s, stage);
-            impact = Project(Settings, redoFrom: new Dictionary<WarpTomoSeries, string>(ReferenceEqualityComparer.Instance) { [s] = stage });
-            bool Touches(LaneTask task) => task switch
+            series = select();
+            if (series.Count == 0) return (WarpTomoImpact.None, 0);
+            var redo = series.Select(s => RedoSet(s, stage)).ToArray();
+            var from = new Dictionary<WarpTomoSeries, string>(ReferenceEqualityComparer.Instance);
+            foreach (var s in series) from[s] = stage;
+            impact = Project(Settings, redoFrom: from);
+            for (int i = 0; i < series.Count; i++)
             {
-                SeriesTask st => ReferenceEquals(st.Series, s) && st.Stages.Any(x => redo.Contains(x.Stage)),
-                MatchTask mt => ReferenceEquals(mt.Series, s) && redo.Contains("match"),
-                ExportTask et => ReferenceEquals(et.Series, s) && redo.Contains("export"),
-                _ => false
-            };
-            foreach (var dispatcher in _dispatchers.Values)
-            {
-                if (dispatcher.Withdraw(Touches).Any(task => task is SeriesTask)) s.ActiveStage = "";
-                foreach (var task in dispatcher.InFlight.Values.Where(Touches)) _redone[task] = redo;
+                var s = series[i]; var stages = redo[i];
+                bool Touches(LaneTask task) => task switch
+                {
+                    SeriesTask st => ReferenceEquals(st.Series, s) && st.Stages.Any(x => stages.Contains(x.Stage)),
+                    MatchTask mt => ReferenceEquals(mt.Series, s) && stages.Contains("match"),
+                    ExportTask et => ReferenceEquals(et.Series, s) && stages.Contains("export"),
+                    _ => false
+                };
+                foreach (var dispatcher in _dispatchers.Values)
+                {
+                    if (dispatcher.Withdraw(Touches).Any(task => task is SeriesTask)) s.ActiveStage = "";
+                    foreach (var task in dispatcher.InFlight.Values.Where(Touches)) _redone[task] = stages;
+                }
+                if (stages.Contains("match")) ForgetMatching(s);
+                else if (stages.Contains("export")) ForgetExport(s);
+                if (s.StageFailure is { } failure && stages.Contains(failure.Stage)) s.StageFailure = null;
+                s.Completed = s.Completed.Where(c => !stages.Contains(c.Key)).ToDictionary(c => c.Key, c => c.Value);
+                CountChangedMember(s, impact);
+                _logger.Information("Warp Tomo series {Series}: made anew from {Stage}", s.Name, stage);
             }
-            if (redo.Contains("match")) ForgetMatching(s);
-            else if (redo.Contains("export")) ForgetExport(s);
-            if (s.StageFailure is { } failure && redo.Contains(failure.Stage)) s.StageFailure = null;
-            s.Completed = s.Completed.Where(c => !redo.Contains(c.Key)).ToDictionary(c => c.Key, c => c.Value);
-            CountChangedMember(s, impact); RecordSeriesAction(by, action, impact);
-            _logger.Information("Warp Tomo series {Series}: made anew from {Stage}", s.Name, stage);
+            RecordSeriesAction(by, action(series.Count), impact);
             _seriesChanged = _seriesViewDirty = true; Commanded(); PublishSetup();
         }
         Publish();
-        return impact;
+        return (impact, series.Count);
     }
     /// <summary>Runs MissAlignment of the series again, with the stages after it, e.g. after it failed or reverted to the alignment.</summary>
     public WarpTomoImpact RetryMissAlignment(string series, string by = "")
@@ -518,8 +531,19 @@ public sealed partial class WarpTomoSession
             if (!Settings.MissAlignment.Enabled) throw new InvalidOperationException("MissAlignment is off.");
             if (SeriesNamed(series).Miss == null) throw new InvalidOperationException($"MissAlignment of {series} has not run.");
         }
-        return RedoSeriesFrom(series, "miss", by, $"Ran MissAlignment of {series} again");
+        return RedoSeriesFrom(() => [SeriesNamed(series)], "miss", by, _ => $"Ran MissAlignment of {series} again").Impact;
     }
+    /// <summary>
+    /// Runs MissAlignment again, with the stages after it, of every imported series where the tool failed and the series
+    /// went on from its alignment (<see cref="WarpTomoMissOutcome.Error"/>); returns how many.
+    /// </summary>
+    public int RetryFailedMissAlignment(string by = "")
+    {
+        lock (_sync) if (!Settings.MissAlignment.Enabled) throw new InvalidOperationException("MissAlignment is off.");
+        return RedoSeriesFrom(() => _series.Where(MissAlignmentFailed).ToArray(), "miss", by, n => $"Ran MissAlignment of {n:N0} series again").Count;
+    }
+    /// <summary>The tool failed on the imported series, which went on from its alignment; not while it runs again.</summary>
+    internal static bool MissAlignmentFailed(WarpTomoSeries s) => s.State == WarpTomoSeriesState.Imported && s.Completed.ContainsKey("miss") && s.Miss is { Error.Length: > 0 };
 
     /// <summary>What editing the series' tilts to <paramref name="deselected"/> and <paramref name="keepDegrees"/> redoes: it is imported anew.</summary>
     public WarpTomoImpact EditImpact(string series, IReadOnlyCollection<WarpTomoTiltIdentity> deselected, decimal? keepDegrees)
