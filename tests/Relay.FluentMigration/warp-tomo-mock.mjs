@@ -289,6 +289,12 @@ async function overviewRunning() {
         assert.match(tip, /Alignment residual failed$/);
         console.log(`PASS: the failed alignment is a red mark at series slot ${marks[0] + 1} with no residual point (${dots.length} points); its tooltip: ${tip}`);
     }
+    // Motion & CTF counts series; the line under it counts the movies the header does.
+    const movies = await page.locator('.map-cell[data-step="tilts"] .movies').innerText();
+    const header = await page.locator('#tilt-count').innerText();
+    assert.match(movies, /^[\d,]+ of [\d,]+ movies/);
+    assert.equal(movies.match(/of ([\d,]+) movies/)[1], header.match(/^([\d,]+) movies/)[1], `"${movies}" counts other movies than the header's "${header}"`);
+    console.log(`PASS: Motion & CTF shows "${movies}" beside its series`);
     await shot('overview-running');
 
     // A map count opens the Series tab on that step and status, with as many rows.

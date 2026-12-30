@@ -84,6 +84,7 @@
 .count:hover { text-decoration: underline; }
 .counts .count.excluded { font-weight: 400; font-size: var(--w-text-s); color: var(--w-muted); }
 .none { font-size: var(--w-text-s); color: var(--w-muted); }
+.movies { font-size: var(--w-text-s); line-height: 16px; font-variant-numeric: tabular-nums; }
 .node .bounds-wait {
     max-width: 100%; padding: 0; border: 0; background: none; cursor: pointer; color: var(--w-warn); font-size: var(--w-text-s); font-weight: 600;
     text-align: left; line-height: 16px; overflow-wrap: anywhere;

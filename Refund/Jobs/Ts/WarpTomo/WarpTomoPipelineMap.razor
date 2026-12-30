@@ -100,8 +100,9 @@
                                     {
                                         <button class="count excluded" title="Excluded series are not exported" @onclick="@(() => Count(cell.Key, "excluded"))">@($"{node.Excluded:N0} excluded")</button>
                                     }
-                                    @if (node.Counts.Count == 0 && node.Excluded == 0) { <span class="none">none yet</span> }
+                                    @if (node.Counts.Count == 0 && node.Excluded == 0) { <span class="none">no series yet</span> }
                                 </span>
+                                @if (cell.Key == "tilts" && summary.Tilts > 0) { <span class="movies" title="Tilt movies with Motion &amp; CTF done">@WarpTomoText.Movies(summary)</span> }
                                 @if (node.WaitingForBounds > 0)
                                 {
                                     <button class="bounds-wait" @onclick="Picking" disabled="@(WarpTomoExpandedView.PickingGate(Session, picking) != null)">@($"{node.WaitingForBounds:N0} waiting for score bounds")</button>

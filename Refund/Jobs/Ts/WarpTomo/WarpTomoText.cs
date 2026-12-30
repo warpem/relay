@@ -19,6 +19,12 @@ public static class WarpTomoText
         : d.HasModel ? $"Model v{d.Version}"
         : d.NextTrainingAt is { } next ? $"First at {next:N0} tomograms" : "No model";
 
+    /// <summary>
+    /// The pipeline map's line under Motion &amp; CTF, whose counts are series: the tilt movies with Motion &amp; CTF done of
+    /// those found, and the failed ones.
+    /// </summary>
+    public static string Movies(WarpTomoSessionSummary s) => $"{s.Processed:N0} of {s.Tilts:N0} movies" + (s.Failed > 0 ? $" · {s.Failed:N0} failed" : "");
+
     /// <summary>The job card's pie: the series by where they are (<see cref="WarpTomoSeriesByState"/>), in pipeline order.</summary>
     public static IReadOnlyList<LiveSessionStatusPie.Slice> StateSlices(WarpTomoSeriesByState s) =>
     [

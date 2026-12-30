@@ -108,6 +108,16 @@ public sealed class WarpTomoSeriesViewTests
     }
 
     [Fact]
+    public void MotionAndCtfCountsMoviesBesideItsSeries()
+    {
+        var summary = new WarpTomoSessionSummary(3300, 1523, 1777, 0, 0, 0, 0, null, true, 0, null, 0, 0, 0, [], null, null, new(0, 0, 0, 0, 0, 0),
+            new(WarpTomoCheckpointPhase.Collecting, 0, 10, null, null, false, true, "", new()), WarpTomoDenoiserStatus.Unknown);
+
+        Assert.Equal("1,523 of 3,300 movies", WarpTomoText.Movies(summary));
+        Assert.Equal("1,520 of 3,300 movies · 3 failed", WarpTomoText.Movies(summary with { Processed = 1520, Failed = 3 }));
+    }
+
+    [Fact]
     public void ASavedSummaryReadsAsStopped()
     {
         var summary = new WarpTomoSessionSummary(12, 12, 0, 0, 0, 2, 2, new DateTime(2026, 12, 1, 10, 0, 0, DateTimeKind.Utc), true, 2, null, 0, 0, 0,
