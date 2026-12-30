@@ -6,6 +6,7 @@
 @using Relay.Panels.Right.Actions
 @using Refund.Components.Emoji
 @using Refund.DataModel
+@using Refund.Utils
 @using Icons = Microsoft.FluentUI.AspNetCore.Components.Icons
 
 <div style="display: flex; flex-direction: column; justify-content: flex-start; row-gap: 2rem;">
@@ -84,7 +85,7 @@
                 int njobs = space.Jobs.Count;
                 int nviews = space.Views.Count;
             }
-            <span class="property-title">@njobs jobs in @nviews views</span>
+            <span class="property-title">@StringExtensions.Plural(njobs, "job") in @StringExtensions.Plural(nviews, "view")</span>
         </div>
     }
     else if (Spaces.Count() > 1)

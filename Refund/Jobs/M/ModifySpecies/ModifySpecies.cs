@@ -80,7 +80,7 @@ public class ModifySpecies : LocalJob, ILocalJob
     /// </summary>
     [UiFieldGroup("Parameters", 0)]
     [UiMSpecies("Species", nameof(GetSpeciesData),
-                helpText: "Select the species for which to get the map and particle positions.")]
+                helpText: "The species to modify. The output population is a copy of the input with this species changed; fields left empty keep their current values.")]
     [RelayProperty]
     public int? SpeciesId { get; set; } = null;
     
@@ -171,7 +171,7 @@ public class ModifySpecies : LocalJob, ILocalJob
     /// <returns>A dictionary of validation errors, if any</returns>
     public override Dictionary<string, string> ValidateInputs()
     {
-        var errors = new Dictionary<string, string>();
+        var errors = base.ValidateInputs();
         
         if (SpeciesId == null)
             errors[nameof(SpeciesId)] = "Species must be selected.";

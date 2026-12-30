@@ -4,11 +4,12 @@
 
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ENV_FILE="${RELAY_ENV_FILE:-$HOME/relay/relay.env}"
 
 if [[ ! -f "$ENV_FILE" ]]; then
     echo "Error: Environment file not found: $ENV_FILE" >&2
-    echo "Copy relay.env.example to $ENV_FILE and fill in values." >&2
+    echo "Copy $SCRIPT_DIR/relay.env.example to $ENV_FILE and fill in values." >&2
     exit 1
 fi
 
@@ -82,7 +83,8 @@ do_stop() {
     echo "Stopping Relay (PID $pid)..."
     kill "$pid"
 
-    for _ in $(seq 1 10); do
+    # Graceful shutdown cancels the cluster workers Relay owns and saves execution state; don't cut it short.
+    for _ in $(seq 1 90); do
         if ! kill -0 "$pid" 2>/dev/null; then
             echo "Relay stopped"
             rm -f "$PID_FILE"

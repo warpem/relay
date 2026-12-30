@@ -60,11 +60,14 @@ public partial class BeamPca3D : BeamParticleJob
 
     [UiFieldGroup("Principal components", -1)]
     [UiInt("components", "Components", min: 1, max: 100,
-        helpText: "Principal components (Beam's generators).")]
+        helpText: "Number of principal components to fit.")]
     [RelayProperty] public int Components { get; set; } = 4;
 
     /// <summary>What the components and symmetry cost per particle (read-only; Beam's own warning comes with the run).</summary>
-    [UiStatic("", "Latent coordinates")]
+    [UiStatic("", "Latent coordinates",
+        helpText: "Coordinates Beam fits for each particle: one per component at every symmetry-related copy. " +
+                  "They are solved jointly with the particle's amplitude, so the cost per view, and the memory of the latent covariances, " +
+                  "grow with the square of sites × components.")]
     public string LatentCoordinates => DescribeLatentCoordinates(Pca3DSymmetry.GroupOrder(Symmetry), Components, InputParticles());
 
     /// <summary>
@@ -94,7 +97,7 @@ public partial class BeamPca3D : BeamParticleJob
     }
 
     [UiDecimal("resolution", "Resolution", min: 1, max: 1000, stepSize: 0.1, unit: "Å",
-        helpText: "Target band edge. The working grid is a Fourier crop of the particles that puts it at 2/3 of Nyquist.")]
+        helpText: "Finest resolution the components describe. Particles are Fourier-cropped so that it lies at 2/3 of Nyquist.")]
     [RelayProperty] public decimal Resolution { get; set; } = 10;
 
     [UiBool("density", "Population density",
@@ -106,20 +109,20 @@ public partial class BeamPca3D : BeamParticleJob
     [RelayProperty] public int? MaximumParticles { get; set; }
 
     [UiInt("seed", "Random seed", min: 0, max: int.MaxValue, isAdvanced: true,
-        helpText: "Seeds generated half-sets, the particle subset, the random starts, the batch order and the density.")]
+        helpText: "Random seed for the half-sets, the particle subset, the random starts, the batch order and the density estimate.")]
     [RelayProperty] public int Seed { get; set; }
 
     [UiFieldGroup("Schedule", 2)]
     [UiDecimalNullable("initial-resolution", "Initial resolution", min: 1, max: 1000, stepSize: 0.1, unit: "Å", isAdvanced: true,
-        helpText: "Band edge of the first stage; the band then grows with the half-set FSC. Empty uses 30 Å, or the resolution if that is coarser.")]
+        helpText: "Resolution of the first stage; later stages go finer as the half-set FSC allows. Empty uses 30 Å, or Resolution if that is coarser.")]
     [RelayProperty] public decimal? StartResolution { get; set; }
 
     [UiInt("stages", "Maximum stages", min: 1, max: 1000, isAdvanced: true,
-        helpText: "Upper limit on band stages. After at least four, the schedule stops once two stages in a row did not grow the band.")]
+        helpText: "Most resolution stages. After at least four, fitting stops once two stages in a row did not reach a finer resolution.")]
     [RelayProperty] public int Stages { get; set; } = 12;
 
     [UiInt("stage-epochs", "Epochs per stage", min: 1, max: 1000, isAdvanced: true,
-        helpText: "Gradient epochs of each band stage.")]
+        helpText: "Passes over the particles in each stage.")]
     [RelayProperty] public int StageEpochs { get; set; } = 5;
 
     [UiInt("combined-epochs", "Full-set epochs", min: 1, max: 1000, isAdvanced: true,

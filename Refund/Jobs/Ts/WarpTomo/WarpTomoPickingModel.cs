@@ -24,10 +24,13 @@ public static class WarpTomoPickingModel
     /// </summary>
     public static (double? Min, double? Max) Limits(decimal start, decimal end, double maximum, (double? Min, double? Max) current) =>
         (start == Handle(current.Min, maximum, false) ? current.Min : start <= 0 ? null : (double)start,
-         end == Handle(current.Max, maximum, true) ? current.Max : end >= (decimal)maximum ? null : (double)end);
-    /// <summary>A limit as the histogram's handle: an open side sits at the axis' end, a limit beyond it at the end.</summary>
+         end == Handle(current.Max, maximum, true) ? current.Max : end >= Handle(null, maximum, true) ? null : (double)end);
+    /// <summary>
+    /// A limit as the histogram's handle: an open side sits at the axis' end, a limit beyond it at the end. Rounded to
+    /// the fields' 0.01 precision, so an axis end from a single-precision size reads 789.4, not 789.399963.
+    /// </summary>
     public static decimal Handle(double? limit, double maximum, bool upper) =>
-        (decimal)Math.Clamp(limit ?? (upper ? maximum : 0), 0, maximum);
+        Math.Round((decimal)Math.Clamp(limit ?? (upper ? maximum : 0), 0, maximum), 2);
     /// <summary>"max 900 beyond the axis end": the limits the histogram's handles cannot show; null when it shows both.</summary>
     public static string BeyondAxis(double? min, double? max, double maximum)
     {

@@ -3,11 +3,10 @@ using Microsoft.AspNetCore.Components;
 using Microsoft.Extensions.Logging;
 using Microsoft.FluentUI.AspNetCore.Components;
 using Refund.Components.ThumbnailPanel;
+using Refund.DataModel;
 using Refund.DataModel.ReadOnly;
 using Refund.JobResources;
 using Refund.Services;
-using Refund.Services.Core.DataManager;
-using Refund.Services.Core.Session;
 using Refund.Utils;
 using ProcessingStatus = Refund.Components.ThumbnailPanel.ProcessingStatus;
 
@@ -15,34 +14,19 @@ namespace Refund.Jobs.Ts.Reconstruction.Denoising;
 
 public partial class DenoisingExpandedView : IAsyncDisposable
 {
-    #region Dependencies
-
-    [Inject] private RelaySession Session { get; set; }
-    [Inject] private DataManager DataManager { get; set; }
     [Inject] private ExpandedJobViewService ExpandedViewService { get; set; }
     [Inject] private INotificationService ToastService { get; set; }
     [Inject] private ILogger<DenoisingExpandedView> Logger { get; set; }
 
-    #endregion
-
-    #region UI Components
-
     private ThumbnailPanel _tomogramThumbnailPanel;
 
-    #endregion
-
-    #region Tomogram Data
-    
     private ReadOnlyDenoising _job;
     private TomogramSet _tomogramSet;
-    private List<WarpTools.MiniJsonTsItem> _processedTomograms = [];
+    private List<WarpTools.MiniJsonTsItem> _denoisedTomograms = [];
     private List<ThumbnailData> _allTomogramThumbnails = [];
     private ThumbnailData _selectedTomogramThumbnail;
-    private string _selectedTomogramPath;
-    
-    #endregion
-
-    #region Lifecycle Methods
+    private string _selectedName;
+    private bool _showDenoised = true;
 
     protected override async Task InitializeViewAsync()
     {
@@ -51,36 +35,29 @@ public partial class DenoisingExpandedView : IAsyncDisposable
         await HandleJobChanged(ExpandedViewService.CurrentJob);
     }
 
-    public async ValueTask DisposeAsync()
+    public ValueTask DisposeAsync()
     {
         ExpandedViewService.OnJobChanged -= HandleJobChanged;
         ExpandedViewService.OnJobUpdated -= HandleJobUpdated;
+        return ValueTask.CompletedTask;
     }
-
-    #endregion
-
-    #region Job Event Handlers
 
     private async Task HandleJobChanged(ReadOnlyJob job)
     {
         if (job is ReadOnlyDenoising denoising)
         {
             _job = denoising;
-            _processedTomograms = [];
+            _denoisedTomograms = [];
             _allTomogramThumbnails = [];
             _selectedTomogramThumbnail = null;
-            _selectedTomogramPath = null;
-
-            // Get the tomogram resource from the job's output port
-            _tomogramSet = _job.PortsOut[Denoising.PortOutTomogramSet].GetResource(0) as TomogramSet;
-            
+            _selectedName = null;
             await LoadData();
         }
         else
         {
             _job = null;
         }
-        
+
         await InvokeAsync(StateHasChanged);
     }
 
@@ -90,84 +67,104 @@ public partial class DenoisingExpandedView : IAsyncDisposable
         await InvokeAsync(StateHasChanged);
     }
 
-    #endregion
-    
-    #region Data Loading
-
+    /// <summary>Lists the tomograms the finished run denoised (the job's processed_items.json).</summary>
     private async Task LoadData()
     {
-        if (_job == null || _tomogramSet == null)
+        if (_job == null)
             return;
 
         try
         {
-            // Load the list of processed tomograms from the JSON file
-            if (File.Exists(_job.ResProcessedItemsJson))
-            {
-                var json = await File.ReadAllTextAsync(_job.ResProcessedItemsJson);
-                _processedTomograms = JsonSerializer.Deserialize<List<WarpTools.MiniJsonTsItem>>(json);
-            }
+            _tomogramSet = _job.PortsOut[Denoising.PortOutTomogramSet].GetResource(0) as TomogramSet;
+            if (_tomogramSet == null)
+                return;
 
-            var thumbnails = new List<ThumbnailData>();
-            
-            for (var i = 0; i < _processedTomograms.Count; i++)
-            {
-                var tomogramName = _processedTomograms[i].Path;
-                
-                thumbnails.Add(new ThumbnailData
-                {
-                    Index = i,
-                    ImagePath = _tomogramSet.ToTomogramThumbnailPath(tomogramName),
-                    Status = ProcessingStatus.Processed
-                });
-            }
+            _denoisedTomograms = File.Exists(_job.ResProcessedItemsJson)
+                ? JsonSerializer.Deserialize<List<WarpTools.MiniJsonTsItem>>(await File.ReadAllTextAsync(_job.ResProcessedItemsJson)) ?? []
+                : [];
 
-            _allTomogramThumbnails = thumbnails;
-            
-            // Select the first tomogram if available and none is currently selected
-            if (_allTomogramThumbnails.Count > 0 && _selectedTomogramThumbnail == null)
+            _allTomogramThumbnails = _denoisedTomograms.Select((item, i) => new ThumbnailData
             {
-                await SelectTomogram(0, false);
+                Index = i,
+                ImagePath = _tomogramSet.ToTomogramThumbnailPath?.Invoke(item.Path),
+                Status = ProcessingStatus.Processed
+            }).ToList();
+
+            int selected = _denoisedTomograms.FindIndex(item => item.Path == _selectedName);
+            if (_allTomogramThumbnails.Count > 0)
+                await SelectTomogram(selected >= 0 ? selected : 0, false);
+            else
+            {
+                _selectedTomogramThumbnail = null;
+                _selectedName = null;
             }
-            
-            await InvokeAsync(StateHasChanged);
         }
         catch (Exception ex)
         {
-            Logger.LogError(ex, "Error loading tomogram data for job {JobId}", _job?.Id);
-            _ = ToastService.ShowErrorToastAsync($"Error loading tomogram data: {ex.Message}");
+            Logger.LogError(ex, "Error loading denoised tomograms for job {JobId}", _job?.Id);
+            _ = ToastService.ShowErrorToastAsync($"Error loading denoised tomograms: {ex.Message}");
         }
     }
 
-    #endregion
-    
-    #region Tomogram Selection
-
     private async Task SelectedTomogramThumbnailChanged(ThumbnailData data)
     {
-        if (!_allTomogramThumbnails.Contains(data))
-            return;
-
         int index = _allTomogramThumbnails.IndexOf(data);
-        await SelectTomogram(index, false);
+        if (index >= 0)
+            await SelectTomogram(index, false);
     }
 
     private async Task SelectTomogram(int index, bool scrollToItem)
     {
-        if (index < 0 || index >= _processedTomograms.Count)
+        if (index < 0 || index >= _denoisedTomograms.Count)
             return;
-            
+
         _selectedTomogramThumbnail = _allTomogramThumbnails[index];
-        var tomogramName = _processedTomograms[index].Path;
-        
-        // Set the full path to the tomogram file
-        _selectedTomogramPath = _tomogramSet.ToTomogramDenoisedPath(tomogramName);
+        _selectedName = _denoisedTomograms[index].Path;
 
         if (scrollToItem && _tomogramThumbnailPanel != null)
             await _tomogramThumbnailPanel.SetSelectedThumbnailAsync(_selectedTomogramThumbnail);
-        
+
         await InvokeAsync(StateHasChanged);
     }
 
-    #endregion
+    private void ShowDenoised(bool denoised) => _showDenoised = denoised;
+
+    /// <summary>Names the tomograms the denoised ones were made from.</summary>
+    private string SourceLabel() => _tomogramSet != null && Denoising.DenoisesDeconvolved(_tomogramSet) ? "Deconvolved" : "Input";
+
+    /// <summary>Why no denoised tomograms are listed.</summary>
+    private string EmptyMessage() => _job.Status switch
+    {
+        JobStatus.Building => "Denoised tomograms appear here after the job runs.",
+        JobStatus.Failed => "The run failed. Its log shows why.",
+        JobStatus.Aborting or JobStatus.Aborted or JobStatus.Interrupted => "The run stopped before it finished.",
+        JobStatus.Finished => "This run left no list of denoised tomograms. Rerun the job to view them here.",
+        _ => "Denoised tomograms appear here when the run finishes."
+    };
+
+    /// <summary>The denoised tomogram, or the one it was made from (deconvolved if the half-tomograms were).</summary>
+    private string ShownTomogramPath()
+    {
+        if (_selectedName == null || _tomogramSet == null)
+            return null;
+
+        return _showDenoised
+            ? _tomogramSet.ToTomogramDenoisedPath?.Invoke(_selectedName)
+            : Denoising.SourceTomogramPath(_tomogramSet, _selectedName);
+    }
+
+    private string ProgressLine()
+    {
+        if (_job == null)
+            return null;
+
+        var parts = new List<string>();
+        if (_job.TrainingIterationsDone is { } done)
+            parts.Add(_job.TrainingIterationsTotal is { } total
+                ? $"Training {done:N0}/{total:N0} iterations"
+                : $"Training {done:N0} iterations");
+        if (_job.Status is JobStatus.Running && _job.NItemsTotal is { } maps)
+            parts.Add($"Denoised {_job.NItemsProcessed ?? 0}/{maps}");
+        return parts.Count > 0 ? string.Join(" · ", parts) : null;
+    }
 }

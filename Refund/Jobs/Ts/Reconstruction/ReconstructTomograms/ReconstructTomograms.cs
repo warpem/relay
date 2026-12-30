@@ -25,7 +25,7 @@ public class ReconstructTomograms : WarpToolsJobGpu, IClusterJob
 
     public override string TypeNameShort => "Reconstruct";
 
-    public override string TypeDescription => "Reconstructs tomograms from tilt series with various options for deconvolution and half-map generation";
+    public override string TypeDescription => "Reconstructs tomograms from tilt series, optionally also deconvolved and as half-tomograms";
 
     public override Type ExpandedViewType => typeof(ReconstructTomogramsExpandedView);
 
@@ -125,13 +125,13 @@ public class ReconstructTomograms : WarpToolsJobGpu, IClusterJob
     public bool NoOverwrite { get; set; } = false;
 
     /// <summary>
-    /// Also produce two half-tomograms, each reconstructed from half of the frames 
-    /// (requires running align_frameseries with --average_halves previously)
+    /// Also produce two half-tomograms, each reconstructed from half of the frames
+    /// (requires the odd/even frame averages that Motion &amp; CTF exports with Export halves)
     /// </summary>
     [RelayProperty]
     [UiFieldGroup("Half-Map Generation", 2)]
     [UiBool("halfmap_frames", "Generate half-maps from frames",
-            "Also produce two half-tomograms, each reconstructed from half of the frames (requires running align_frameseries with --average_halves previously)")]
+            "Also produce two half-tomograms, each reconstructed from half of the frames. Requires the odd/even frame averages: turn on Export halves in the Motion & CTF job that made the tilt images.")]
     public bool DoHalfmapFrames { get; set; } = false;
 
     /// <summary>

@@ -29,12 +29,12 @@ public class EstimateWeights : WarpToolsJob, IClusterJob
     /// <summary>
     /// Gets the abbreviated name of this job type for display in space-constrained areas.
     /// </summary>
-    public override string TypeNameShort => "EstimateWeights";
+    public override string TypeNameShort => "Estimate weights";
 
     /// <summary>
     /// Gets a brief description of this job type's purpose.
     /// </summary>
-    public override string TypeDescription => "Estimates better weights for the data based on results from a previous M refinement step";
+    public override string TypeDescription => "Estimates better data weights, per tilt, per tilt series or across the field of view, from a previous M refinement";
 
     /// <summary>
     /// Gets whether this job produces iterative results.

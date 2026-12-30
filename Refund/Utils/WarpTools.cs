@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.IO;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
@@ -74,12 +75,9 @@ public static class WarpTools
                 itemsFailed = failed;
         }
         
-        // Check for remaining time: "XX:XX remaining" or "XX:XX:XX remaining" or "DD.HH:MM:SS remaining"
-        var timeMatch = Regex.Match(progressLine, @"([\d\.:]+)\s+remaining");
-        if (timeMatch.Success && timeMatch.Groups.Count >= 2)
-        {
+        var timeMatch = RemainingTimePattern.Match(progressLine);
+        if (timeMatch.Success)
             remainingTime = timeMatch.Groups[1].Value;
-        }
         
         return true;
     }
@@ -132,38 +130,39 @@ public static class WarpTools
         return File.Exists(Path.Combine(directoryPath, "WARP_JOB_EXIT_SUCCESS"));
     }
     
+    // Warp prints the remaining time as "mm:ss", "hh:mm:ss" or "dd.hh:mm:ss" (WarpTools item loops, BoxNet
+    // training) and as "h:mm:ss" or "N days h:mm:ss" (ProgressTracker, Noise2Map).
+    private static readonly Regex RemainingTimePattern =
+        new(@"((?:[0-9]+ days )?[0-9.:]+)\s+remaining", RegexOptions.Compiled);
+
+    private static readonly Regex RemainingTimeFormat =
+        new(@"^(?:(?<d>[0-9]+)(?: days |\.))?(?:(?<h>[0-9]+):)?(?<m>[0-9]+):(?<s>[0-9]+)$", RegexOptions.Compiled);
+
     /// <summary>
-    /// Parses a time remaining string from Warp format into a DateTime representing when the job will finish
+    /// Parses a remaining-time string in any format Warp prints: "mm:ss", "h:mm:ss", "hh:mm:ss", "dd.hh:mm:ss" or
+    /// "N days h:mm:ss".
     /// </summary>
-    /// <param name="remainingTimeString">The time remaining string (e.g., "00:31" or "01:45:30" or "1.02:15:45")</param>
-    /// <returns>A DateTime representing the estimated completion time, or null if parsing fails</returns>
+    /// <returns>The remaining time, or null if the string is missing or not in a Warp format</returns>
     public static TimeSpan? ParseRemainingTimeToCompletion(string remainingTimeString)
     {
         if (string.IsNullOrEmpty(remainingTimeString))
             return null;
-            
-        TimeSpan timeSpan;
-        
-        // Parse different time formats
-        if (remainingTimeString.Contains('.')) // DD.HH:MM:SS format
+
+        var match = RemainingTimeFormat.Match(remainingTimeString.Trim());
+        if (!match.Success)
+            return null;
+
+        static int Part(Group group) =>
+            group.Success ? int.Parse(group.Value, NumberStyles.None, CultureInfo.InvariantCulture) : 0;
+
+        try
         {
-            string[] parts = remainingTimeString.Split('.');
-            if (parts.Length == 2 && int.TryParse(parts[0], out int days) && 
-                TimeSpan.TryParseExact(parts[1], @"hh\:mm\:ss", null, out TimeSpan ts))
-            {
-                return new TimeSpan(days, ts.Hours, ts.Minutes, ts.Seconds);
-            }
+            return new TimeSpan(Part(match.Groups["d"]), Part(match.Groups["h"]), Part(match.Groups["m"]), Part(match.Groups["s"]));
         }
-        else if (TimeSpan.TryParseExact(remainingTimeString, @"hh\:mm\:ss", null, out TimeSpan hms))
+        catch (Exception e) when (e is OverflowException or ArgumentOutOfRangeException)
         {
-            return hms;
+            return null;
         }
-        else if (TimeSpan.TryParseExact(remainingTimeString, @"mm\:ss", null, out TimeSpan ms))
-        {
-            return ms;
-        }
-        
-        return null;
     }
 
     public class MiniJsonFsItem

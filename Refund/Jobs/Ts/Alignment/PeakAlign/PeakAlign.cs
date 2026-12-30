@@ -28,9 +28,8 @@ public class PeakAlign : WarpToolsJobGpu, IClusterJob
 
     public override string TypeNameShort => "Peak alignment";
 
-    public override string TypeDescription => "Correlates particles in each tilt with template and " +
-                                              "calculates shift corrections based on average correlation " +
-                                              "peak position.";
+    public override string TypeDescription => "Refines each tilt's alignment by correlating its particles with a template " +
+                                              "and shifting the tilt to the average correlation peak";
 
     protected override int DefaultMemoryPerWorker => 16;
 
@@ -62,12 +61,14 @@ public class PeakAlign : WarpToolsJobGpu, IClusterJob
     [RelayProperty]
     [UiInt("template_diameter", "Particle diameter", min: 10, max: Int32.MaxValue, stepSize: 10,
            unit: "Å",
-           "Size of the patches the images will be divided into for processing")]
+           "Diameter of the soft spherical mask around each particle when its position is refined against the " +
+           "template; used only with Optimize particle poses")]
     public int TemplateDiameter { get; set; } = 100;
     
     [UiFieldGroup("Alignment", 1)]
     [UiBool("optimize_poses", "Optimize particle poses",
-           helpText: "Refine particle orientations and shifts after initial alignment")]
+           helpText: "Refine particle positions against the template before aligning the tilt images")]
+    [RelayProperty]
     public bool OptimizePoses { get; set; } = true;
     
     #endregion

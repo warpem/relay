@@ -1,6 +1,6 @@
 <div class="queue-card">
     <div class="queue-header">
-        <span>@Queue.Alias</span>
+        <span class="queue-name" title="@Queue.Alias">@Queue.Alias</span>
         <FluentBadge>@QueueTypeName</FluentBadge>
     </div>
     @foreach(var job in FilteredJobs)

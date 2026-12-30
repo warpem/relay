@@ -121,7 +121,6 @@ public class CreateMask : RelionJob, IClusterJob
 
     [UiDecimal("z_percentage", "Z fraction",
                min: 0, max: 1, stepSize: 0.001,
-               unit: "%",
                helpText: "Fraction of box size in Z that contains good information of the helix.",
                ConditionalOnField = nameof(Helix),
                ConditionalOnValue = true)]
@@ -151,9 +150,7 @@ public class CreateMask : RelionJob, IClusterJob
     /// </summary>
     [UiString("", "Additional arguments",
               isAdvanced: true,
-              helpText: "In this box command-line arguments may be provided that are not generated " +
-                        "by the GUI. This may be useful for testing developmental options and/or " +
-                        "expert use of the program. Specify as --option1 value1 --option2 value2")]
+              helpText: "Extra command-line arguments passed to RELION as typed, as --option value pairs.")]
     [RelayProperty]
     public string AdditionalArguments { get; set; } = "";
     

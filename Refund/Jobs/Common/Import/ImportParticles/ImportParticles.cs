@@ -24,7 +24,7 @@ public class ImportParticles : Job, IClusterJob
     public override string TypeCategory => "Common.Import.Particles";
     public override string TypeName => "Import particles";
     public override string TypeNameShort => "Import particles";
-    public override string TypeDescription => "Imports RELION or CryoSPARC particles using Beam";
+    public override string TypeDescription => "Imports RELION or CryoSPARC particles";
     public override JobQueueType QueueType => JobQueueType.CPU;
     public override string[] SupportedModules => ["beam", "cpu"];
     public override string[] RequiredModules => ["beam", "cpu"];
@@ -53,12 +53,14 @@ public class ImportParticles : Job, IClusterJob
     [RelayProperty, Clearable] public decimal DetectedCoordPixelSize { get; set; }
 
     [UiFieldGroup("Parameters", 0)]
-    [UiEnum("", "Metadata format", typeof(ParticleMetadataFormat))]
+    [UiEnum("", "Metadata format", typeof(ParticleMetadataFormat),
+        helpText: "Format of the particle metadata to import; the file fields below follow this choice.")]
     [RelayProperty]
     public ParticleMetadataFormat MetadataFormat { get; set; } = ParticleMetadataFormat.Relion;
 
     // Retain the existing RELION property name for saved import jobs.
     [UiPath("", "RELION metadata file", SelectionMode.SingleFile, ["*.star"],
+        helpText: "Particle STAR file to import. Particle stacks stay where they are and are referenced in place.",
         ConditionalOnField = nameof(MetadataFormat), ConditionalOnValue = ParticleMetadataFormat.Relion)]
     [RelayProperty]
     public string FilePath { get; set; } = "";
@@ -119,11 +121,12 @@ public class ImportParticles : Job, IClusterJob
 
     [UiFieldGroup("Compute", 1)]
     [UiInt("", "Workers", min: 1, max: 64,
-        helpText: "Concurrent particle-stack header reads. More workers can hide shared-filesystem latency.")]
+        helpText: "Particle stacks read at the same time. More workers help on slow network file systems.")]
     [RelayProperty]
     public int Workers { get; set; } = 8;
 
-    [UiInt("", "Host memory", min: 1, max: 4096, unit: "GB")]
+    [UiInt("", "Host memory", min: 1, max: 4096, unit: "GB",
+        helpText: "Host memory requested from the queue.")]
     [RelayProperty]
     public int Memory { get; set; } = 8;
 

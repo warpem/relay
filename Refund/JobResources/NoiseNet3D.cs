@@ -2,6 +2,7 @@ using Refund.DataModel;
 
 namespace Refund.JobResources;
 
+/// <summary>A Noise2Map tomogram denoiser (mini architecture, 64³ windows) saved as a .pt file.</summary>
 public class NoiseNet3D : Resource
 {
     /// <summary>
@@ -19,9 +20,8 @@ public class NoiseNet3D : Resource
     }
 
     /// <summary>
-    /// Returns a collection of downloadable resources associated with this mask.
+    /// The model file, for download.
     /// </summary>
-    /// <returns>Collection of resources that can be downloaded by the user</returns>
     public override IEnumerable<Downloadable> GetDownloadables()
     {
         List<Downloadable> result = new();

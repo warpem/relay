@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.RegularExpressions;
 
 namespace Refund.Utils;
@@ -12,4 +13,8 @@ public static class StringExtensions
         // "${VAR:-default}". Using a MatchEvaluator inserts the value verbatim.
         return Regex.Replace(input, pattern, _ => replacement);
     }
+
+    /// <summary>"1 job", "1,234 jobs"; pass <paramref name="plural"/> for irregular nouns.</summary>
+    public static string Plural(int count, string noun, string plural = null) =>
+        $"{count.ToString("N0", CultureInfo.InvariantCulture)} {(count == 1 ? noun : plural ?? noun + "s")}";
 }

@@ -1,10 +1,18 @@
+@using System.Reflection
 @using Icons = Microsoft.FluentUI.AspNetCore.Components.Icons
 
-<div class="job-parameter-display">
-    <FluentAccordion Style="row-gap: 1rem;">
-        @if (!HideFavorites && Job != null && Refund.DataModel.Job.TypeParameters[Job.GetOriginalType()].Any(p => IsFavorite(p.Name) &&
-                                                                                                IsPropertyVisible(p)))
-        {
+@{
+    var categories = Refund.DataModel.Job.TypeParameterCategories[Job.GetOriginalType()];
+    // Fields declared before a type's first [UiFieldGroup] have no group and render without a header.
+    var ungrouped = categories.TryGetValue(string.Empty, out var ungroupedFields)
+                        ? ungroupedFields.Where(IsInBasicOrAdvancedView).ToList()
+                        : new List<PropertyInfo>();
+}
+<div class="job-parameter-display" style="display: flex; flex-direction: column; row-gap: 1rem;">
+    @if (!HideFavorites && Job != null && Refund.DataModel.Job.TypeParameters[Job.GetOriginalType()].Any(p => IsFavorite(p.Name) &&
+                                                                                            IsPropertyVisible(p)))
+    {
+        <FluentAccordion>
             <FluentAccordionItem Class="transparent" Expanded="true">
                 <HeaderTemplate>
                     <div style="display: flex; flex-wrap: nowrap; align-items: center; font-weight: bold;">
@@ -19,8 +27,8 @@
                             @if (IsPropertyVisible(property))
                             {
                                 <UiFieldView @key="@((Job, property))" Property="@property"
-                                             ErrorMessage="@GetError(property.Name)" 
-                                             Job="Job" 
+                                             ErrorMessage="@GetError(property.Name)"
+                                             Job="Job"
                                              IsDisabled="@IsDisabled"
                                              ValueChanged="HandleParameterChanged">
                                     <FavoriteFragment>
@@ -41,69 +49,91 @@
                     </FluentStack>
                 </ChildContent>
             </FluentAccordionItem>
-        }
+        </FluentAccordion>
+    }
 
-        @foreach (var category in Refund.DataModel.Job.TypeParameterCategories[Job.GetOriginalType()])
-        {
-            <FluentAccordionItem @key="@((Job, category.Key))" Class="transparent"
-                                 Expanded="@(!IsGroupCollapsed(category.Key))" 
-                                 ExpandedChanged="@(value => HandleGroupExpandedChanged(category.Key, value))">
-                <HeaderTemplate>
-                    <h6 Style="font-weight: bold;">
-                        @category.Key
-                    </h6>
-                </HeaderTemplate>
-                <ChildContent>
-                    <FluentStack Orientation="Orientation.Vertical" VerticalGap="16" Style="width: 100%; margin-bottom: 0px">
-                        @foreach (var property in category.Value)
-                        {
-                            @if ((ShowAdvanced || !Refund.DataModel.Job.TypeAdvancedParameters[Job.GetOriginalType()].Contains(property)) && 
-                                 IsPropertyVisible(property))
+    @if (ungrouped.Count > 0)
+    {
+        <FluentStack Orientation="Orientation.Vertical" VerticalGap="16" Style="width: 100%; margin-bottom: 0px">
+            @foreach (var property in ungrouped)
+            {
+                @ParameterField(property)
+            }
+        </FluentStack>
+    }
+
+    @if (categories.Keys.Any(k => k != string.Empty))
+    {
+        <FluentAccordion Style="row-gap: 1rem;">
+            @foreach (var category in categories.Where(c => c.Key != string.Empty))
+            {
+                <FluentAccordionItem @key="@((Job, category.Key))" Class="transparent"
+                                     Expanded="@(!IsGroupCollapsed(category.Key))"
+                                     ExpandedChanged="@(value => HandleGroupExpandedChanged(category.Key, value))">
+                    <HeaderTemplate>
+                        <h6 Style="font-weight: bold;">
+                            @category.Key
+                        </h6>
+                    </HeaderTemplate>
+                    <ChildContent>
+                        <FluentStack Orientation="Orientation.Vertical" VerticalGap="16" Style="width: 100%; margin-bottom: 0px">
+                            @foreach (var property in category.Value.Where(IsInBasicOrAdvancedView))
                             {
-                                    var _propExposed = ShowExposureToggle && (IsPropertyExposed?.Invoke(property) == true);
-                                    var _capturedProp = property;
-                                <UiFieldView @key="@((Job, property))" Property="property"
-                                             ErrorMessage="@GetError(property.Name)"
-                                             Job="Job"
-                                             IsDisabled="@IsDisabled"
-                                             HideLabel="@_propExposed"
-                                             ValueChanged="HandleParameterChanged">
-                                    <LabelExtra>
-                                        @if (_propExposed && GetExposedPropertyName != null)
-                                        {
-                                            <RelayTextInput Value="@GetExposedPropertyName(_capturedProp)"
-                                                             ValueChanged="@(v => OnExposedPropertyNameChanged.InvokeAsync((_capturedProp, v)))"
-                                                             Placeholder="Custom name"
-                                                             Style="width: 100%; font-size: 0.8rem;" />
-                                        }
-                                    </LabelExtra>
-                                    <FavoriteFragment>
-                                        @if (ShowExposureToggle)
-                                        {
-                                            <FluentButton IconOnly="true" Appearance="ButtonAppearance.Transparent"
-                                                          Style="height: 16px; min-height: 16px; min-width: 16px; width: 16px; padding: 0;"
-                                                          Title="@(_propExposed ? "Hide from instance editor" : "Expose in instance editor")"
-                                                          OnClick="() => OnExposureToggled.InvokeAsync((property, !_propExposed))">
-                                                <FluentIcon Value="@(_propExposed ? iconExposedFilled : iconExposedRegular)" />
-                                            </FluentButton>
-                                        }
-                                        else if (!IsDisabled && !HideFavorites)
-                                        {
-                                            var isFavorite = IsFavorite(property.Name);
-                                            <FluentButton IconOnly="true" Appearance="ButtonAppearance.Transparent"
-                                                          Style="height: 16px; min-height: 16px; min-width: 16px; width: 16px; padding: 0;"
-                                                          Title="@(isFavorite ? "Remove from favorites" : "Add to favorites")"
-                                                          OnClick="() => HandleFavoriteToggle(property.Name)">
-                                                <FluentIcon Value="@(isFavorite ? iconHeartFilled : iconHeartRegular)" />
-                                            </FluentButton>
-                                        }
-                                    </FavoriteFragment>
-                                </UiFieldView>
+                                @ParameterField(property)
                             }
-                        }
-                    </FluentStack>
-                </ChildContent>
-            </FluentAccordionItem>
-        }
-    </FluentAccordion>
+                        </FluentStack>
+                    </ChildContent>
+                </FluentAccordionItem>
+            }
+        </FluentAccordion>
+    }
 </div>
+
+@code {
+    private bool IsInBasicOrAdvancedView(PropertyInfo property) =>
+        (ShowAdvanced || !Refund.DataModel.Job.TypeAdvancedParameters[Job.GetOriginalType()].Contains(property)) &&
+        IsPropertyVisible(property);
+
+    private RenderFragment ParameterField(PropertyInfo property) => __builder =>
+    {
+        var _propExposed = ShowExposureToggle && (IsPropertyExposed?.Invoke(property) == true);
+        var _capturedProp = property;
+        <UiFieldView @key="@((Job, property))" Property="property"
+                     ErrorMessage="@GetError(property.Name)"
+                     Job="Job"
+                     IsDisabled="@IsDisabled"
+                     HideLabel="@_propExposed"
+                     ValueChanged="HandleParameterChanged">
+            <LabelExtra>
+                @if (_propExposed && GetExposedPropertyName != null)
+                {
+                    <RelayTextInput Value="@GetExposedPropertyName(_capturedProp)"
+                                     ValueChanged="@(v => OnExposedPropertyNameChanged.InvokeAsync((_capturedProp, v)))"
+                                     Placeholder="Custom name"
+                                     Style="width: 100%; font-size: 0.8rem;" />
+                }
+            </LabelExtra>
+            <FavoriteFragment>
+                @if (ShowExposureToggle)
+                {
+                    <FluentButton IconOnly="true" Appearance="ButtonAppearance.Transparent"
+                                  Style="height: 16px; min-height: 16px; min-width: 16px; width: 16px; padding: 0;"
+                                  Title="@(_propExposed ? "Hide from instance editor" : "Expose in instance editor")"
+                                  OnClick="() => OnExposureToggled.InvokeAsync((property, !_propExposed))">
+                        <FluentIcon Value="@(_propExposed ? iconExposedFilled : iconExposedRegular)" />
+                    </FluentButton>
+                }
+                else if (!IsDisabled && !HideFavorites)
+                {
+                    var isFavorite = IsFavorite(property.Name);
+                    <FluentButton IconOnly="true" Appearance="ButtonAppearance.Transparent"
+                                  Style="height: 16px; min-height: 16px; min-width: 16px; width: 16px; padding: 0;"
+                                  Title="@(isFavorite ? "Remove from favorites" : "Add to favorites")"
+                                  OnClick="() => HandleFavoriteToggle(property.Name)">
+                        <FluentIcon Value="@(isFavorite ? iconHeartFilled : iconHeartRegular)" />
+                    </FluentButton>
+                }
+            </FavoriteFragment>
+        </UiFieldView>
+    };
+}

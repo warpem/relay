@@ -4,6 +4,7 @@ using Refund.Services;
 using Refund.Services.Core.DataManager;
 using Refund.Services.Core.Session;
 using Refund.Utils;
+using static Refund.Utils.StringExtensions;
 using Relay.Screens.Main.Base;
 
 namespace Relay.Screens.Main.Home;
@@ -43,8 +44,6 @@ public partial class ProjectCard : ListingCardLogic<ReadOnlyProject>
             SpaceId = space.Id
         });
     }
-
-    private static string Plural(int count, string noun) => $"{count} {noun}{(count == 1 ? "" : "s")}";
 
     private static string GetUserName(ReadOnlyUser user)
         => string.IsNullOrWhiteSpace(user.Name) ? user.Username : user.Name;

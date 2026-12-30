@@ -40,8 +40,8 @@ public abstract class WarpToolsJobGpu : WarpToolsJob, IPooledJob, IPoolStatus
 
     [UiFieldGroup("Resources", 999)]
     [UiInt("", "Number of GPUs",
-           helpText: "Number of GPUs to request for this job. When the worker pool is enabled, this is " +
-                     "the number of parallel GPU workers maintained in the pool (one worker per GPU).",
+           helpText: "Number of GPUs to request for this job. With Use worker pool on, the number of " +
+                     "one-GPU worker jobs the work is spread over.",
            min: 1)]
     [RelayProperty]
     public virtual int NGpus { get; set; } = 1;
@@ -55,14 +55,14 @@ public abstract class WarpToolsJobGpu : WarpToolsJob, IPooledJob, IPoolStatus
 
     [UiFieldGroup("Resources", 999)]
     [UiBool("", "Use worker pool",
-            helpText: "Maintain a fleet of GPU worker cluster jobs that pull tasks from this job " +
-                      "instead of running everything in one job; this job itself becomes a CPU-only " +
-                      "manager. Select the worker pool's cluster queue below.")]
+            helpText: "Spread the work over several one-GPU jobs on the cluster instead of running it " +
+                      "all in one job. Workers start as GPUs become free, and you can add or remove " +
+                      "workers in Queues while the job runs.")]
     [RelayProperty]
     public bool UseWorkerPool { get; set; } = false;
 
-    [UiQueue("Pool Queue",
-             helpText: "Cluster queue on which to maintain the GPU worker fleet.",
+    [UiQueue("Pool queue",
+             helpText: "Cluster queue the GPU worker jobs are submitted to.",
              ConditionalOnField = nameof(UseWorkerPool),
              ConditionalOnValue = true,
              IncludeLocal = false)]

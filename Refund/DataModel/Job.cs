@@ -625,11 +625,21 @@ public abstract class Job : RelayBase, IFolderContent
     /// <summary>
     /// Validates the inputs to this job before running.
     /// This checks for missing or invalid connections and parameters.
+    /// The base implementation checks visible <see cref="UiSymmetry"/> fields; overrides start from it.
     /// </summary>
     /// <returns>A dictionary of validation errors, where the key is the error location and the value is the error message</returns>
     public virtual Dictionary<string, string> ValidateInputs()
     {
-        return new();
+        var errors = new Dictionary<string, string>();
+        if (!TypeUiFields.TryGetValue(GetType(), out var fields))
+            return errors;
+
+        foreach (var (property, field) in fields)
+            if (field is UiSymmetry symmetry && IsPropertyVisible(GetType(), property, AsReadOnly()) &&
+                symmetry.Validate(property.GetValue(this) as string) is { } message)
+                errors[property.Name] = message;
+
+        return errors;
     }
 
     /// <summary>
@@ -1042,9 +1052,11 @@ public abstract class Job : RelayBase, IFolderContent
 
         #region Populate advanced parameters
 
-        string categoryName = string.Empty;
-
         foreach (var pair in TypeAdvancedParameters)
+        {
+            // A group runs until the next [UiFieldGroup]; fields before a type's first group have none.
+            string categoryName = string.Empty;
+
             foreach (var prop in pair.Key.GetProperties()
                                      .Where(p => p.GetCustomAttributes<UiFieldBase>(false).Any()))
             {
@@ -1070,6 +1082,7 @@ public abstract class Job : RelayBase, IFolderContent
 
                 TypeParameterCategories[pair.Key][categoryName].Add(prop);
             }
+        }
 
         #endregion
 

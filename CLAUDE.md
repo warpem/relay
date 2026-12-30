@@ -220,7 +220,7 @@ private async Task HandleMenuTypeSelected(Type type)
         var newJob = await DataManager.CreateJob(
             Session.User,      // Current user
             Session.View,      // Current view
-            template.TypeCategory, // Job type category string
+            template.TypeGuid,     // Job type GUID
             template           // Template with default values
         );
         

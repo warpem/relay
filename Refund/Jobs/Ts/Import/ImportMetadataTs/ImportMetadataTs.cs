@@ -24,7 +24,7 @@ public class ImportMetadataTs : LocalJob, ILocalJob
 
     public override string TypeNameShort => "Import metadata";
 
-    public override string TypeDescription => "Replaces the tilt series metadata with Warp XML files from an external folder";
+    public override string TypeDescription => "Replaces the tilt series' alignments, CTF and other Warp results with .xml files from another folder, e.g. an earlier Warp run";
 
     /// <summary>
     /// Gets the queue type this job should be submitted to.
@@ -55,9 +55,8 @@ public class ImportMetadataTs : LocalJob, ILocalJob
     [RelayProperty]
     [UiFieldGroup("Metadata", 0)]
     [UiPath("metadata", "Metadata directory", SelectionMode.SingleFolder,
-            helpText: "Path to a folder containing Warp XML metadata files, one per tilt series. " +
-                      "Files are matched to the input tilt series by name; tilt series without a " +
-                      "match keep their current metadata.")]
+            helpText: "Folder with one Warp .xml file per tilt series. Files are matched to the tilt " +
+                      "series by name; tilt series without a match keep their current values.")]
     public string MetadataDir { get; set; }
 
     #endregion

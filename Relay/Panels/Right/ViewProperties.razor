@@ -6,6 +6,7 @@
 @using Relay.Panels.Right.Actions
 @using Refund.Components.Emoji
 @using Refund.DataModel
+@using Refund.Utils
 @using Icons = Microsoft.FluentUI.AspNetCore.Components.Icons
 @inject MenuActionService MenuActions
 
@@ -84,7 +85,7 @@
             @{
                 int njobs = view.Jobs.Count;
             }
-            <span class="property-title">@njobs jobs</span>
+            <span class="property-title">@StringExtensions.Plural(njobs, "job")</span>
         </div>
     }
     else if (Views.Count() > 1)

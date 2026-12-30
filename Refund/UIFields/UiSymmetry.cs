@@ -36,4 +36,13 @@ public class UiSymmetry : UiFieldBase
         : base(cliName, label, helpText, isAdvanced)
     {
     }
+
+    /// <summary>Accept only proper point groups (Cn, Dn, T, O, I, I1–I4), as Beam does.</summary>
+    public bool ProperOnly { get; set; }
+
+    /// <summary>Accept a comma-separated list of groups, such as one per class.</summary>
+    public bool AllowList { get; set; }
+
+    /// <summary>A message when <paramref name="value"/> is not a group the tool accepts, or null.</summary>
+    public string Validate(string value) => Utils.PointGroups.Error(value, ProperOnly, AllowList);
 }

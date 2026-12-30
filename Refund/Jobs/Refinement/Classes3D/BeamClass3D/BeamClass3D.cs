@@ -44,7 +44,7 @@ public class BeamClass3D : BeamParticleJob
     private BeamClassificationType _classificationType;
     [UiFieldGroup("Classification", -1)]
     [UiEnum("", "Classification type", typeof(BeamClassificationType),
-        helpText: "Unsupervised replicates one reference into K classes. Supervised starts from one reference per class, including all maps in connected collections.")]
+        helpText: "Unsupervised replicates one reference into K classes. Supervised starts from one reference per class: every connected map.")]
     [RelayProperty]
     public BeamClassificationType ClassificationType
     {
@@ -57,6 +57,7 @@ public class BeamClass3D : BeamParticleJob
     }
 
     [UiInt("", "Number of classes", min: 2, max: 1000,
+        helpText: "Number of classes seeded from the single starting reference. More classes can separate finer differences but leave fewer particles per class.",
         ConditionalOnField = nameof(ClassificationType), ConditionalOnValue = BeamClassificationType.Unsupervised)]
     [RelayProperty] public int ClassCount { get; set; } = 4;
 
@@ -64,11 +65,14 @@ public class BeamClass3D : BeamParticleJob
         ? ClassCount
         : PortsIn["Reference"].Edges.Sum(edge => edge.SelectedClassIds()?.Count ?? 0);
 
+    protected override int SymmetryClassCount => NClasses;
+
     [UiBool("skip-alignment", "Skip alignment",
         helpText: "Classify and reconstruct using the input particle orientations and shifts without searching or updating poses. Requires existing angles and shifts; a mask is optional.")]
     [RelayProperty] public bool SkipAlignment { get; set; }
 
-    [UiInt("iterations", "Iterations", min: 1, max: 10000)]
+    [UiInt("iterations", "Iterations", min: 1, max: 10000,
+        helpText: "Fixed number of classification iterations; there is no convergence test.")]
     [RelayProperty] public int Iterations { get; set; } = 25;
 
     [UiInt("working-box", "Box size", min: 16, max: 4096, stepSize: 2, unit: "px",
@@ -76,7 +80,7 @@ public class BeamClass3D : BeamParticleJob
     [RelayProperty] public int WorkingBox { get; set; } = 128;
 
     [UiEnum("", "Regularization", typeof(BeamClassificationRegularization),
-        helpText: "Denoise trains one Noise2Noise network across all usable classes. Blush uses RELION's pretrained denoiser and requires Beam's external Blush installation. Class FSC is a controller diagnostic; refine selected particles independently for a final resolution estimate.")]
+        helpText: "Denoise trains one Noise2Noise network across all usable classes. Blush uses RELION's pretrained denoiser and requires Beam's external Blush installation. Class FSCs only guide the classification; refine the selected particles separately for a final resolution.")]
     [RelayProperty] public BeamClassificationRegularization Regularization { get; set; } = BeamClassificationRegularization.FSC;
 
     [UiFieldGroup("Particle schedule", 0)]

@@ -108,17 +108,17 @@ public class AlignMiss : Job, IClusterJob, IItemProgress
     [RelayProperty]
     [UiBool("", "Use general pretrained models",
             "Use the general easymode models by Mart So-Last and their eight-step alignment schedule. " +
-            "Turn off to use the connected model run and its original schedule.",
+            "Turn off to use the connected MissAlignment model and its original schedule.",
             ConditionalOnField = nameof(DoTraining), ConditionalOnValue = false)]
     public bool UseGeneralModel { get; set; } = true;
 
     /// <summary>
-    /// Rescale tilt images to this pixel size; normally 10–15 for cryo data
+    /// Rescale tilt images to this pixel size; normally 10–15 Å/px for cryo data
     /// </summary>
     [RelayProperty]
     [UiFieldGroup("Pre-processing", 1)]
-    [UiDecimal("", "Pixel size", min: 1, max: 100000, stepSize: 0.1, unit: "Å",
-               "Rescale tilt images to this pixel size; normally 10–15 A for cryo data")]
+    [UiDecimal("", "Pixel size", min: 1, max: 100000, stepSize: 0.1, unit: "Å/px",
+               "Rescale tilt images to this pixel size; normally 10–15 Å/px for cryo data")]
     public decimal AngPix { get; set; } = 10;
     
     [UiFieldGroup("Alignment", 2)]
@@ -154,7 +154,7 @@ public class AlignMiss : Job, IClusterJob, IItemProgress
     
     [RelayProperty]
     [UiBool("", "Use CTF if available",
-            "Use CTF information during alignment if available in the tilt series metadata")]
+            "Use the tilt series' CTF estimates during alignment, if they have any")]
     public bool UseCtf { get; set; } = false;
     
     [RelayProperty]
@@ -228,8 +228,8 @@ public class AlignMiss : Job, IClusterJob, IItemProgress
     [RelayProperty]
     public int PerDevice { get; set; } = 8;
 
-    [UiInt("", "DataLoader workers per trainer",
-           helpText: "Number of CPU data-loading workers per training GPU (--dataloaders-per-trainer).",
+    [UiInt("", "Data-loading workers per GPU",
+           helpText: "CPU processes preparing training data for each training GPU.",
            min: 1,
            max: 99999,
            ConditionalOnField = nameof(DoTraining), ConditionalOnValue = true)]
@@ -238,13 +238,13 @@ public class AlignMiss : Job, IClusterJob, IItemProgress
 
     [UiFieldGroup("Resources", 999)]
     [UiBool("", "Use worker pool",
-            "Let MissAlignment spawn its own cluster worker pool for stack preparation and alignment " +
-            "(the tool's internal --n-cluster-workers pool, managed inside the run — not a Relay pool).")]
+            "Let MissAlignment spread stack preparation and alignment over its own worker jobs on the " +
+            "cluster. MissAlignment starts and stops them itself, so they can't be resized in Queues.")]
     [RelayProperty]
     public bool UseWorkerPool { get; set; } = false;
 
     [UiInt("n-cluster-workers", "Pool size", min: 1,
-           helpText: "Number of cluster workers in MissAlignment's alignment pool.",
+           helpText: "Number of worker jobs MissAlignment starts on the cluster.",
            ConditionalOnField = nameof(UseWorkerPool), ConditionalOnValue = true)]
     [RelayProperty]
     public int PoolSize { get; set; } = 4;

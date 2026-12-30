@@ -55,7 +55,7 @@ public class Refine : WarpToolsJobGpu, IClusterJob
 
     public override string CommandName => $"MCore";
 
-    protected override int DefaultMemoryPerWorker => 8;
+    protected override int DefaultMemoryPerWorker => 32;
 
     public override int CoreCount => IsPooled ? base.CoreCount : 2 * NGpus * PerDevice;
 
@@ -134,6 +134,7 @@ public class Refine : WarpToolsJobGpu, IClusterJob
 
     [UiBool("refine_doming", "Refine doming",
             helpText: "Refine doming (frame series only)")]
+    [RelayProperty]
     public bool RefineDoming { get; set; } = false;
 
     [UiBool("refine_stageangles", "Refine stage angles",
@@ -143,6 +144,7 @@ public class Refine : WarpToolsJobGpu, IClusterJob
 
     [UiBool("", "Refine volume warp",
             helpText: "Refine volume warp with a grid of XxYxZxT dimensions (tilt series only)")]
+    [RelayProperty]
     public bool RefineVolumeWarp { get; set; } = false;
 
     [UiInt4("", "Volume warp grid",
@@ -155,6 +157,7 @@ public class Refine : WarpToolsJobGpu, IClusterJob
 
     [UiBool("refine_tiltmovies", "Refine tilt movies",
             helpText: "Refine tilt movie alignments (tilt series only)")]
+    [RelayProperty]
     public bool RefineTiltMovies { get; set; } = false;
 
     #endregion
@@ -178,7 +181,7 @@ public class Refine : WarpToolsJobGpu, IClusterJob
 
     [UiBool("ctf_defocusexhaustive", "Exhaustive defocus search",
             helpText: "Refine defocus using a more exhaustive grid search in the first sub-iteration; " +
-                      "only works in combination with ctf_defocus",
+                      "needs Refine defocus",
             ConditionalOnField = nameof(CtfDefocus),
             ConditionalOnValue = true)]
     [RelayProperty]
@@ -206,10 +209,12 @@ public class Refine : WarpToolsJobGpu, IClusterJob
 
     [UiBool("ctf_zernike2", "2nd order CTF aberrations",
             helpText: "Refine Zernike polynomials of 2nd order (slow)")]
+    [RelayProperty]
     public bool CtfZernike2 { get; set; } = false;
 
     [UiBool("ctf_zernike4", "4th order CTF aberrations",
             helpText: "Refine Zernike polynomials of 4th order (slow)")]
+    [RelayProperty]
     public bool CtfZernike4 { get; set; } = false;
 
     #endregion
@@ -231,10 +236,12 @@ public class Refine : WarpToolsJobGpu, IClusterJob
     public override int PerDevice { get; set; } = 1;
 
     [UiFieldGroup("Resources", 999)]
-    [UiInt("", "Memory",
+    [UiInt("", "Memory per worker",
            min: 1,
            unit: "GB",
-           helpText: "Amount of memory to request.")]
+           helpText: "Host memory to request for each worker process. A worker holds one tilt series' or movie's " +
+                     "images at the refinement pixel size, plus its particle images with Use CPU memory; " +
+                     "larger frames, more tilts and finer pixel sizes need more.")]
     [RelayProperty]
     public override int MemoryPerWorker { get; set; }
 

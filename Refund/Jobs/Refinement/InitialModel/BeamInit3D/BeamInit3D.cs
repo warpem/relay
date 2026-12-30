@@ -30,23 +30,26 @@ public class BeamInit3D : BeamParticleJob
     public override int2 CardSquareCount { get => Class3DCardLayout.SquareCount(NClasses); set { } }
 
     [UiFieldGroup("Initial model", -1)]
-    [UiInt("classes", "Number of classes", min: 1, max: 1000)]
+    [UiInt("classes", "Number of classes", min: 1, max: 1000,
+        helpText: "Number of initial models generated side by side. More classes can separate distinct species or conformations but split the particles between them.")]
     [RelayProperty] public int NClasses { get; set; } = 1;
 
+    protected override int SymmetryClassCount => NClasses;
+
     [UiInt("updates", "Updates", min: 1, max: 10000,
-        helpText: "Number of online-EM updates. Preview frequency is controlled by the snapshot interval.")]
+        helpText: "Number of online-EM updates of the models. Snapshot interval sets how often you see intermediate models.")]
     [RelayProperty] public int Updates { get; set; } = 200;
 
     [UiInt("initial-minibatch", "Initial particles per update", min: 2, max: int.MaxValue,
-        helpText: "Starting scientific minibatch, total across halves and classes. Separate from the hardware batch size.")]
+        helpText: "Particles in each update at the start, summed over half-sets and classes. Unrelated to the GPU batch size.")]
     [RelayProperty] public int InitialMinibatch { get; set; } = 1500;
 
     [UiInt("final-minibatch", "Final particles per update", min: 2, max: int.MaxValue,
-        helpText: "Final scientific minibatch, total across halves and classes. Must be at least the initial minibatch.")]
+        helpText: "Particles in each update at the end, summed over half-sets and classes. At least Initial particles per update.")]
     [RelayProperty] public int FinalMinibatch { get; set; } = 20000;
 
     [UiInt("snapshot-interval", "Snapshot interval", min: 1, max: 10000, unit: "updates", isAdvanced: true,
-        helpText: "Publish intermediate models every this many updates. Relay groups iteration logs and previews using this interval.")]
+        helpText: "Show intermediate models every this many updates.")]
     [RelayProperty] public int SnapshotInterval { get; set; } = 50;
 
     [UiDecimal("resolution", "Resolution", min: 1, max: 1000, unit: "Å", stepSize: 0.1,
@@ -54,6 +57,7 @@ public class BeamInit3D : BeamParticleJob
     [RelayProperty] public decimal Resolution { get; set; } = 12;
 
     [UiBool("ctf-intact-first-peak", "Keep first CTF peak intact", isAdvanced: true,
+        helpText: "Set the CTF to 1 below its first peak, as in RELION.",
         ConditionalOnField = nameof(IsTiltSeries), ConditionalOnValue = false)]
     [RelayProperty] public bool CtfIntactFirstPeak { get; set; }
 

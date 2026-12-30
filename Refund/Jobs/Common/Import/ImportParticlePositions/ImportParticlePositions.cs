@@ -42,8 +42,8 @@ public class ImportParticlePositions : LocalJob, ILocalJob
     /// <summary>
     /// Gets a brief description of this job type's purpose.
     /// </summary>
-    public override string TypeDescription => "Imports a set of particle positions from one or multiple RELION-style star files, " +
-                                              "including metadata such as shifts, positions, angles, CTF parameters, and classes.";
+    public override string TypeDescription => "Imports particle positions from one or more RELION-style STAR files, with their " +
+                                              "shifts, angles, CTF parameters and classes";
 
     /// <summary>
     /// Gets the queue type this job should be submitted to.
@@ -147,7 +147,7 @@ public class ImportParticlePositions : LocalJob, ILocalJob
     [UiPath("", "Single file path",
             SelectionMode.SingleFile,
             ["*.star", ],
-            helpText: "Path to the particle metadata to be imported.",
+            helpText: "STAR file with the particle positions to import.",
             ConditionalOnField = nameof(InputType),
             ConditionalOnValue = InputTypes.SingleFile)]
     [RelayProperty]
@@ -156,7 +156,7 @@ public class ImportParticlePositions : LocalJob, ILocalJob
     [UiPath("", "Directory path",
             SelectionMode.SingleFolder,
             null,
-            helpText: "Path to the directory containing multiple STAR files" +
+            helpText: "Path to the directory containing multiple STAR files, " +
                       "each corresponding to a single micrograph or tilt series.",
             ConditionalOnField = nameof(InputType),
             ConditionalOnValue = InputTypes.MultipleFiles)]

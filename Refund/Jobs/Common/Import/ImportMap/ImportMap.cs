@@ -2,6 +2,7 @@
 using Refund.DataModel;
 using Refund.DataModel.ReadOnly;
 using Refund.JobResources;
+using Refund.Services;
 using Refund.UIFields;
 using Refund.Utils;
 using Warp.Headers;
@@ -147,8 +148,9 @@ public class ImportMap : Job, ILocalJob
         var messageFilePath = Helper.ValidatePath(FilePath, uiPath?.FileExtensions);
         if (!string.IsNullOrWhiteSpace(messageFilePath))
             errors[propertyName] = messageFilePath;
+        else if (Emdb.MrcProblem(FilePath, allowTrailing: true) is { } problem)
+            errors[propertyName] = $"Not a complete MRC map: {problem}";
 
-        //TODO: Implement validation for the rest of the parameters
         return errors;
     }
 

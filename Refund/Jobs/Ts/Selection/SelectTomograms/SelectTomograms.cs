@@ -26,6 +26,9 @@ public class SelectTomograms : WarpToolsJob, ILocalJob
 
     public override JobQueueType QueueType => JobQueueType.Local;
 
+    /// <summary>Unused: the job runs inside Relay, not as worker processes. Overriding without the field attribute hides it.</summary>
+    public override int MemoryPerWorker { get; set; }
+
     /// <summary>Runs locally on the CPU; requests no GPUs.</summary>
     public override int GpuCount => 0;
 

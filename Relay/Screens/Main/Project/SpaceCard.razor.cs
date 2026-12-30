@@ -51,8 +51,6 @@ public partial class SpaceCard : ListingCardLogic<ReadOnlySpace>
         });
     }
 
-    private static string Plural(int count, string noun) => $"{count} {noun}{(count == 1 ? "" : "s")}";
-
     private async Task<List<MenuAction>> GetContextMenuActions()
     {
         return MenuActions.GetSpaceActions([Item]);

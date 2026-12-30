@@ -28,6 +28,9 @@ public class DeselectTilts : WarpToolsJob, ILocalJob
 
     public override JobQueueType QueueType => JobQueueType.CPU;
 
+    /// <summary>Unused: the job runs inside Relay, not as worker processes. Overriding without the field attribute hides it.</summary>
+    public override int MemoryPerWorker { get; set; }
+
     /// <summary>CPU-only tool; requests no GPUs.</summary>
     public override int GpuCount => 0;
 

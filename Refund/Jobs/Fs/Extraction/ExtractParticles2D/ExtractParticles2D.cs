@@ -86,7 +86,7 @@ public class ExtractParticles2D : WarpToolsJobGpu, IClusterJob
     public bool PreflipPhases { get; set; } = false;
 
     [UiBool("keep_ctf", "Keep input CTF",
-            "Keep the particles' CTF parameters (e.g. refined per particle) instead of taking them from the movies' Warp metadata")]
+            "Keep the particles' CTF parameters (e.g. refined per particle) instead of taking them from the micrographs' CTF estimates")]
     [RelayProperty]
     public bool KeepCtf { get; set; } = false;
 

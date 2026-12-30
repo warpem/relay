@@ -51,7 +51,8 @@ public class BeamRefine3D : BeamParticleJob
         helpText: "Iterations after convergence. -1 uses Beam's default: 0 for global refinement, 2 for local refinement.")]
     [RelayProperty] public int ExtraIterations { get; set; } = -1;
 
-    [UiBool("dont-autotune-particle-count", "Always use all particles", isAdvanced: true)]
+    [UiBool("dont-autotune-particle-count", "Always use all particles", isAdvanced: true,
+        helpText: "Process every particle in every iteration. By default Beam starts from a small subset and adds particles only as the resolution requires, which makes early iterations much faster.")]
     [RelayProperty] public bool AlwaysUseAllParticles { get; set; }
 
     [UiFieldGroup("CTF", 2)]
@@ -60,11 +61,12 @@ public class BeamRefine3D : BeamParticleJob
     [RelayProperty] public bool RefineDefocus { get; set; }
 
     [UiDecimal("defocus-range", "Defocus search range", min: 1, max: 10000, unit: "Å", isAdvanced: true,
+        helpText: "Half-width of the defocus search around each particle's current defocus.",
         ConditionalOnField = nameof(RefineDefocus), ConditionalOnValue = true)]
     [RelayProperty] public decimal DefocusRange { get; set; } = 1000;
 
     [UiEnum("", "Ewald curvature", typeof(BeamEwald),
-        helpText: "Positive and negative select opposite Ewald-sphere hands. Requires uncorrected particles with parametric CTF metadata.")]
+        helpText: "Positive and negative select opposite Ewald-sphere hands. Needs particles that aren't CTF-premultiplied and have CTF parameters.")]
     [RelayProperty] public BeamEwald Ewald { get; set; } = BeamEwald.Off;
 
     [UiFieldGroup("Aberrations", 3)]
@@ -73,18 +75,22 @@ public class BeamRefine3D : BeamParticleJob
     [RelayProperty] public bool RefineAberrations { get; set; }
 
     [UiBool("", "3rd order (beam tilt/coma, trefoil)",
+        helpText: "Fit the odd aberrations through 3rd order. Beam tilt is the usual one to correct.",
         ConditionalOnField = nameof(RefineAberrations), ConditionalOnValue = true)]
     [RelayProperty] public bool AberrationOrder3 { get; set; } = true;
 
     [UiBool("", "4th order (spherical aberration, secondary astigmatism, tetrafoil)",
+        helpText: "Fit the even aberrations through 4th order.",
         ConditionalOnField = nameof(RefineAberrations), ConditionalOnValue = true)]
     [RelayProperty] public bool AberrationOrder4 { get; set; } = true;
 
     [UiBool("", "5th order (secondary coma/trefoil, pentafoil)",
+        helpText: "Fit the odd aberrations through 5th order. Only worth it at very high resolution.",
         ConditionalOnField = nameof(RefineAberrations), ConditionalOnValue = true)]
     [RelayProperty] public bool AberrationOrder5 { get; set; }
 
-    [UiBool("fit-magnification", "Refine magnification")]
+    [UiBool("fit-magnification", "Refine magnification",
+        helpText: "Fit one 2×2 magnification matrix, including anisotropy and overall scale, per optics group or tilt series. Later iterations resample the particles with it.")]
     [RelayProperty] public bool FitMagnification { get; set; }
 
     public string VisFilteredSlices(int i) => Path.Combine(RelayResultsDirectoryPath, $"slices_it{i:D4}.png");

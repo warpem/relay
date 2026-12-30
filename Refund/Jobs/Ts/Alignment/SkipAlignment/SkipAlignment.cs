@@ -20,7 +20,7 @@ public class SkipAlignment : LocalJob, ILocalJob
     public override string TypeCategory => "Tilt-series.Alignment.Skip alignment";
     public override string TypeName => "Skip alignment";
     public override string TypeNameShort => "Skip alignment";
-    public override string TypeDescription => "Creates XML metadata with zero shifts and a fixed tilt axis angle for pre-aligned or jitter-free tilt images.";
+    public override string TypeDescription => "Use the tilt images as they are, with no shifts and a fixed tilt axis angle, for tilt series that are already aligned or don't need it";
 
     public override JobQueueType QueueType => JobQueueType.Local;
     public override int GpuCount => 0;

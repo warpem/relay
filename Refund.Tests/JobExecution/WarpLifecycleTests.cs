@@ -105,6 +105,19 @@ public sealed class WarpLifecycleTests
     }
 
     [Fact]
+    public async Task LocalOnlyJobIsRefusedByClusterQueues()
+    {
+        // A cluster queue used to accept it, submit an empty script and mark the job Finished without its output.
+        await using var f = await Fixture.Create();
+        var template = new Refund.Jobs.M.CreatePopulation.CreatePopulation { PopulationName = "p", Status = JobStatus.Building };
+        var job = await f.Manager.CreateJob(f.User, f.View, template.TypeGuid, template);
+        var error = await Record.ExceptionAsync(() => f.Manager.QueueClusterJob(f.User, job, f.Queue));
+        Assert.Contains("Queue it locally", Assert.IsType<InvalidOperationException>(error).Message);
+        Assert.Empty(f.Manager.ExecutionAttempts);
+        Assert.Equal(JobStatus.Building, job.Status);
+    }
+
+    [Fact]
     public async Task LocalQueueingStartsTheSessionAsStartProcessingDoes()
     {
         // MCP's queue_job without a queue id. The generic path skipped the session's checks and could not resume a pause.

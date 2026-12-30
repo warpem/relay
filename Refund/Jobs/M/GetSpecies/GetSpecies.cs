@@ -38,7 +38,7 @@ public class GetSpecies : LocalJob, ILocalJob
     /// <summary>
     /// Gets a brief description of this job type's purpose.
     /// </summary>
-    public override string TypeDescription => "Get maps and particle coordinates, to be used for Warp and RELION jobs";
+    public override string TypeDescription => "Get a species' maps and particle positions from a population, for further Warp, RELION or Beam jobs";
 
     /// <summary>
     /// Gets the queue type this job should be submitted to.
@@ -175,7 +175,7 @@ public class GetSpecies : LocalJob, ILocalJob
 
                 if (SpeciesId >= population.Species.Count)
                     throw new ArgumentOutOfRangeException(nameof(SpeciesId),
-                                                          $"Species ID {SpeciesId} is out of range for the population with {population.DataSources.Count} species.");
+                                                          $"Species ID {SpeciesId} is out of range for the population with {population.Species.Count} species.");
 
                 var species = population.Species[SpeciesId.Value];
 

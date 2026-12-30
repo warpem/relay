@@ -5,6 +5,41 @@
     overflow: hidden;
 }
 
+.status-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-shrink: 0;
+    margin-bottom: 8px;
+}
+
+.segmented {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 2px;
+    border: 1px solid var(--colorNeutralStroke1);
+    border-radius: var(--borderRadiusMedium);
+}
+
+.segmented ::deep fluent-button {
+    min-width: 0;
+    min-height: 26px;
+    height: 26px;
+    padding-inline: 10px;
+    border-radius: 3px;
+    font-weight: 400;
+}
+
+.segmented ::deep fluent-button.selected {
+    background: var(--colorNeutralBackground1Selected);
+    font-weight: 600;
+}
+
+.progress-line {
+    color: var(--colorNeutralForeground2);
+}
+
 .thumbnail-container {
     flex-shrink: 0;
     margin-bottom: 12px;

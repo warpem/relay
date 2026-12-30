@@ -28,7 +28,7 @@ public class StackTilts : WarpToolsJobGpu, IClusterJob
 
     public override string TypeNameShort => "StackTilts";
 
-    public override string TypeDescription => "Creates tilt series stacks to use for alignment with external tools.";
+    public override string TypeDescription => "Creates tilt series stacks for aligning them with other programs";
 
     protected override int DefaultMemoryPerWorker => 8;
 
@@ -47,12 +47,12 @@ public class StackTilts : WarpToolsJobGpu, IClusterJob
     #region Parameters
 
     /// <summary>
-    /// Rescale tilt images to this pixel size; normally 10–15 for cryo data
+    /// Rescale tilt images to this pixel size; normally 10–15 Å/px for cryo data
     /// </summary>
     [RelayProperty]
     [UiFieldGroup("Pre-processing", 0)]
-    [UiDecimal("angpix", "Pixel size", min: 1, max: 100000, stepSize: 0.1, unit: "Å",
-               "Rescale tilt images to this pixel size; normally 10–15 A for cryo data")]
+    [UiDecimal("angpix", "Pixel size", min: 1, max: 100000, stepSize: 0.1, unit: "Å/px",
+               "Rescale tilt images to this pixel size; normally 10–15 Å/px for cryo data")]
     public decimal AngPix { get; set; } = 10;
 
     /// <summary>

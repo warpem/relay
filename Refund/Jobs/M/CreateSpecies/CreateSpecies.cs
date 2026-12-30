@@ -92,11 +92,12 @@ public class CreateSpecies : WarpToolsJob, IClusterJob
            min: 2,
            max: 1000000,
            stepSize: 2,
-           helpText: "Particle diameter in Angstroms")]
+           unit: "Å",
+           helpText: "Particle diameter")]
     [RelayProperty]
     public int DiameterAngst { get; set; } = 100;
 
-    [UiString("sym", "Symmetry",
+    [UiSymmetry("sym", "Symmetry",
            helpText: "Point-group symmetry (e.g. C1, C2, D7, T, O, I).")]
     [RelayProperty]
     public string Symmetry { get; set; } = "C1";
@@ -254,7 +255,7 @@ public class CreateSpecies : WarpToolsJob, IClusterJob
     /// <returns>A dictionary of validation errors, if any</returns>
     public override Dictionary<string, string> ValidateInputs()
     {
-        var errors = new Dictionary<string, string>();
+        var errors = base.ValidateInputs();
         
         if (string.IsNullOrWhiteSpace(SpeciesName))
             errors[nameof(SpeciesName)] = "Species source name cannot be empty.";

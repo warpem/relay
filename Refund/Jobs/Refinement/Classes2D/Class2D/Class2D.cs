@@ -313,8 +313,8 @@ public class Class2D : RelionJob, IClusterJob
                      "slightly larger than the actual width of the tubes. You may want to " +
                      "copy the value from previous particle extraction job. If negative " +
                      "value is provided, this option is disabled and ordinary circular " +
-                     "masks will be applied. Sometimes '--dont_check_norm' option is useful " +
-                     "to prevent errors in normalisation of helical segments.",
+                     "masks will be applied. If RELION reports normalisation errors for helical " +
+                     "segments, add --dont_check_norm under Additional arguments.",
            Unit = "Å",
            ConditionalOnField = nameof(DoHelical),
            ConditionalOnValue = true)]
@@ -447,7 +447,7 @@ public class Class2D : RelionJob, IClusterJob
                99999,
                1,
                helpText: "The number of workers to use for the job. This is the number of MPI processes " +
-                         "that will be started. When >1, 1 process is reserved for the work manager. The number of workers " +
+                         "that will be started. When >1, one process only coordinates the others. The number of workers " +
                          "should not exceed the number of available CPU cores.",
                ConditionalOnField = nameof(Algorithm),
                ConditionalOnValue = Class2DAlgorithm.EM)]
@@ -456,9 +456,7 @@ public class Class2D : RelionJob, IClusterJob
 
     [UiString("", "Additional arguments",
               isAdvanced: true,
-              helpText: "In this box command-line arguments may be provided that are not generated " +
-                        "by the GUI. This may be useful for testing developmental options and/or " +
-                        "expert use of the program. Specify as --option1 value1 --option2 value2")]
+              helpText: "Extra command-line arguments passed to RELION as typed, as --option value pairs.")]
     [RelayProperty]
     public string AdditionalArguments { get; set; } = "";
 

@@ -63,7 +63,7 @@ public class InitialReference : RelionJob, IClusterJob
            max: 100,
            stepSize: 1,
            helpText: "The number of classes for a multi-reference ab initio VDAM refinement. " +
-                     "These classes will be made in an unsupervised mannger, starting from a " +
+                     "These classes will be made in an unsupervised manner, starting from a " +
                      "single reference in the initial iterations, and the references will become " +
                      "increasingly dissimilar during the later iterations.")]
     [RelayProperty]
@@ -95,6 +95,7 @@ public class InitialReference : RelionJob, IClusterJob
            min: 1,
            max: 10000,
            stepSize: 1,
+           unit: "Å",
            helpText: "The experimental images will be masked with a soft circular mask with this " +
                      "diameter. Make sure this radius is not set too small because that may mask " +
                      "away part of the signal! If set to a value larger than the image size no masking " +
@@ -216,9 +217,7 @@ public class InitialReference : RelionJob, IClusterJob
 
     [UiString("", "Additional arguments",
               isAdvanced: true,
-              helpText: "In this box command-line arguments may be provided that are not generated " +
-                        "by the GUI. This may be useful for testing developmental options and/or " +
-                        "expert use of the program. Specify as --option1 value1 --option2 value2")]
+              helpText: "Extra command-line arguments passed to RELION as typed, as --option value pairs.")]
     [RelayProperty]
     public string AdditionalArguments { get; set; } = "";
 

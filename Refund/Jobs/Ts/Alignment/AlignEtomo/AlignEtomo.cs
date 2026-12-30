@@ -55,7 +55,7 @@ public class AlignEtomo : WarpToolsJobGpu, IClusterJob
     [RelayProperty]
     [UiFieldGroup("Pre-processing", 0)]
     [UiDecimal("angpix", "Pixel size", min: 1, max: 100000, stepSize: 0.1, unit: "Å",
-               "Rescale tilt images to this pixel size; normally 10–15 A for cryo data")]
+               "Rescale tilt images to this pixel size; normally 10–15 Å for cryo data")]
     public decimal AngPix { get; set; } = 10;
 
     /// <summary>
@@ -93,19 +93,19 @@ public class AlignEtomo : WarpToolsJobGpu, IClusterJob
     /// </summary>
     [RelayProperty]
     [UiInt("patch_size", "Patch size", 20, 1000000, 10,
-           "Patch size for patch tracking in Angstroms", Unit = "Å",
+           helpText: "Size of the patches etomo tracks across tilts; larger patches track low-contrast data more reliably but follow local deformation less closely", Unit = "Å",
            ConditionalOnField = nameof(Mode), ConditionalOnValue = EtomoMode.Patches)]
     public int PatchSizeAngstroms { get; set; } = 1000;
 
     [RelayProperty]
     [UiInt("fiducial_size", "Fiducial diameter", 1, 1000000, 1,
-           "Fiducial diameter in nanometers", Unit = "nm",
+           helpText: "Diameter of the gold fiducials, which etomo uses to find and track the beads", Unit = "nm",
            ConditionalOnField = nameof(Mode), ConditionalOnValue = EtomoMode.Fiducials)]
     public int FiducialSizeAngstroms { get; set; } = 10;
 
     [RelayProperty]
     [UiInt("n_beads_target", "Number of fiducials", 1, 1000000, 1,
-           "Target number of fiducials for etomo to find per field of view",
+           helpText: "Number of fiducials etomo tries to find and track in each tilt series",
            ConditionalOnField = nameof(Mode), ConditionalOnValue = EtomoMode.Fiducials)]
     public int BeadsTarget { get; set; } = 20;
 

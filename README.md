@@ -89,7 +89,9 @@ Or during development:
 dotnet run --project Relay
 ```
 
-Relay will start on `http://localhost:5001` by default.
+`dotnet Relay.dll` listens on ASP.NET Core's default, `http://localhost:5000`; `dotnet run` uses
+`http://localhost:5001` from `Relay/Properties/launchSettings.json`. To choose the address, set `Urls`
+(or a `Kestrel` endpoint) in `relay.json`, or the `ASPNETCORE_URLS` environment variable.
 
 If any space cannot be loaded (for example, because its filesystem is unavailable or its file is corrupt), Relay refuses to start and reports the project and space path. Restore access to the space before restarting.
 
@@ -136,7 +138,7 @@ scripts/relay.sh restart  # Stop + start
 
 ## Configure a cluster queue
 
-Queues are managed by an admin under **Users → Queue configuration**. Each queue has a name, a type (CPU, GPU, or Mixed), a scheduler, and several command templates.
+Queues are managed by an admin under **Settings** (gear icon in the left bar) **→ Queue configuration**. Each queue has a name, a type (CPU, GPU, or Mixed), a scheduler, and several command templates.
 
 ### Scheduler
 
@@ -153,7 +155,7 @@ Configure **CPU cores**, **Memory (GB)** and **GPUs** to describe the host. The 
 ```bash
 #!/bin/bash
 {{ warp }}
-ml warptools/latest
+ml warp/latest
 {{ /warp }}
 
 umask 007
@@ -269,7 +271,8 @@ Relay uses conditional blocks to load the right software modules depending on th
 {{ /missalignment }}
 
 {{ mpi }}
-# included only for MPI-parallel jobs
+# offered as a module, but no job type currently requires it,
+# so this block is always removed
 {{ /mpi }}
 ```
 
@@ -295,7 +298,7 @@ A minimal SLURM example structure:
 #SBATCH --ntasks-per-node {{ n_processes }}
 
 {{ warp }}
-ml warptools/latest
+ml warp/latest
 {{ /warp }}
 
 {{ relion }}
@@ -325,7 +328,7 @@ A minimal Flux example:
 {{ /gpu }}
 
 {{ warp }}
-ml warptools/latest
+ml warp/latest
 {{ /warp }}
 
 umask 007

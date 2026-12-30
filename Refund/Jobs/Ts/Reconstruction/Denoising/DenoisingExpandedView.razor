@@ -1,6 +1,6 @@
 @inherits Refund.Components.Jobs.ExpandedView.LoadingExpandedViewBase
 @using Refund.Components.ThumbnailPanel
-@using Refund.Components.TomogramViewer
+@using Refund.Components.TomogramViewerJs
 
 @if (IsInitializing)
 {
@@ -10,32 +10,56 @@ else if (_job == null)
 {
     <span>No job to display</span>
 }
-else if (_allTomogramThumbnails != null && _allTomogramThumbnails.Any())
+else
 {
     <div class="container">
-        <div class="thumbnail-container">
-            <ThumbnailPanel @ref="_tomogramThumbnailPanel"
-                           Thumbnails="_allTomogramThumbnails"
-                           SelectedThumbnail="_selectedTomogramThumbnail"
-                           SelectedThumbnailChanged="SelectedTomogramThumbnailChanged"
-                           ShowStatusBar="true"
-                           ThumbnailSize="128" />
-        </div>
-
-        <div class="tomogram-viewer-container">
-            @if (_selectedTomogramPath != null)
+        <div class="status-row">
+            @if (_allTomogramThumbnails.Any())
             {
-                <TomogramViewer TomogramPath="@_selectedTomogramPath"
-                                MinWidth="512"
-                                MinHeight="512"
-                                CanShowParticlesControls="false" />
-            }
-            else
-            {
-                <div class="no-selection-message">
-                    <span>Select a tomogram to view</span>
+                <div class="segmented" role="group" aria-label="Tomogram">
+                    <FluentButton Class="@(!_showDenoised ? "selected" : null)" Appearance="ButtonAppearance.Subtle"
+                                  aria-pressed="@(!_showDenoised ? "true" : "false")" OnClick="@(() => ShowDenoised(false))">@SourceLabel()</FluentButton>
+                    <FluentButton Class="@(_showDenoised ? "selected" : null)" Appearance="ButtonAppearance.Subtle"
+                                  aria-pressed="@(_showDenoised ? "true" : "false")" OnClick="@(() => ShowDenoised(true))">Denoised</FluentButton>
                 </div>
             }
+            @if (ProgressLine() is { } line)
+            {
+                <span class="progress-line">@line</span>
+            }
         </div>
+
+        @if (_allTomogramThumbnails.Any())
+        {
+            <div class="thumbnail-container">
+                <ThumbnailPanel @ref="_tomogramThumbnailPanel"
+                                Thumbnails="_allTomogramThumbnails"
+                                SelectedThumbnail="_selectedTomogramThumbnail"
+                                SelectedThumbnailChanged="SelectedTomogramThumbnailChanged"
+                                ShowStatusBar="true"
+                                ThumbnailSize="128" />
+            </div>
+
+            <div class="tomogram-viewer-container">
+                @if (ShownTomogramPath() is { } path)
+                {
+                    <TomogramViewerJs TomogramPath="@path"
+                                      MinWidth="512"
+                                      MinHeight="512" />
+                }
+                else
+                {
+                    <div class="no-selection-message">
+                        <span>Select a tomogram to view</span>
+                    </div>
+                }
+            </div>
+        }
+        else
+        {
+            <div class="no-selection-message">
+                <span>@EmptyMessage()</span>
+            </div>
+        }
     </div>
 }

@@ -288,6 +288,10 @@ public sealed class QueueRepository
             if (job.ControlsOwnExecution && queue is not Refund.JobQueues.LocalQueue)
                 throw new InvalidOperationException(
                     $"{job.QualifiedName} controls its own execution and runs only on the local queue, not on {queue.QualifiedName}.");
+            // A local-only job has no scheduler command: a cluster queue would submit an empty script and report success.
+            if (queue is ClusterQueue && job is not IClusterJob)
+                throw new InvalidOperationException(
+                    $"{job.QualifiedName} runs in Relay and has nothing to submit to a scheduler, so it cannot be queued on {queue.QualifiedName}. Queue it locally.");
 
             var workerGroups = job is IPooledJob pooled
                 ? pooled.WorkerGroups.Select(WorkerGroupRequestFor).ToList()

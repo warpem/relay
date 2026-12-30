@@ -88,9 +88,9 @@ public class  PostProcess : RelionJob, IClusterJob
     /// </summary>
     [UiFieldGroup("Maps", 0)]
     [UiDecimal("angpix", "Calibrated pixel size", 
-               min: -1, max: 100000, stepSize: 0.0001,
-               helpText: "Provide the final, calibrated pixel size in Angstroms. This value may be different from the " +
-                         "pixel-size used thus far, e.g. when you have recalibrated the pixel size using the fit to a " +
+               min: -1, max: 100000, stepSize: 0.0001, unit: "Å/px",
+               helpText: "The final, calibrated pixel size; -1 keeps the input maps' pixel size. This value may differ from the " +
+                         "pixel size used thus far, e.g. when you have recalibrated the pixel size using the fit to a " +
                          "PDB model. The X-axis of the output FSC plot will use this calibrated value.")]
     [RelayProperty]
     public decimal CalibratedPixelSize { get; set; } = -1;
@@ -134,7 +134,7 @@ public class  PostProcess : RelionJob, IClusterJob
     /// Negative values sharpen the map (enhance high-resolution features),
     /// while positive values blur the map (enhance low-resolution features).
     /// </summary>
-    [UiInt("adhoc_bfac", "Manual B-factor", min: -100000, max: 100000, stepSize: 10,
+    [UiInt("adhoc_bfac", "Manual B-factor", min: -100000, max: 100000, stepSize: 10, unit: "Å²",
            helpText: "Use negative values for sharpening. Be careful: if you over-sharpen your map, you may end up " +
                      "interpreting noise for signal!",
            ConditionalOnField = nameof(EstimateBfactor),
@@ -162,7 +162,7 @@ public class  PostProcess : RelionJob, IClusterJob
     /// when FSC-based weighting is disabled. This allows for custom filtering
     /// that may be needed in cases of local resolution variation.
     /// </summary>
-    [UiDecimal("low_pass", "Manual low-pass filter", 0, 100000, 0.1,
+    [UiDecimal("low_pass", "Manual low-pass filter", 0, 100000, 0.1, unit: "Å",
                isAdvanced: true,
                helpText: "This option allows one to low-pass filter the map at a user-provided frequency (in Angstroms). " +
                          "When using a resolution that is higher than the gold-standard FSC-reported resolution, take " +
@@ -222,9 +222,7 @@ public class  PostProcess : RelionJob, IClusterJob
     /// </summary>
     [UiString("", "Additional arguments",
               isAdvanced: true,
-              helpText: "In this box command-line arguments may be provided that are not generated " +
-                        "by the GUI. This may be useful for testing developmental options and/or " +
-                        "expert use of the program. Specify as --option1 value1 --option2 value2")]
+              helpText: "Extra command-line arguments passed to RELION as typed, as --option value pairs.")]
     [RelayProperty]
     public string AdditionalArguments { get; set; } = "";
     

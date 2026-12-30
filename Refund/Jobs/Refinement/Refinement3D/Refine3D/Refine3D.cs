@@ -513,29 +513,24 @@ public class Refine3D : RelionJob, IClusterJob, IPooledJob, IPoolStatus
 
     [UiFieldGroup("Compute", 2)]
     [UiString("scratch_dir", "Use scratch directory",
-            helpText: "If a directory is provided here, then the job will create a sub-directory " +
-                      "in it called relion_volatile. If that relion_volatile directory already " +
-                      "exists, it will be wiped. Then, the program will copy all input particles " +
-                      "into a large stack inside the relion_volatile subdirectory. Provided this " +
-                      "directory is on a fast local drive (e.g. an SSD drive), processing in all " +
-                      "the iterations will be faster. If the job finishes correctly, the " +
-                      "relion_volatile directory will be wiped. If the job crashes, you may want " +
-                      "to remove it yourself.",
+            helpText: "A folder on a fast local drive, e.g. an SSD, to copy all particles to before " +
+                      "the first iteration, which makes every iteration faster. RELION copies them " +
+                      "into a relion_volatile subfolder, wiping any existing one, and deletes it when " +
+                      "the job finishes; after a crash, delete it yourself.",
             ConditionalOnField = nameof(UseWorkerPool),
             ConditionalOnValue = false)]
     [RelayProperty]
     public string UseScratch { get; set; } = null;
 
     [UiBool("", "Use worker pool",
-            helpText: "Run this refinement through RELION's disk-based worker pool: a CPU-only " +
-                      "manager plus a fleet of worker jobs maintained on a cluster queue. Each worker " +
-                      "runs one half-1 and one half-2 process (refinement uses split half-maps). " +
-                      "Turning this on replaces MPI. Leave off for the normal single-job (GPU/MPI) run.")]
+            helpText: "Spread the refinement over several worker jobs on the cluster instead of running " +
+                      "it as one MPI job. Each worker refines both half-sets. You can add or remove " +
+                      "workers in Queues while the job runs.")]
     [RelayProperty]
     public bool UseWorkerPool { get; set; } = false;
 
     [UiQueue("Pool queue",
-             helpText: "Cluster queue on which to maintain the pool worker fleet.",
+             helpText: "Cluster queue the worker jobs are submitted to.",
              ConditionalOnField = nameof(UseWorkerPool),
              ConditionalOnValue = true,
              IncludeLocal = false)]
@@ -543,9 +538,8 @@ public class Refine3D : RelionJob, IClusterJob, IPooledJob, IPoolStatus
     public int PoolQueueId { get; set; } = -1;
 
     [UiBool("", "GPU workers",
-            helpText: "Run the pool workers on GPUs instead of CPUs (the manager stays CPU-only). " +
-                      "Requires a RELION-pool build with GPU support. Each worker cluster job is " +
-                      "granted one GPU, shared by its half-1 and half-2 processes.",
+            helpText: "Run the workers on GPUs instead of CPUs, one GPU per worker job. Needs a RELION " +
+                      "installation with worker-pool and GPU support.",
             ConditionalOnField = nameof(UseWorkerPool),
             ConditionalOnValue = true)]
     [RelayProperty]
@@ -553,8 +547,7 @@ public class Refine3D : RelionJob, IClusterJob, IPooledJob, IPoolStatus
 
     [UiInt("", "Cores per worker",
            1, 99999, 1,
-           helpText: "CPU cores requested for each pool worker process. Also sets RELION's --j threads " +
-                     "for every worker process.",
+           helpText: "CPU cores requested for each worker process; each runs this many threads.",
            ConditionalOnField = nameof(UseWorkerPool),
            ConditionalOnValue = true)]
     [RelayProperty]
@@ -562,8 +555,7 @@ public class Refine3D : RelionJob, IClusterJob, IPooledJob, IPoolStatus
 
     [UiInt("", "Number of pool workers",
            1, 99999, 1,
-           helpText: "Target number of worker jobs maintained in the pool (each runs a half-1 and a " +
-                     "half-2 process).",
+           helpText: "Number of worker jobs to start. You can change it in Queues while the job runs.",
            ConditionalOnField = nameof(UseWorkerPool),
            ConditionalOnValue = true)]
     [RelayProperty]
@@ -571,9 +563,8 @@ public class Refine3D : RelionJob, IClusterJob, IPooledJob, IPoolStatus
 
     [UiInt("", "Particles per task",
            1, 9999999, 1,
-           helpText: "Number of particles bundled into each pool task (RELION --pool_batch). Larger " +
-                     "tasks amortize the per-task backprojector cost; smaller tasks spread the work " +
-                     "more evenly across workers.",
+           helpText: "Particles a worker takes on at a time. Larger batches waste less time per batch; " +
+                     "smaller ones spread the work more evenly across workers.",
            ConditionalOnField = nameof(UseWorkerPool),
            ConditionalOnValue = true)]
     [RelayProperty]
@@ -633,9 +624,7 @@ public class Refine3D : RelionJob, IClusterJob, IPooledJob, IPoolStatus
 
     [UiString("", "Additional arguments",
               isAdvanced: true,
-              helpText: "In this box command-line arguments may be provided that are not generated " +
-                        "by the GUI. This may be useful for testing developmental options and/or " +
-                        "expert use of the program. Specify as --option1 value1 --option2 value2")]
+              helpText: "Extra command-line arguments passed to RELION as typed, as --option value pairs.")]
     [RelayProperty]
     public string AdditionalArguments { get; set; } = "";
 

@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Refund.Services.LiveSession;
 using Refund.Services.Warp;
+using Refund.Utils;
 using Warp;
 using Warp.Tools;
 
@@ -442,7 +443,7 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
         }
         if (tm.TemplatePixelSizeAngstrom is <= 0) yield return Error("TemplateMatching.TemplatePixelSizeAngstrom", "The template's pixel size must be positive.");
         if (tm.DiameterAngstrom <= 0) yield return Error("TemplateMatching.DiameterAngstrom", "The template diameter must be positive.");
-        if (!IsPointGroup(tm.Symmetry)) yield return Error("TemplateMatching.Symmetry", $"The template symmetry {tm.Symmetry} is not a point group.");
+        if (!PointGroups.IsPointGroup(tm.Symmetry)) yield return Error("TemplateMatching.Symmetry", $"The template symmetry {tm.Symmetry} is not a point group.");
         if (tm.SamplingHealpixOrder < 0 || tm.SamplingHealpixOrder > MaxHealpixOrder)
             yield return Error("TemplateMatching.SamplingHealpixOrder", $"The angular sampling's HEALPix order is from 0 to {MaxHealpixOrder}.");
         if (tm.LowpassNyquist is <= 0 or > 1 || tm.LowpassSigmaNyquist < 0)
@@ -461,11 +462,6 @@ public sealed partial class WarpTomoSession : ILiveSession<WarpTomoSession, Warp
         if (target == null) yield break;
         foreach (var issue in ParticleExportIssues(s)) yield return issue;
         if (ParticleExportHint(s) is { } hint) yield return new("ParticleExport.BoxPx", SettingIssueKind.Note, hint, false);
-    }
-    private static bool IsPointGroup(string symmetry)
-    {
-        try { _ = new Symmetry(symmetry); return true; }
-        catch (Exception) { return false; }
     }
     private static string BeyondNyquist(string fit, decimal highResolutionAngstrom, decimal binnedPixelAngstrom) =>
         highResolutionAngstrom < 2 * binnedPixelAngstrom ? $"The {fit} high-resolution limit must be at least Nyquist: {2 * binnedPixelAngstrom:0.###} Å at the binned pixel size." : null;

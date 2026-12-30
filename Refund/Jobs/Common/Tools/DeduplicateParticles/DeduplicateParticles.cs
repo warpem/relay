@@ -12,7 +12,7 @@ namespace Refund.Jobs.Common.Tools.DeduplicateParticles;
 
 public enum DuplicateRemoval
 {
-    [Display(Name = "The worse particle")] Worse,
+    [Display(Name = "Worse particle")] Worse,
     [Display(Name = "Both particles")] Both
 }
 
@@ -37,7 +37,7 @@ public class DeduplicateParticles : Job, IClusterJob
     public override string TypeCategory => "Common.Tools.Deduplicate particles";
     public override string TypeName => "Deduplicate particles";
     public override string TypeNameShort => "Deduplicate";
-    public override string TypeDescription => "Remove particles closer together than a minimum distance using Beam";
+    public override string TypeDescription => "Remove duplicate particles that lie closer together than a minimum distance";
     public override JobQueueType QueueType => JobQueueType.CPU;
     public override string[] SupportedModules => ["beam", "cpu"];
     public override string[] RequiredModules => ["beam", "cpu"];
@@ -89,12 +89,13 @@ public class DeduplicateParticles : Job, IClusterJob
 
     [UiDecimalNullable("", "Coordinate pixel size", min: 0, stepSize: 0.001, unit: "Å", isAdvanced: true,
         helpText: "Pixel size of the particles' rlnCoordinateX/Y/Z. Leave empty to use the particle set's own, or, if it " +
-                  "doesn't know it, Beam's reading of the STAR file.")]
+                  "doesn't record one, the STAR file's.")]
     [RelayProperty]
     public decimal? CoordinatePixelSize { get; set; }
 
     [UiFieldGroup("Compute", 1)]
-    [UiInt("", "Host memory", min: 1, max: 4096, unit: "GB")]
+    [UiInt("", "Host memory", min: 1, max: 4096, unit: "GB",
+        helpText: "Host memory requested from the queue.")]
     [RelayProperty]
     public int Memory { get; set; } = 8;
 

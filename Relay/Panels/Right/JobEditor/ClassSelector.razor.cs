@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Components;
 using Refund.DataModel;
 using Refund.DataModel.ReadOnly;
 using Refund.JobResources;
+using Refund.Utils;
 
 namespace Relay.Panels.Right.JobEditor;
 
@@ -62,14 +63,16 @@ public partial class ClassSelector : ComponentBase
                 case Mode.Single:
                     return _chosen is { } id ? $"Class {id}" : null;
                 case Mode.Include:
-                    return included == total ? $"All {total} classes" : $"{included} of {total} classes";
+                    return included == total
+                        ? total == 1 ? "1 class" : $"All {total} classes"
+                        : $"{included} of {StringExtensions.Plural(total, "class", "classes")}";
                 default:
                     int maps = _classes.Sum(c => CountFor(c.Id));
                     if (maps == total && included == total)
                         return total == 1 ? null : $"All {total} classes";
                     return maps == included
-                        ? $"{included} of {total} classes"
-                        : $"{maps} maps from {included} of {total} classes";
+                        ? $"{included} of {StringExtensions.Plural(total, "class", "classes")}"
+                        : $"{StringExtensions.Plural(maps, "map")} from {included} of {StringExtensions.Plural(total, "class", "classes")}";
             }
         }
     }

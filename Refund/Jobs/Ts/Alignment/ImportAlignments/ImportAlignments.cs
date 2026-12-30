@@ -28,7 +28,7 @@ public class ImportAlignments : WarpToolsJob, IClusterJob
 
     public override string TypeNameShort => "ImportAlignments";
 
-    public override string TypeDescription => "Imports etomo-style alignment files from an external source.";
+    public override string TypeDescription => "Imports tilt-series alignments from etomo-style files made outside Relay";
 
     public override JobQueueType QueueType => JobQueueType.CPU;
     

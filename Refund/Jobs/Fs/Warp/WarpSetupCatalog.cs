@@ -76,7 +76,7 @@ public static class WarpSetupCatalog
         new("MotionMax", WarpSetupPage.Motion, "Fit", "High-resolution limit", WarpSetupControl.Decimal, "Å", true, 1, 1000, .1),
         new("MotionBfactor", WarpSetupPage.Motion, "Fit", "B-factor", WarpSetupControl.Decimal, "Å²", true, -10000, 0, 10),
         new("SkipFirst", WarpSetupPage.Motion, "Averaging", "Skip first", WarpSetupControl.Int, "frames", true, 0, 10000,
-            Note: s => WarpSession.MayHoldEer(s) ? $"EER movies skip frame groups, of {s.EerGrouping:N0}" : null),
+            Note: s => WarpSession.MayHoldEer(s) ? $"Counts EER frame groups ({s.EerGrouping:N0} per movie)" : null),
         new("SkipLast", WarpSetupPage.Motion, "Averaging", "Skip last", WarpSetupControl.Int, "frames", true, 0, 10000,
             Note: s => WarpSession.MayHoldEer(s) ? $"Together the skips leave at least {(s.Denoise ? 2 : 1)} of the {s.EerGrouping:N0} EER frame groups" : null),
 

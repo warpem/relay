@@ -118,7 +118,7 @@
             </span>
             <span style="display: flex; flex-wrap: wrap; column-gap: 5px; row-gap: 2px; align-items: center;">
                 @WorkerStates("Pool: ", pool.PoolWorkersRunning, Job.PoolWorkersPending, Job.PoolWorkersStopping, Job.PoolWorkersUnknown)
-                <FluentBadge title="Total worker submission attempts, including failed and unconfirmed attempts.">@pool.PoolWorkersSubmitted attempts</FluentBadge>
+                <FluentBadge title="Worker jobs submitted so far, including failed and unconfirmed ones.">@StringExtensions.Plural(pool.PoolWorkersSubmitted, "attempt")</FluentBadge>
             </span>
         </div>
 
@@ -186,7 +186,7 @@
             }
             @if (unknown > 0)
             {
-                <span style="white-space: nowrap;" title="These submissions have no scheduler receipt. After a two-minute grace period, Relay releases their pool slots and attempts replacements while the job is running, subject to its submission limit. A lost receipt can result in an extra worker.">@unknown awaiting retry</span>
+                <span style="white-space: nowrap;" title="These submissions have no scheduler receipt. After two minutes, Relay submits replacements while the job runs, within its submission limit. If only the receipt got lost, you may end up with an extra worker.">@unknown awaiting retry</span>
             }
         </text>;
 }

@@ -85,6 +85,16 @@ public sealed class WarpTomoPickingModelTests
     // A limit beyond the axis sits at its end and is read as beyond it; moving the other handle keeps it, and only
     // moving its own handle changes it.
     [Fact]
+    public void ASinglePrecisionAxisEndReadsAsItsRoundedValueAndStillOpensTheSide()
+    {
+        double maximum = (double)789.4f; // 789.39996337890625, a tomogram depth from a float pixel size
+        Assert.Equal(789.4m, WarpTomoPickingModel.Handle(null, maximum, true));
+        var open = ((double?)null, (double?)null);
+        Assert.Equal(open, WarpTomoPickingModel.Limits(0, WarpTomoPickingModel.Handle(null, maximum, true), maximum, ((double?)null, (double?)300)));
+        Assert.Equal(open, WarpTomoPickingModel.Limits(0, 789.4m, 789.404, ((double?)null, (double?)300)));
+    }
+
+    [Fact]
     public void ALimitBeyondTheAxisStaysUntilItsOwnHandleMoves()
     {
         (double? Min, double? Max) depth = (100, 900);

@@ -21,7 +21,7 @@ public class ImportDataSetTs : WarpToolsJob, IClusterJob
 
     public override string TypeNameShort => "DataSetTs";
 
-    public override string TypeDescription => "Imports MDOC files containing tilt-series definitions";
+    public override string TypeDescription => "Defines tilt series from their mdoc files and the motion-corrected tilt images";
 
     public override JobQueueType QueueType => JobQueueType.CPU;
 
@@ -126,8 +126,8 @@ public class ImportDataSetTs : WarpToolsJob, IClusterJob
     public decimal MaxTilt { get; set; } = 90;
 
     [UiDecimal("min_intensity", "Minimum intensity", 0, 1, 0.01,
-               helpText: "Exclude tilts if their average intensity is below MinIntensity * " +
-                         "cos(angle) * 0-tilt intensity; set to 0 to not exclude anything.")]
+               helpText: "Exclude tilts whose average intensity is below this fraction of the 0° tilt's intensity × " +
+                         "cos(tilt angle); 0 excludes nothing.")]
     [RelayProperty]
     public decimal MinIntensity { get; set; } = 0;
 

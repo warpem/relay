@@ -78,7 +78,7 @@ public static class WarpTomoSetupCatalog
             Help: "The movies' pixel size, not counting any super-resolution."),
         new("Microscope.BinnedPixelSizeAngstrom", "Optics & dose", "Binned pixel size", WarpTomoSetupControl.OptionalDecimal, "Å/px", Max: 100, Step: .001, Placeholder: "Unbinned",
             Help: "The pixel size the tilt averages are binned to; every later stage reads them."),
-        new("Microscope.DosePerTiltElectronsPerA2", "Optics & dose", "Dose per tilt", WarpTomoSetupControl.Decimal, "e⁻/Å²", Max: 1000, Step: .1,
+        new("Microscope.DosePerTiltElectronsPerA2", "Optics & dose", "Dose per tilt", WarpTomoSetupControl.Decimal, "e⁻/Å²", Max: 1000, Step: .01,
             Help: "The exposure of one tilt movie."),
         new("Microscope.VoltageKv", "Optics & dose", "Voltage", WarpTomoSetupControl.Int, "kV", Max: 1000, Help: "The microscope's acceleration voltage."),
         new("Microscope.CsMillimeter", "Optics & dose", "Spherical aberration", WarpTomoSetupControl.Decimal, "mm", Max: 100, Step: .1, Help: "The microscope's spherical aberration."),
@@ -266,7 +266,7 @@ public static class WarpTomoSetupCatalog
         new("TemplateMatching.OrientationsPerVoxel", "Pose refinement", "Orientations per voxel", WarpTomoSetupControl.Int, "orientations", true, Min: 1, Max: 1000,
             Help: "The best orientations kept per voxel for pose refinement; GPU memory is 8 bytes per orientation and padded voxel."),
         new("TemplateMatching.RefinementStartsPerPeak", "Pose refinement", "Refinement starts", WarpTomoSetupControl.Int, "per peak", true, 1, 1000,
-            Help: "The most pose hypotheses per peak, pooled from its voxel and the six next to it."),
+            Help: "The most starting orientations refined per peak, taken from the best matches at the peak and the six positions next to it."),
         new("TemplateMatching.PoseRefinementPixelSizeAngstrom", "Pose refinement", "Pose refinement pixel size", WarpTomoSetupControl.OptionalDecimal, "Å/px", Max: 100, Step: .1,
             Placeholder: "Global", Help: "The finest pixel size poses are refined at, no larger than the global search's."),
 

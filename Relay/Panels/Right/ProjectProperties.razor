@@ -4,6 +4,7 @@
 @using Refund.Services.Core.Session
 @using Refund.Components.SlimTextField
 @using Refund.DataModel
+@using Refund.Utils
 @using Relay.Emoji
 @using Relay.Panels.Right.Actions
 @using Refund.Components.Emoji
@@ -127,7 +128,7 @@
                 int nviews = project.Spaces.Select(s => s.Views.Count).Sum();
                 int nspaces = project.Spaces.Count;
             }
-            <span class="property-title">@njobs jobs in @nviews views, @nspaces spaces</span>
+            <span class="property-title">@StringExtensions.Plural(njobs, "job") in @StringExtensions.Plural(nviews, "view"), @StringExtensions.Plural(nspaces, "space")</span>
         </div>
     }
     else if (Projects.Count() > 1)

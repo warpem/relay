@@ -94,8 +94,11 @@ public static class Emdb
         }
     }
 
-    /// <summary>Why the file is not a whole MRC map: its header unreadable, or its size other than the header gives; null when it is.</summary>
-    internal static string MrcProblem(string path)
+    /// <summary>
+    /// Why the file is not a whole MRC map: its header unreadable, or its size other than the header gives; null when it is.
+    /// With <paramref name="allowTrailing"/>, bytes after the data are accepted, as MRC readers ignore them.
+    /// </summary>
+    internal static string MrcProblem(string path, bool allowTrailing = false)
     {
         HeaderMRC header;
         try
@@ -113,7 +116,7 @@ public static class Emdb
         var d = header.Dimensions;
         if (d.X < 1 || d.Y < 1 || d.Z < 1 || header.ExtendedBytes < 0) return "its header gives no dimensions.";
         long expected = 1024L + header.ExtendedBytes + (long)d.X * d.Y * d.Z * voxel, length = new FileInfo(path).Length;
-        return length == expected ? null : $"it is {length} bytes, and its header gives {expected}.";
+        return length == expected || allowTrailing && length > expected ? null : $"it is {length} bytes, and its header gives {expected}.";
     }
 }
 

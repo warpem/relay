@@ -27,7 +27,7 @@ public class TemplateMatch : WarpToolsJobGpu, IClusterJob
 
     public override string TypeNameShort => "Template Match";
 
-    public override string TypeDescription => "Match a 3D template against tilt images using coarse matched-filter proposals and multistart pose refinement";
+    public override string TypeDescription => "Find copies of a 3D template in tomograms, then refine each hit's pose against the tilt images";
 
     protected override int DefaultMemoryPerWorker => 48;
 
@@ -113,33 +113,33 @@ public class TemplateMatch : WarpToolsJobGpu, IClusterJob
     [RelayProperty]
     [UiDecimalNullable("optimize_poses_angpix", "Pixel size for pose refinement",
                        min: 0.1, max: 99999.0, stepSize: 0.001, unit: "Å",
-                       helpText: "Minimum pixel size for pose refinement, no larger than the coarse-search pixel size. Leave empty to use the coarse-search pixel size.")]
+                       helpText: "Finest pixel size at which poses are refined, no larger than the search pixel size. Leave empty to use the search pixel size.")]
     public decimal? OptimizePosesAngpix { get; set; } = null;
 
     [RelayProperty]
     [UiInt("match_topk", "Orientations per voxel", min: 1, max: 128, isAdvanced: true,
-           helpText: "Retain this many orientation scores per voxel. Leaderboard GPU memory is 8 × K bytes per padded voxel.")]
+           helpText: "Best orientations kept per voxel for pose refinement. Each one costs 8 bytes of GPU memory per voxel.")]
     public int MatchTopK { get; set; } = 8;
 
     [RelayProperty]
     [UiInt("refine_starts", "Refinement starts", min: 1, max: 1024,
-           helpText: "Maximum GPU pose hypotheses per peak, pooled from that voxel and its six neighbors")]
+           helpText: "Most starting poses refined per peak, taken from its voxel and the six next to it")]
     public int RefineStarts { get; set; } = 32;
 
     [RelayProperty]
     [UiBool("refine_fit_bfactor", "Fit amplitude and B-factor", isAdvanced: true,
-            helpText: "Jointly fit amplitude and B-factor at each final pose and write envelope diagnostics without changing particle scores or selection")]
+            helpText: "Also fit amplitude and B-factor at each final pose and save them for inspection; particle scores and picks stay the same")]
     public bool RefineFitBfactor { get; set; } = false;
 
     [RelayProperty]
     [UiDecimal("refine_fit_highpass", "Envelope fitting high-pass", min: 0, max: 10000, stepSize: 0.1, unit: "Å", isAdvanced: true,
-               helpText: "Use frequencies above 1/value for amplitude/B-factor fitting; 0 uses the full refinement band. Must be coarser than the final refinement resolution.",
+               helpText: "Fit amplitude and B-factor only at resolutions finer than this; 0 uses the whole refinement range. Must be coarser than the final refinement resolution.",
                ConditionalOnField = nameof(RefineFitBfactor), ConditionalOnValue = true)]
     public decimal RefineFitHighpass { get; set; } = 30;
 
     [RelayProperty]
     [UiBool("refine_export_tilt_spectra", "Export per-tilt spectra", isAdvanced: true,
-            helpText: "Export per-tilt sufficient statistics for experimental shared tilt-scale calibration",
+            helpText: "Also save per-tilt statistics for an experimental calibration of the per-tilt signal scale",
             ConditionalOnField = nameof(RefineFitBfactor), ConditionalOnValue = true)]
     public bool RefineExportTiltSpectra { get; set; } = false;
 
@@ -173,7 +173,7 @@ public class TemplateMatch : WarpToolsJobGpu, IClusterJob
     /// </summary>
     [RelayProperty]
     [UiInt("npeaks", "Maximum coarse candidates", min: 1, max: 100000, stepSize: 100,
-           helpText: "Maximum coarse candidate positions; all are refined before final spatial suppression")]
+           helpText: "Most candidate positions the search keeps per tomogram; all are refined before picks closer than Peak distance are removed")]
     public int PeakNumber { get; set; } = 8000;
     
     [RelayProperty]
@@ -212,7 +212,7 @@ public class TemplateMatch : WarpToolsJobGpu, IClusterJob
     [RelayProperty]
     [UiFieldGroup("Advanced Options", 4)]
     [UiIntNullable("max_missing_tilts", "Maximum missing tilts", min: 0, max: 100, stepSize: 1,
-           helpText: "Optional coarse coverage restriction; clear to leave visibility handling to per-candidate refinement")]
+           helpText: "Search only where at most this many tilts miss the position; leave empty to let pose refinement handle partly visible positions")]
     public int? MaxMissingTilts { get; set; } = null;
 
     // /// <summary>

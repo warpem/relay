@@ -2,6 +2,7 @@ using Refund.Components.FileBrowser;
 using Refund.DataModel;
 using Refund.DataModel.ReadOnly;
 using Refund.JobResources;
+using Refund.Services;
 using Refund.UIFields;
 using Refund.Utils;
 using Warp.Headers;
@@ -74,12 +75,14 @@ public class ImportMask : Job, ILocalJob
     public override Dictionary<string, string> ValidateInputs()
     {
         var errors = new Dictionary<string, string>();
-        // var propertyName = nameof(ImportMap.ImportMap.FilePath);
-        // var property = typeof(ImportMap.ImportMap).GetProperty(propertyName);
-        // var uiPath = property?.GetCustomAttributes(typeof(UiPath), false).FirstOrDefault() as UiPath;
-        // errors[propertyName] = Helper.ValidatePath(FilePath, uiPath?.FileExtensions);
 
-        //TODO: Implement validation for the rest of the parameters
+        var uiPath = typeof(ImportMask).GetProperty(nameof(FilePath))?.GetCustomAttributes(typeof(UiPath), false).FirstOrDefault() as UiPath;
+        var messageFilePath = Helper.ValidatePath(FilePath, uiPath?.FileExtensions);
+        if (!string.IsNullOrWhiteSpace(messageFilePath))
+            errors[nameof(FilePath)] = messageFilePath;
+        else if (Emdb.MrcProblem(FilePath, allowTrailing: true) is { } problem)
+            errors[nameof(FilePath)] = $"Not a complete MRC map: {problem}";
+
         return errors;
     }
 

@@ -98,7 +98,7 @@
                 {
                     bool active = _breakdown == "types" ? _filter.Types.Contains(line.Key) : _filter.PersonId?.ToString() == line.Key;
                     <li class="@(active ? "active" : "")">
-                        <button @onclick="@(() => ToggleBreakdown(line))" title="@($"{line.Jobs:N0} jobs · {StorageFormat.Bytes(line.Allocated)} · {StorageFormat.Count(line.Entries)} files" + (line.Cleanable.Entries > 0 ? $" · {StorageFormat.Bytes(line.Cleanable.Allocated)} cleanable" : ""))">
+                        <button @onclick="@(() => ToggleBreakdown(line))" title="@($"{StringExtensions.Plural(line.Jobs, "job")} · {StorageFormat.Bytes(line.Allocated)} · {StorageFormat.Count(line.Entries)} files" + (line.Cleanable.Entries > 0 ? $" · {StorageFormat.Bytes(line.Cleanable.Allocated)} cleanable" : ""))">
                             <span class="bar-name">@line.Name</span>
                             <span class="bar-value">@(_metric == "files" ? StorageFormat.Count(line.Entries) : StorageFormat.Bytes(line.Allocated))</span>
                             <span class="bar-track"><i style="width:@((100.0 * Value(line) / max).ToString("0.##", System.Globalization.CultureInfo.InvariantCulture))%"></i></span>
@@ -171,7 +171,7 @@
                             <span class="c-num" role="cell" title="@(row.Measured ? $"{row.Storage.Total.Bytes:N0} bytes in files, {row.Allocated:N0} on disk" : null)">@(row.Measured ? StorageFormat.Bytes(row.Allocated) : "—")</span>
                             <span class="c-num" role="cell" title="@(row.Measured ? $"{row.Storage.Total.Files:N0} files, {row.Storage.Total.Folders:N0} folders, {row.Storage.Total.Links:N0} links" : null)">@(row.Measured ? StorageFormat.Count(row.Entries) : "—")</span>
                             <span class="c-num" role="cell">@(row.Cleanable.Entries > 0 ? StorageFormat.Bytes(row.Cleanable.Allocated) : "")</span>
-                            <span class="c-num" role="cell" title="@(row.UsedBy > 0 ? $"{row.UsedBy} jobs read this job's files" : null)">@(row.UsedBy > 0 ? row.UsedBy.ToString("N0") : "")</span>
+                            <span class="c-num" role="cell" title="@(row.UsedBy > 0 ? $"{StringExtensions.Plural(row.UsedBy, "job")} {(row.UsedBy == 1 ? "reads" : "read")} this job's files" : null)">@(row.UsedBy > 0 ? row.UsedBy.ToString("N0") : "")</span>
                             <span class="c-measured" role="cell">@MeasuredText(row)</span>
                         </div>
                     </Virtualize>

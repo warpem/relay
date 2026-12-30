@@ -303,7 +303,7 @@ public partial class OverlayStorage : ComponentBase, IAsyncDisposable
     private string TotalsText()
     {
         var t = _totals;
-        string text = $"{StorageFormat.Bytes(t.Allocated)} · {StorageFormat.Count(t.Entries)} files in {t.Jobs:N0} {(t.Jobs == 1 ? "job" : "jobs")}";
+        string text = $"{StorageFormat.Bytes(t.Allocated)} · {StorageFormat.Count(t.Entries)} files in {StringExtensions.Plural(t.Jobs, "job")}";
         if (t.Cleanable.Entries > 0) text += $" · {StorageFormat.Bytes(t.Cleanable.Allocated)} in intermediate files";
         if (t.Jobs > t.Measured) text += $" · {t.Jobs - t.Measured:N0} not measured yet";
         return text;
@@ -315,8 +315,8 @@ public partial class OverlayStorage : ComponentBase, IAsyncDisposable
         if (p.Jobs == 0) return "No jobs to measure yet.";
         int pending = p.Pending.Where(kv => kv.Key != StorageClass.Background).Sum(kv => kv.Value);
         string text = p.Measured >= p.Jobs && pending == 0
-            ? $"All {p.Jobs:N0} jobs measured."
-            : $"Measured {p.Measured:N0} of {p.Jobs:N0} jobs";
+            ? p.Jobs == 1 ? "1 job measured." : $"All {p.Jobs:N0} jobs measured."
+            : $"Measured {p.Measured:N0} of {StringExtensions.Plural(p.Jobs, "job")}";
         if (p.Paused) return text + (IsAdmin ? " · Paused; resume it in Settings › State." : " · Paused by an administrator.");
         if (p.Walking.Count > 0 || pending > 0)
         {

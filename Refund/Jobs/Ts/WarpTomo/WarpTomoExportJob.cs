@@ -31,7 +31,6 @@ public abstract class WarpTomoExportJob : LiveSessionExportJob
     public string StarPath => Path.Combine(DirectoryPath, WarpTomoSession.ExportStarName(Kind));
     public override int2 CardSquareCount { get; set; } = new(3, 1);
     public override Type CardViewType => typeof(WarpTomoExportCardContent);
-    public override string TypeDescription => "A Warp Tomo session's series, written when the job runs";
     protected override string SourceKind => "Warp Tomo";
     internal override bool IsSource(LiveSessionJob job) => job is WarpTomoJob;
 
@@ -180,6 +179,7 @@ public class WarpTomoTiltSeriesExportJob : WarpTomoExportJob
     public override string TypeCategory => "Tilt-series.Export.Warp Tomo tilt series";
     public override string TypeName => "Warp Tomo tilt series";
     public override string TypeNameShort => "Warp Tomo tilt series";
+    public override string TypeDescription => "A Warp Tomo session's tilt series with their current alignments and CTF, written when the job runs";
     internal override WarpTomoExportKind Kind => WarpTomoExportKind.TiltSeries;
     public WarpTomoTiltSeriesExportJob()
     {
@@ -196,6 +196,7 @@ public class WarpTomoTomogramsExportJob : WarpTomoExportJob
     public override string TypeCategory => "Tilt-series.Export.Warp Tomo tomograms";
     public override string TypeName => "Warp Tomo tomograms";
     public override string TypeNameShort => "Warp Tomo tomograms";
+    public override string TypeDescription => "A Warp Tomo session's tomograms, optionally with their denoised versions, written when the job runs";
     internal override WarpTomoExportKind Kind => WarpTomoExportKind.Tomograms;
     /// <summary>Exports only series with a current denoised tomogram, with it beside the raw one; otherwise raw tomograms only.</summary>
     [RelayProperty] public bool Denoised { get; set; }
@@ -215,6 +216,7 @@ public class WarpTomoParticlesExportJob : WarpTomoExportJob
     public override string TypeCategory => "Tilt-series.Export.Warp Tomo particles";
     public override string TypeName => "Warp Tomo particles";
     public override string TypeNameShort => "Warp Tomo particles";
+    public override string TypeDescription => "Particles picked in a Warp Tomo session, as subtomograms or tilt-series particles, written when the job runs";
     internal override WarpTomoExportKind Kind => WarpTomoExportKind.Particles;
     public WarpTomoParticlesExportJob()
     {

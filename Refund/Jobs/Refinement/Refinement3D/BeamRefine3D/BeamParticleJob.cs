@@ -45,8 +45,12 @@ public abstract class BeamParticleJob : Job, IClusterJob
         ConditionalOnField = nameof(SupportsAlignment), ConditionalOnValue = true)]
     [RelayProperty] public BeamAlignment Alignment { get; set; } = BeamAlignment.Global;
 
-    [UiSymmetry("symmetry", "Symmetry")]
+    [UiSymmetry("symmetry", "Symmetry",
+        helpText: "Point-group symmetry of the structure, such as C1, D7 or O.", ProperOnly = true, AllowList = true)]
     [RelayProperty] public string Symmetry { get; set; } = "C1";
+
+    /// <summary>Classes the run reconstructs; <see cref="Symmetry"/> may list one group per class.</summary>
+    protected virtual int SymmetryClassCount => 1;
 
     [UiDecimal("initial-resolution", "Initial low-pass", min: 1, max: 1000, stepSize: 0.1, unit: "Å",
         helpText: "Initial low-pass resolution.",
@@ -54,11 +58,12 @@ public abstract class BeamParticleJob : Job, IClusterJob
     [RelayProperty] public decimal InitialResolution { get; set; } = 40;
 
     [UiInt("particle-diameter", "Particle diameter", min: 1, max: 10000, unit: "Å",
+        helpText: "Approximate particle diameter, used to size spherical masks and to sample translations in global searches.",
         ConditionalOnField = nameof(ShowParticleDiameter), ConditionalOnValue = true)]
     [RelayProperty] public int ParticleDiameter { get; set; } = 200;
 
     [UiBool("dont-align-symmetry", "Don't align symmetry",
-        helpText: "Leave the starting reference frame unchanged. Otherwise Beam transforms both the reference and connected mask.",
+        helpText: "Leave the starting reference frame unchanged. Otherwise Beam rotates the reference and mask into the symmetry axes' standard orientation.",
         ConditionalOnField = nameof(UsesGlobalSearch), ConditionalOnValue = true)]
     [RelayProperty] public bool DontAlignSymmetry { get; set; }
 
@@ -70,14 +75,17 @@ public abstract class BeamParticleJob : Job, IClusterJob
 
     [UiFieldGroup("Alignment", 1)]
     [UiDecimal("local-angular-range", "Local angular range", min: 0.1, max: 60, stepSize: 0.1, unit: "°",
+        helpText: "Half-angle of the orientation cone searched around each particle's input pose. Raise it if the input poses may be further off; the search takes longer.",
         ConditionalOnField = nameof(UsesLocalSearch), ConditionalOnValue = true)]
     [RelayProperty] public decimal LocalAngularRange { get; set; } = 5;
 
     [UiDecimal("translation-range", "Translation range", min: 0.1, max: 1000, stepSize: 0.1, unit: "Å",
+        helpText: "Radius of the translation search around each particle's current center. Raise it for poorly centered particles.",
         ConditionalOnField = nameof(ShowGlobalTranslationRange), ConditionalOnValue = true)]
     [RelayProperty] public decimal TranslationRange { get; set; } = 40;
 
     [UiDecimal("translation-range", "Local translation range", min: 0.1, max: 1000, stepSize: 0.1, unit: "Å",
+        helpText: "Radius of the translation search around each particle's input position in local searches.",
         ConditionalOnField = nameof(UsesLocalSearch), ConditionalOnValue = true)]
     [RelayProperty] public decimal LocalTranslationRange { get; set; } = 10;
 
@@ -87,10 +95,12 @@ public abstract class BeamParticleJob : Job, IClusterJob
     [RelayProperty] public bool RecenterLocalSearch { get; set; }
 
     [UiBool("local-gaussian-priors", "Gaussian local priors", isAdvanced: true,
+        helpText: "Weight local searches with Gaussian orientation and translation priors centered on each input pose, with each search range at 3σ.",
         ConditionalOnField = nameof(UsesLocalSearch), ConditionalOnValue = true)]
     [RelayProperty] public bool LocalGaussianPriors { get; set; }
 
     [UiInt("beams", "Alignment candidates", min: 1, max: 64, isAdvanced: true,
+        helpText: "Pose candidates kept per particle (per class in 3D classification) while the search is refined. More candidates make missing the best pose less likely but take longer.",
         ConditionalOnField = nameof(SupportsAlignment), ConditionalOnValue = true)]
     [RelayProperty] public int Beams { get; set; } = 20;
 
@@ -103,7 +113,8 @@ public abstract class BeamParticleJob : Job, IClusterJob
         .Any(s => s.Resource?.DataDimensionality == ParticleType.Tiltseries);
 
     [UiFieldGroup("Compute", 4)]
-    [UiEnum("", "Compute device", typeof(BeamDevice))]
+    [UiEnum("", "Compute device", typeof(BeamDevice),
+        helpText: "GPU requests one GPU and runs Beam on it; CPU requests none.")]
     [RelayProperty] public BeamDevice Device { get; set; } = BeamDevice.GPU;
 
     [UiInt("workers", "CPU workers", min: 1, max: 256,
@@ -114,11 +125,12 @@ public abstract class BeamParticleJob : Job, IClusterJob
         helpText: "Reduce for large particle boxes or limited GPU memory.")]
     [RelayProperty] public int BatchSize { get; set; } = 64;
 
-    [UiInt("", "Host memory", min: 1, max: 4096, unit: "GB")]
+    [UiInt("", "Host memory", min: 1, max: 4096, unit: "GB",
+        helpText: "Host memory requested from the queue.")]
     [RelayProperty] public int Memory { get; set; } = 32;
 
     [UiPath("cache-dir", "Particle scratch directory", SelectionMode.SingleFolder,
-        helpText: "Optional node-local scratch for Beam's particle caches. Queue variables such as $TMPDIR are supported.")]
+        helpText: "Optional folder on the compute node's local disk where Beam caches particles. Queue variables such as $TMPDIR work.")]
     [RelayProperty] public string CacheDirectory { get; set; } = "";
 
     [UiString("", "Additional arguments", isAdvanced: true,
@@ -216,6 +228,13 @@ public abstract class BeamParticleJob : Job, IClusterJob
     public override Dictionary<string, string> ValidateInputs()
     {
         var errors = base.ValidateInputs();
+        if (string.IsNullOrWhiteSpace(Symmetry))
+            errors[nameof(Symmetry)] = "Symmetry is required; use C1 for none.";
+        else if (!errors.ContainsKey(nameof(Symmetry)) && PointGroups.Split(Symmetry, allowList: true).Length is var groups &&
+                 groups > 1 && groups != SymmetryClassCount)
+            errors[nameof(Symmetry)] = SymmetryClassCount == 1
+                ? "Use a single point group."
+                : $"Use one point group for all classes, or one for each of the {SymmetryClassCount} classes.";
         try
         {
             var custom = BeamWrapper.ParseArguments(AdditionalArguments);

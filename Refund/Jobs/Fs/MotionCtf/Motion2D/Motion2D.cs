@@ -26,7 +26,7 @@ public class Motion2D : WarpToolsJobGpu, IClusterJob
     [UiDecimal("range_min", "Minimum resolution",
         stepSize: 0.1, helpText: "Minimum resolution in Angstrom to consider in motion fit",
         min: 1,
-        max: 1,
+        max: 99999,
         unit: "Å")]
     public decimal MotionRangeMin { get; set; } = 500;
 
@@ -42,8 +42,8 @@ public class Motion2D : WarpToolsJobGpu, IClusterJob
         unit: "Å²")]
     public decimal MotionBfactor { get; set; } = -500;
 
-    [UiInt("grid", "Model grid",
-        helpText: "Resolution of the motion model grid in X, Y, and temporal dimensions, separated by 'x': e.g. 5x5x40; empty = auto")]
+    [UiInt3("grid", "Model grid", min: 1,
+        helpText: "Resolution of the motion model grid in X, Y, and time, e.g. 5, 5, 40")]
     public int3 MotionGridDims { get; set; } = new int3(1);
     
     #endregion

@@ -28,7 +28,7 @@ public class ReconstructMap : WarpToolsJobGpu, IClusterJob
 
     public override string TypeNameShort => "Reconstruct map";
 
-    public override string TypeDescription => "Reconstructs a 3D map given particle positions and angles in a set of tilt series.";
+    public override string TypeDescription => "Reconstructs a 3D map from particle positions and angles in tilt series";
 
     protected override int DefaultMemoryPerWorker => 16;
 
@@ -76,8 +76,8 @@ public class ReconstructMap : WarpToolsJobGpu, IClusterJob
 
     [RelayProperty]
     [UiBool(null, "Reconstruct half-maps",
-                  "Reconstruct half-maps for resolution assessment. Otherwise, all particles will go into a single map." +
-                  "If rlnRandomSubset is unavailable in the metadata, particles will be randomly split into two halves.")]
+                  "Reconstruct two half-maps to assess the resolution; otherwise all particles go into one map. " +
+                  "Particles are split by their rlnRandomSubset, or randomly if they don't have one.")]
     public bool DoHalfmaps { get; set; } = true;
     
     #endregion

@@ -37,7 +37,7 @@ public class GetTiltSeries : LocalJob, ILocalJob
     /// <summary>
     /// Gets a brief description of this job type's purpose.
     /// </summary>
-    public override string TypeDescription => "Get tilt series metadata with improved alignments from a population, to be used for Warp jobs";
+    public override string TypeDescription => "Get a data source's tilt series with their M-refined alignments, for further Warp jobs";
 
     /// <summary>
     /// Gets the queue type this job should be submitted to.
@@ -77,7 +77,7 @@ public class GetTiltSeries : LocalJob, ILocalJob
     /// </summary>
     [UiFieldGroup("Parameters", 0)]
     [UiMDataSource("Data source", nameof(GetDataSourceData),
-                   helpText: "Select the data source from which to get the tilt series metadata.")]
+                   helpText: "The data source whose tilt series to get.")]
     [RelayProperty]
     public int? DataSourceId { get; set; } = null;
 

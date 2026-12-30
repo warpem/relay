@@ -19,7 +19,7 @@ public class ImportDataSetFs : Job, ILocalJob
 
     public override string TypeNameShort => "DataSetFs";
 
-    public override string TypeDescription => "Specifies essential parameters for importing a set of frame-series";
+    public override string TypeDescription => "Finds movies by folder and file pattern and records their pixel size, exposure, gain and defect references, and microscope optics";
 
     public override JobQueueType QueueType => JobQueueType.Local;
 
@@ -60,7 +60,7 @@ public class ImportDataSetFs : Job, ILocalJob
     
     [UiFieldGroup("EER", 1)]
     [UiEnum("", "Grouping mode", typeof(EerGroupingMode),
-            helpText: "Group EER frames by number of groups (--eer_ngroups) or exposure per group (--eer_groupexposure).")]
+            helpText: "Group EER frames into a fixed number of frames, or into frames of a fixed exposure.")]
     [RelayProperty]
     public EerGroupingMode EerGrouping { get; set; } = EerGroupingMode.NumberOfGroups;
 
@@ -72,7 +72,7 @@ public class ImportDataSetFs : Job, ILocalJob
     public int EerFrames { get; set; } = 40;
 
     [UiDecimal("", "Exposure per group", min: 0.001, max: 100000, stepSize: 0.01,
-               helpText: "Only if importing EER files: desired exposure per group. The number of groups is the overall exposure divided by this value, rounded up, matching --eer_groupexposure.",
+               helpText: "Only if importing EER files: desired exposure per group. The number of groups is the overall exposure divided by this value, rounded up.",
                Unit = "e-/Å²",
                ConditionalOnField = nameof(EerGrouping),
                ConditionalOnValue = EerGroupingMode.GroupExposure)]

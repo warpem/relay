@@ -27,5 +27,6 @@
 .queue-bar i:nth-child(2n) { opacity: .3; }
 .lane-runs, .lane-now { margin: 0; font-size: var(--w-text-s); color: var(--colorNeutralForeground2); overflow-wrap: anywhere; }
 .lane-now { display: flex; align-items: baseline; }
+.lane-now .label { flex: none; white-space: nowrap; }
 .lane-now ul { margin: 0; padding: 0; list-style: none; min-width: 0; }
 .lane-now li.more { color: var(--w-muted); }

@@ -34,12 +34,11 @@ public static class StorageFormat
     public static string Age(TimeSpan age)
     {
         if (age < TimeSpan.FromMinutes(1)) return "just now";
-        if (age < TimeSpan.FromHours(1)) return Plural((int)age.TotalMinutes, "minute");
-        if (age < TimeSpan.FromDays(1)) return Plural((int)age.TotalHours, "hour");
-        if (age < TimeSpan.FromDays(61)) return Plural((int)age.TotalDays, "day");
-        if (age < TimeSpan.FromDays(730)) return Plural((int)(age.TotalDays / 30.44), "month");
-        return Plural((int)(age.TotalDays / 365.25), "year");
+        if (age < TimeSpan.FromHours(1)) return StringExtensions.Plural((int)age.TotalMinutes, "minute");
+        if (age < TimeSpan.FromDays(1)) return StringExtensions.Plural((int)age.TotalHours, "hour");
+        if (age < TimeSpan.FromDays(61)) return StringExtensions.Plural((int)age.TotalDays, "day");
+        if (age < TimeSpan.FromDays(730)) return StringExtensions.Plural((int)(age.TotalDays / 30.44), "month");
+        return StringExtensions.Plural((int)(age.TotalDays / 365.25), "year");
     }
 
-    private static string Plural(int n, string unit) => n == 1 ? $"1 {unit}" : $"{n} {unit}s";
 }
