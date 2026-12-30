@@ -1,0 +1,85 @@
+@using Refund.DataModel
+@using Refund.DataModel.ReadOnly
+@using Refund.Utils
+
+@if (Layout != null && Layout.Nodes.Count > 0)
+{
+    <svg class="graph-preview" role="img" aria-label="Jobs to create"
+         width="@F(ViewWidth * Scale)"
+         viewBox="@($"{F(MinX)} {F(-Margin)} {F(ViewWidth)} {F(Layout.GraphHeight + 2 * Margin)}")">
+        @foreach (var edge in Layout.Edges)
+        {
+            <path d="@DiagramEdgePath.Build(edge)" fill="none" stroke-width="2.5" opacity="0.8"
+                  stroke="@PortColors.Get(edge.ResourceType)"
+                  stroke-dasharray="@(edge.SourceJobId < 0 ? "6 4" : null)" />
+        }
+
+        @foreach (var node in Layout.Nodes)
+        {
+            if (node.ItemId < 0)
+            {
+                <g>
+                    <circle class="external-dot" cx="@F(node.X + node.Width / 2)" cy="@F(node.Y + node.Height / 2)" r="4" />
+                    <text class="external-label" x="@F(node.X - 6)" y="@F(node.Y + node.Height / 2 + 4)" text-anchor="end">
+                        @Truncate(ExternalName?.Invoke(-node.ItemId) ?? $"J{-node.ItemId}", ExternalLabelChars)
+                    </text>
+                </g>
+            }
+            else if (Jobs.TryGetValue(node.ItemId, out var job))
+            {
+                int chars = (int)((node.Width - 24) / 8.5);
+                <g>
+                    <rect class="job-node" x="@F(node.X)" y="@F(node.Y)" width="@F(node.Width)" height="@F(node.Height)" rx="6" />
+                    <text class="job-title" x="@F(node.X + 12)" y="@F(node.Y + 22)">
+                        @Truncate(string.IsNullOrWhiteSpace(job.Alias) ? job.TypeName : job.Alias, chars)
+                    </text>
+                    @{ int index = 0; }
+                    @foreach (var port in job.PortsIn.Values)
+                    {
+                        double y = node.Y + 38 + index++ * 22;
+                        <g>
+                            <circle cx="@F(node.X + 2)" cy="@F(y)" r="5" fill="@PortColors.Get(port.ResourceType)" />
+                            <text class="port-label" x="@F(node.X + 12)" y="@F(y + 4)">@Truncate(port.Alias, chars / 2)</text>
+                        </g>
+                    }
+                    @{ index = 0; }
+                    @foreach (var port in job.PortsOut.Values)
+                    {
+                        double y = node.Y + 38 + index++ * 22;
+                        <g>
+                            <circle cx="@F(node.X + node.Width)" cy="@F(y)" r="5" fill="@PortColors.Get(port.ResourceType)" />
+                            <text class="port-label" x="@F(node.X + node.Width - 12)" y="@F(y + 4)" text-anchor="end">@Truncate(port.Alias, chars / 2)</text>
+                        </g>
+                    }
+                    @if (!string.IsNullOrWhiteSpace(job.Alias))
+                    {
+                        <g><text class="job-type" x="@F(node.X + 12)" y="@F(node.Y + node.Height - 10)">@Truncate(job.TypeName, chars)</text></g>
+                    }
+                </g>
+            }
+        }
+    </svg>
+}
+
+@code {
+    private const double Margin = 10;
+    private const double ExternalLabelWidth = 190;
+    private const int ExternalLabelChars = 22;
+    private const double Scale = 0.6;
+
+    [Parameter, EditorRequired] public DiagramLayout Layout { get; set; }
+
+    /// <summary>Jobs keyed by their layout node IDs.</summary>
+    [Parameter, EditorRequired] public IReadOnlyDictionary<int, ReadOnlyJob> Jobs { get; set; }
+
+    /// <summary>Labels the existing parent with the given ID.</summary>
+    [Parameter] public Func<int, string> ExternalName { get; set; }
+
+    private double MinX => Layout.Nodes.Any(n => n.ItemId < 0) ? -ExternalLabelWidth : -Margin;
+    private double ViewWidth => Layout.GraphWidth - MinX + Margin;
+
+    private static string Truncate(string text, int maxChars) =>
+        text == null || text.Length <= Math.Max(maxChars, 4) ? text : text[..(Math.Max(maxChars, 4) - 1)] + "…";
+
+    private static string F(double v) => v.ToString("F1", System.Globalization.CultureInfo.InvariantCulture);
+}

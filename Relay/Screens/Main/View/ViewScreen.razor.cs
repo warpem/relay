@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.FluentUI.AspNetCore.Components;
+using Microsoft.JSInterop;
 using Refund.DataModel;
 using Refund.DataModel.ReadOnly;
 using Refund.Services;
@@ -31,6 +32,20 @@ public partial class ViewScreen : ListingScreenLogic<IViewItem>
 
     [Inject]
     private FactoryEditorService FactoryEditor { get; set; }
+
+    [Inject]
+    private IDialogService DialogService { get; set; }
+
+    [Inject]
+    private IJSRuntime JSRuntime { get; set; }
+
+    [Inject]
+    private MenuActionService MenuActions { get; set; }
+
+    private static int _clipboardOwners;
+    private readonly int _clipboardOwner = Interlocked.Increment(ref _clipboardOwners);
+    private DotNetObjectReference<ViewScreen> _clipboardRef;
+    private bool _markupDialogOpen;
 
     private bool _jobTypeMenuOpen = false;
     private ReadOnlyPortOut _clickedPort = null;
@@ -96,9 +111,27 @@ public partial class ViewScreen : ListingScreenLogic<IViewItem>
         await InvokeAsync(StateHasChanged);
     }
 
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        await base.OnAfterRenderAsync(firstRender);
+        if (!firstRender)
+            return;
+        _clipboardRef = DotNetObjectReference.Create(this);
+        try
+        {
+            await JSRuntime.InvokeVoidAsync("relayJobClipboard.register", _clipboardRef, _clipboardOwner);
+        }
+        catch (Exception e) when (e is JSException or JSDisconnectedException or OperationCanceledException) { }
+    }
+
     public override void Dispose()
     {
         base.Dispose();
+        if (_clipboardRef != null)
+        {
+            _ = UnregisterClipboardAsync(_clipboardRef);
+            _clipboardRef = null;
+        }
         Session.OnStateChanged -= HandleNavigationChanged;
         SortingService.OnSortChanged -= HandleSortChanged;
         DiagramService.OnViewModeChanged -= HandleViewModeChanged;
@@ -608,6 +641,69 @@ public partial class ViewScreen : ListingScreenLogic<IViewItem>
         catch (Exception exc)
         {
             _ = ToastService.ShowErrorToastAsync("Couldn't connect job:\n" + exc.Message);
+        }
+    }
+
+    private async Task HandleMarkupRequested()
+    {
+        string text = null;
+        try
+        {
+            text = await JSRuntime.InvokeAsync<string>("relayReadText");
+        }
+        catch (Exception e) when (e is JSException or JSDisconnectedException or OperationCanceledException) { }
+
+        // Unrelated clipboard text would only clutter the input the dialog shows instead.
+        await ShowMarkupDialogAsync(text?.Contains($"\"{JobGraphMarkup.FormatName}\"") == true ? text : null);
+    }
+
+    [JSInvokable]
+    public Task OpenJobMarkup(string text) => InvokeAsync(() => ShowMarkupDialogAsync(text));
+
+    [JSInvokable]
+    public Task CopySelectedJobsMarkup() => InvokeAsync(async () =>
+    {
+        if (IsBrowseMode || _markupDialogOpen)
+            return;
+        var jobs = Selection.ResolveSelectedJobs(Session.Space);
+        if (jobs.Count > 0)
+            await MenuActions.CopyJobMarkupAsync(jobs);
+    });
+
+    private async Task ShowMarkupDialogAsync(string text)
+    {
+        if (IsBrowseMode || _markupDialogOpen || Session.View == null)
+            return;
+        _markupDialogOpen = true;
+        try
+        {
+            var result = await JobMarkupDialog.ShowAsync(DialogService, text);
+            if (result?.Jobs.Count > 0)
+            {
+                await Selection.Replace(result.Jobs.Select(j => SelectionKey.ForJob(j.Id)));
+                _ = ToastService.ShowSuccessToastAsync(result.Jobs.Count == 1 ? "1 job created" : $"{result.Jobs.Count} jobs created");
+            }
+        }
+        catch (Exception exc)
+        {
+            _ = ToastService.ShowErrorToastAsync("Couldn't create jobs from markup:\n" + exc.Message);
+        }
+        finally
+        {
+            _markupDialogOpen = false;
+        }
+    }
+
+    private async Task UnregisterClipboardAsync(DotNetObjectReference<ViewScreen> reference)
+    {
+        try
+        {
+            await JSRuntime.InvokeVoidAsync("relayJobClipboard.unregister", _clipboardOwner);
+        }
+        catch (Exception e) when (e is JSException or JSDisconnectedException or OperationCanceledException or ObjectDisposedException) { }
+        finally
+        {
+            reference.Dispose();
         }
     }
 

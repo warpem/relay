@@ -1,0 +1,60 @@
+@using Icons = Microsoft.FluentUI.AspNetCore.Components.Icons
+
+<FluentDialogBody>
+    <div class="markup-dialog">
+        @if (_markup == null)
+        {
+            <textarea class="markup-input" placeholder="Paste job markup" spellcheck="false" autofocus
+                      value="@_text" @oninput="HandleInput"></textarea>
+            @if (_readError != null)
+            {
+                <div class="markup-message error">
+                    <FluentIcon Value="@(new Icons.Regular.Size16.ErrorCircle())" Color="Color.Error" />
+                    <span>@_readError</span>
+                </div>
+            }
+        }
+        else
+        {
+            <div class="markup-preview">
+                @if (_layout != null)
+                {
+                    <JobGraphPreview Layout="@_layout" Jobs="@_previewJobs" ExternalName="@ExternalName" />
+                }
+                else
+                {
+                    <FluentProgressRing />
+                }
+            </div>
+
+            @foreach (var error in Errors)
+            {
+                <div class="markup-message error">
+                    <FluentIcon Value="@(new Icons.Regular.Size16.ErrorCircle())" Color="Color.Error" />
+                    <span>@error</span>
+                </div>
+            }
+            @foreach (var warning in _plan?.Warnings ?? [])
+            {
+                <div class="markup-message warning">
+                    <FluentIcon Value="@(new Icons.Regular.Size16.Warning())" Color="Color.Warning" />
+                    <span>@warning</span>
+                </div>
+            }
+        }
+    </div>
+
+    <div class="markup-actions">
+        @if (_markup != null)
+        {
+            <FluentButton Appearance="ButtonAppearance.Subtle" OnClick="UseDifferentMarkup" Disabled="@_creating">
+                Use different markup
+            </FluentButton>
+        }
+        <span class="spacer"></span>
+        <FluentButton Appearance="ButtonAppearance.Outline" OnClick="CancelAsync">Cancel</FluentButton>
+        <FluentButton Appearance="ButtonAppearance.Primary" OnClick="CreateAsync" Disabled="@(!CanCreate)">
+            @CreateLabel
+        </FluentButton>
+    </div>
+</FluentDialogBody>

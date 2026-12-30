@@ -452,6 +452,31 @@ public partial class MenuActionService
 
         #endregion
 
+        #region Copy markup
+
+        {
+            var actionCopyMarkup = new MenuAction()
+            {
+                Name = "Copy markup",
+                NeedsConfirmation = false,
+                Appearance = null,
+                IconSmall = new Icons.Regular.Size16.Code(),
+                IconLarge = new Icons.Regular.Size20.Code()
+            };
+
+            if (commonSpace == null)
+            {
+                actionCopyMarkup.IsDisabled = true;
+                actionCopyMarkup.DisabledBecause = "Can't copy markup because the jobs are in different spaces";
+            }
+            else
+                actionCopyMarkup.Action = () => CopyJobMarkupAsync(jobs.ToArray());
+
+            result.Add(actionCopyMarkup);
+        }
+
+        #endregion
+
         #region Clone and connect to self
 
         if (inCurrentView &&
@@ -1064,5 +1089,24 @@ public partial class MenuActionService
         } // end if (!isBrowseMode)
 
         return result;
+    }
+
+    /// <summary>
+    /// Puts markup for the jobs on the clipboard, for pasting through From markup in any space.
+    /// </summary>
+    public async Task CopyJobMarkupAsync(IReadOnlyCollection<ReadOnlyJob> jobs)
+    {
+        try
+        {
+            string markup = await _dataManager.CopyJobMarkup(jobs);
+            if (await _jsRuntime.InvokeAsync<bool>("relayCopyText", markup))
+                _ = _toastService.ShowSuccessToastAsync(jobs.Count == 1 ? "Markup for 1 job copied" : $"Markup for {jobs.Count} jobs copied");
+            else
+                _ = _toastService.ShowErrorToastAsync("Couldn't copy markup: the browser blocked clipboard access");
+        }
+        catch (Exception exc)
+        {
+            _ = _toastService.ShowErrorToastAsync($"Couldn't copy markup: {exc.Message}");
+        }
     }
 }

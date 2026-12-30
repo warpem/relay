@@ -1,0 +1,33 @@
+.graph-preview {
+    display: block;
+    max-width: 100%;
+    height: auto;
+    font-family: inherit;
+}
+
+.job-node {
+    fill: var(--colorNeutralBackground2, #f5f5f5);
+    stroke: var(--colorNeutralStroke1, #999);
+    stroke-width: 1;
+}
+
+.job-title {
+    font-size: 15px;
+    font-weight: 600;
+    fill: var(--colorNeutralForeground1, #242424);
+}
+
+.job-type,
+.port-label {
+    font-size: 12px;
+    fill: var(--colorNeutralForeground3, #616161);
+}
+
+.external-dot {
+    fill: var(--colorNeutralForeground3, #616161);
+}
+
+.external-label {
+    font-size: 13px;
+    fill: var(--colorNeutralForeground2, #424242);
+}

@@ -622,20 +622,8 @@ public class DataRepository : IDisposable
             clone = space.CreateJob(original.TypeGuid, original, view);
             clone.Status = JobStatus.Building;
             clone.ClearProperties();
+            clone.Alias = CloneAlias(space, clone, original.Alias, original.Id);
 
-            // Find unique name for the clone
-            int cloneId = 1;
-            clone.Alias = string.IsNullOrWhiteSpace(original.Alias) ? 
-                              $"Clone of J{original.Id}" : 
-                              $"Clone of {original.Alias}";
-            while (space.Jobs.Any(j => j != clone && j.Alias == clone.Alias))
-            {
-                cloneId++;
-                clone.Alias = string.IsNullOrWhiteSpace(original.Alias) ?
-                                  $"Clone {cloneId} of J{original.Id}" :
-                                  $"Clone {cloneId} of {original.Alias}";
-            }
-            
             clone.Events.Clear();
             clone.AddEvent(EventType.Created, user);
             clone.UpdateDate = DateTime.Now;
@@ -651,6 +639,19 @@ public class DataRepository : IDisposable
         
         _logger.Information("Cloned job {OriginalJobId} to new job {CloneJobId} in space {SpaceId} by user {UserId}", original.Id, clone.Id, space.Id, user.Id);
         return clone;
+    }
+
+    /// <summary>
+    /// Name for a copy of a job that doesn't collide with another job in the space: "Clone of X",
+    /// then "Clone 2 of X", and so on. An unnamed original is referred to by its ID.
+    /// </summary>
+    public static string CloneAlias(Space space, Job clone, string originalAlias, int originalId)
+    {
+        string original = string.IsNullOrWhiteSpace(originalAlias) ? $"J{originalId}" : originalAlias;
+        string alias = $"Clone of {original}";
+        for (int n = 2; space.Jobs.Any(j => j != clone && j.Alias == alias); n++)
+            alias = $"Clone {n} of {original}";
+        return alias;
     }
 
     #endregion

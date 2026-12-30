@@ -217,3 +217,49 @@ window.relayCopyText = async function (text) {
         document.body.removeChild(area);
     }
 };
+
+// Resolves to the clipboard's text, or null where the browser doesn't allow reading it (plain HTTP, denied permission).
+window.relayReadText = async function () {
+    try {
+        if (navigator.clipboard?.readText && window.isSecureContext)
+            return await navigator.clipboard.readText();
+    } catch (e) {
+        // The caller asks the user to paste instead.
+    }
+    return null;
+};
+
+// Ctrl/Cmd+C copies markup for the selected jobs and pasting job markup opens From markup, unless the user is
+// working with text. Paste events carry the clipboard's text without the clipboard permission readText needs.
+window.relayJobClipboard = {
+    _listeners: null,
+
+    // The owner id keeps a disposed screen's late unregister from removing its successor's listeners.
+    register(dotNetRef, owner) {
+        this.unregister(this._listeners?.owner);
+        const isText = el => el instanceof Element &&
+            (el.isContentEditable || el.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""]'));
+        const onKeyDown = e => {
+            if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== 'c') return;
+            if (isText(e.target) || !window.getSelection().isCollapsed) return;
+            dotNetRef.invokeMethodAsync('CopySelectedJobsMarkup');
+        };
+        const onPaste = e => {
+            if (isText(e.target)) return;
+            const text = e.clipboardData?.getData('text/plain');
+            if (!text || !text.includes('"relay-job-graph"')) return;
+            e.preventDefault();
+            dotNetRef.invokeMethodAsync('OpenJobMarkup', text);
+        };
+        document.addEventListener('keydown', onKeyDown);
+        document.addEventListener('paste', onPaste);
+        this._listeners = { onKeyDown, onPaste, owner };
+    },
+
+    unregister(owner) {
+        if (!this._listeners || this._listeners.owner !== owner) return;
+        document.removeEventListener('keydown', this._listeners.onKeyDown);
+        document.removeEventListener('paste', this._listeners.onPaste);
+        this._listeners = null;
+    }
+};

@@ -91,6 +91,12 @@ public partial class JobTypeMenu : ComponentBase
     public EventCallback OnFolderRequested { get; set; }
 
     /// <summary>
+    /// Event callback that is invoked when creating jobs from copied markup is requested.
+    /// </summary>
+    [Parameter]
+    public EventCallback OnMarkupRequested { get; set; }
+
+    /// <summary>
     /// Event callback that is invoked when a factory definition is selected for instantiation.
     /// </summary>
     [Parameter]

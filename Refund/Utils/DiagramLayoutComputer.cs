@@ -746,11 +746,22 @@ public static partial class DiagramLayoutComputer
     /// Uses blueprint sub-job IDs (1-based, local to definition) as ItemId in layout nodes.
     /// Reuses the cached layout only while its inputs are unchanged.
     /// </summary>
-    public static DiagramLayout ComputeLayoutForDefinition(ReadOnlyFactoryDefinition definition)
+    public static DiagramLayout ComputeLayoutForDefinition(ReadOnlyFactoryDefinition definition) =>
+        ComputeLayoutForBlueprints(definition.SubJobs, definition.InternalEdges, definition.ExternalEdges,
+                                   definition.DiagramLayout);
+
+    /// <summary>
+    /// Lays out blueprint jobs keyed by their own IDs, with connections between them and from external
+    /// jobs, which appear as stub nodes with negated IDs. Returns <paramref name="previous"/> if its
+    /// inputs are unchanged.
+    /// </summary>
+    public static DiagramLayout ComputeLayoutForBlueprints(IReadOnlyList<ReadOnlyJob> subJobs,
+                                                           IEnumerable<FactoryEdge> internalEdges,
+                                                           IEnumerable<FactoryExternalEdge> externalEdges,
+                                                           DiagramLayout? previous)
     {
-        var subJobs = definition.SubJobs;
         if (subJobs.Count == 0)
-            return definition.DiagramLayout is { ConnectivityHash: "", Nodes.Count: 0, Edges.Count: 0 } empty
+            return previous is { ConnectivityHash: "", Nodes.Count: 0, Edges.Count: 0 } empty
                 ? empty
                 : new DiagramLayout();
 
@@ -761,7 +772,7 @@ public static partial class DiagramLayoutComputer
 
         // 2. Parse internal edges
         var parsedEdges = new List<(int srcId, string srcPort, int tgtId, string tgtPort)>();
-        foreach (var ie in definition.InternalEdges)
+        foreach (var ie in internalEdges)
         {
             var (srcId, srcPort) = ParseFactoryEdgeEndpoint(ie.Source);
             var (tgtId, tgtPort) = ParseFactoryEdgeEndpoint(ie.Target);
@@ -771,7 +782,7 @@ public static partial class DiagramLayoutComputer
 
         // 2b. Parse external edges (incoming from outside the factory)
         var parsedExternalEdges = new List<(int extJobId, string extPort, int tgtId, string tgtPort)>();
-        foreach (var ext in definition.ExternalEdges)
+        foreach (var ext in externalEdges)
         {
             if (subJobById.TryGetValue(ext.SubJobId, out var extSubJob) &&
                 extSubJob.PortsIn.ContainsKey(ext.SubJobPort))
@@ -781,7 +792,6 @@ public static partial class DiagramLayoutComputer
 
         // 3. Compute connectivity hash
         var hash = ComputeDefinitionConnectivityHash(subJobById, parsedEdges, parsedExternalEdges);
-        var previous = definition.DiagramLayout;
         if (previous != null && previous.ConnectivityHash == hash)
             return previous;
 

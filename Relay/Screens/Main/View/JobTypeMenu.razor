@@ -63,6 +63,16 @@
                 </RelayMenuItem>
             }
 
+            @if (OnMarkupRequested.HasDelegate)
+            {
+                <RelayMenuItem OnClick="() => OnMarkupRequested.InvokeAsync()">
+                    <div style="display: flex; align-items: center; column-gap: 8px;">
+                        <FluentIcon Value="@(new Icons.Regular.Size16.Code())" />
+                        From markup
+                    </div>
+                </RelayMenuItem>
+            }
+
             @if (Definitions?.Any() == true)
             {
                 <FluentDivider />
