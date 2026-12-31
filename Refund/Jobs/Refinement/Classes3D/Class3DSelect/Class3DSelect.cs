@@ -287,7 +287,8 @@ public class Class3DSelect : Job, ILocalJob
                                  { Map.VisTypes.Fsc, VisFsc(c) },
                                  { Map.VisTypes.AngularDistribution, VisAngularDistribution(c) },
                                  { Map.VisTypes.FourierSampling, VisFourierSampling(c) },
-                                 { Map.VisTypes.Statistics, VisClassStats }
+                                 { Map.VisTypes.Statistics, VisClassStats },
+                                 { Map.VisTypes.Projections, ClassPreviewPath(c) }
                              },
                              isAbsoluteScale: true));
 

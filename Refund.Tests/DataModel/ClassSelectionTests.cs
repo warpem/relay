@@ -5,6 +5,7 @@ using Refund.DataModel;
 using Refund.DataModel.ReadOnly;
 using Refund.JobResources;
 using Refund.Jobs.Refinement.Classes3D.Class3D;
+using Refund.Jobs.Refinement.Classes3D.Class3DSelect;
 using Refund.Jobs.Refinement.Masks.CreateMask;
 using Refund.Jobs.Refinement.Refinement3D.Refine3D;
 using Refund.Services.Core.DataManager;
@@ -200,6 +201,13 @@ public sealed class ClassSelectionTests : IDisposable
         File.WriteAllBytes(classification.ClassPreviewPath(2), [1]);
         Assert.Equal(new Dictionary<int, string> { [2] = classification.ClassPreviewPath(2) }, particles.GetClassPreviewPaths());
         Assert.Equal([1, 2], particles.GetClassIds());
+
+        var many = Make<Class3D>(3, j => j.NClasses = 3);
+        var select = Make<Class3DSelect>(4, j => j.SelectedClasses = [1, 3]);
+        Connect(many.PortsOut[Class3D.PortOutMaps], select.PortsIn["Maps"]);
+        var selected = (MapList)select.PortsOut.Values.Single(p => p.ResourceType == typeof(MapList)).GetResource();
+        Assert.Equal([select.ClassPreviewPath(1), select.ClassPreviewPath(3)],
+            selected.Maps.Select(m => m.VisualizationPaths[Map.VisTypes.Projections]));
     }
 
     private string WriteParticles(string name, params int[] classes)
