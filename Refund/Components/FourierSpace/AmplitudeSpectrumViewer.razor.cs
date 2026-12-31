@@ -332,14 +332,14 @@ public partial class AmplitudeSpectrumViewer : IAsyncDisposable
                                             decimal rangeMin, decimal rangeMax)
     {
         var (min, max) = FittedRange(movie.OptionsCTF, movie.CTF.PixelSize, rangeMin, rangeMax);
-        int start = (int)(measured.Length * min);
-        int end = (int)(measured.Length * max);
+        float nyquist = NyquistBins(measured);
+        int start = (int)(nyquist * (float)min);
+        int end = (int)(nyquist * (float)max);
         var experimental = ChartValues(measured);
         var simulated = ChartValues(fitted);
-        int count = (int)(measured.Length * (max - min));
-        var inRange = experimental.Skip(start).Take(count).Concat(simulated.Skip(start).Take(count));
+        var inRange = experimental.Take(end).Skip(start).Concat(simulated.Take(end).Skip(start));
 
-        return new WarpSeriesData((float)movie.OptionsCTF.BinnedPixelSizeMean, start, end,
+        return new WarpSeriesData((float)movie.OptionsCTF.BinnedPixelSizeMean, nyquist, start, end,
                                   inRange.Min() ?? 0, (inRange.Max() ?? 1) * 1.25f,
                                   experimental, simulated, ChartValues(quality),
                                   movie.CTFSpecimenThicknessAngstrom > 0 ? movie.CTFSpecimenThicknessAngstrom : null);
@@ -351,6 +351,12 @@ public partial class AmplitudeSpectrumViewer : IAsyncDisposable
     /// </summary>
     private static (decimal Min, decimal Max) FittedRange(ProcessingOptionsMovieCTF options, decimal pixelSize, decimal rangeMin, decimal rangeMax) =>
         options is { RangeMin: > 0 } fitted && fitted.RangeMax > fitted.RangeMin ? (fitted.RangeMin, fitted.RangeMax) : (pixelSize * 2 / rangeMin, pixelSize * 2 / rangeMax);
+
+    /// <summary>
+    /// Bins from zero frequency to Nyquist. A profile's X is in cycles per pixel, and the profile may end short of Nyquist.
+    /// </summary>
+    internal static float NyquistBins(float2[] profile) =>
+        profile is { Length: > 1 } && profile[1].X > 0 ? 0.5f / profile[1].X : profile?.Length ?? 0;
 
     // JSON nulls keep unsupported frequencies as gaps in Chart.js without rounding the finite samples.
     private static float?[] ChartValues(float2[] curve) =>
@@ -411,6 +417,7 @@ public partial class AmplitudeSpectrumViewer : IAsyncDisposable
 /// This includes experimental, simulated, and fit-quality curves and display range parameters.
 /// </summary>
 /// <param name="BinnedPixelSize">The pixel size after binning, used for Angstrom calculations</param>
+/// <param name="NyquistBins">Bins from zero frequency to Nyquist; the curves may end before it</param>
 /// <param name="MinRange">The minimum index for the fitting range</param>
 /// <param name="MaxRange">The maximum index for the fitting range</param>
 /// <param name="MinNormalized">The minimum normalized value for chart Y-axis scaling</param>
@@ -421,6 +428,7 @@ public partial class AmplitudeSpectrumViewer : IAsyncDisposable
 /// <param name="SpecimenThicknessAngstrom">Estimated sample thickness, when available</param>
 public record WarpSeriesData(
     float BinnedPixelSize,
+    float NyquistBins,
     int MinRange,
     int MaxRange,
     float MinNormalized,

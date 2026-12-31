@@ -74,7 +74,7 @@ export function setupChart(canvas, config) {
                     type: 'linear',
                     display: false,
                     min: 0,
-                    max: config.experimentalValues.length - 1
+                    max: config.nyquistBins
                 },
                 yExperimental: {
                     type: 'linear',
@@ -117,7 +117,7 @@ export function setupChart(canvas, config) {
                 },
                 tooltip: {
                     enabled: false,                 // Use custom tooltip
-                    external: context => handleTooltip(context, tooltip, config.binnedPixelSize)
+                    external: context => handleTooltip(context, tooltip, config.binnedPixelSize, config.nyquistBins)
                 }
             }
         }
@@ -143,13 +143,13 @@ function createDataset(label, data, yAxisID, color) {
     };
 }
 
-function handleTooltip({ chart, tooltip }, element, pixelSize) {
+function handleTooltip({ chart, tooltip }, element, pixelSize, nyquistBins) {
     element.hidden = !tooltip.opacity || !tooltip.dataPoints.length;
     if (element.hidden) return;
 
     const index = tooltip.dataPoints[0].dataIndex;
     const [measured, fitted, quality] = chart.data.datasets;
-    const resolution = 2 * measured.data.length * pixelSize / index;
+    const resolution = 2 * nyquistBins * pixelSize / index;
     element.querySelector('.tooltip-title').textContent = index === 0 ? 'DC' : `${resolution.toFixed(1)} Å`;
 
     // Only format for display. Chart.js defaults to three decimal places, which hides weak peaks.

@@ -144,5 +144,30 @@ public class AmplitudeSpectrumQualityTests : IDisposable
         Assert.Equal(((int)(64 * (2 / 30.0) / 2), (int)(64 * .5 / 2)), (result.MinRange, result.MaxRange));
     }
 
+    // Warp's full spectrum can stop short of Nyquist: the fit band, the axis and the fitted curve follow each bin's frequency.
+    [Fact]
+    public void TiltView_PlacesASpectrumThatStopsShortOfNyquist()
+    {
+        string path = Path.Combine(_root, "short.tomostar");
+        File.WriteAllText(path, "data_\nloop_\n_wrpMovieName #1\n_wrpAngleTilt #2\n_wrpDose #3\na.mrc -30 1\n");
+        var scale = new Cubic1D([new float2(0, 1), new float2(0.5f, 1)]);
+        var series = new TiltSeries(path)
+        {
+            CTF = new CTF { PixelSize = 1, Defocus = 1.5m },
+            OptionsCTF = new ProcessingOptionsMovieCTF { PixelSize = 1, Window = 512, RangeMin = 2 / 8m, RangeMax = 2 / 4m },
+        };
+        series.TiltPS1D.Add(Spectrum()[..20]);
+        series.TiltSimulatedScale.Add(scale);
+        series.SaveMeta();
+
+        var result = AmplitudeSpectrumViewer.GetTiltWarpSeries(new TiltSeries(path), 0, 8, 4);
+        Assert.Equal(32, result.NyquistBins);
+        Assert.Equal((8, 16), (result.MinRange, result.MaxRange));
+        Assert.Equal(20, result.SimulatedValues.Length);
+        var full = Movie.FittedProfile(series.GetTiltCTF(0), Spectrum(), scale);
+        for (int bin = 0; bin < 20; bin++)
+            Assert.Equal(full[bin].Y, result.SimulatedValues[bin]!.Value, 1e-6f);
+    }
+
     public void Dispose() => Directory.Delete(_root, true);
 }
