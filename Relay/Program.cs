@@ -1,11 +1,9 @@
-using Autofac;
 using Autofac.Extensions.DependencyInjection;
 using Blazored.LocalStorage;
 using CommandLine;
 using Microsoft.FluentUI.AspNetCore.Components;
 using Microsoft.IdentityModel.Logging;
 using Refund.Configuration;
-using Refund.Configuration.Constants;
 using Refund.DataModel;
 using Refund.Jobs;
 using Refund.Services;
@@ -17,7 +15,6 @@ using Relay.Services;
 using System.Reflection;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.DataProtection;
-using AuthenticationService = Refund.Services.AuthenticationService;
 using Serilog;
 using System.Runtime.InteropServices;
 
@@ -152,12 +149,11 @@ builder.Services.AddRazorComponents()
 builder.Configuration.AddUserSecrets<Program>();
 
 // Configure Autofac for dependency injection
-builder.Host.ConfigureContainer<ContainerBuilder>(containerBuilder => containerBuilder.RegisterConfigurations());
 builder.Host.UseServiceProviderFactory(new AutofacServiceProviderFactory());
 
-// Load authentication configuration
-var authConfig = builder.Configuration.GetSection(CommonConstants.Authentication)
-                        .LoadAuthenticationConfiguration();
+// Single sign-on, when relay.json's "Sso" section names a provider
+var ssoConfig = SsoConfiguration.Load(builder.Configuration);
+builder.Services.AddSingleton(ssoConfig);
 
 // Add FluentUI components
 builder.Services.AddFluentUIComponents(options =>
@@ -180,17 +176,13 @@ builder.Services.AddScoped<Microsoft.FluentUI.AspNetCore.Components.INotificatio
 // RelaySession maintains the current user's navigation state
 builder.Services.AddScoped<RelaySession>();
 
-// Authentication service for login/logout functionality
-builder.Services.AddScoped<AuthenticationService>();
-
-// Add data protection and secure storage.
+// Add data protection.
 // Keys are persisted to disk so auth cookies survive restarts and redeployments.
 // The path is configurable via relay.json ("Relay": { "DataProtectionKeysPath": "..." });
 // it defaults to a "keys" directory next to the other relay data files.
 builder.Services.AddDataProtection()
        .PersistKeysToFileSystem(new DirectoryInfo(relayOptions.DataProtectionKeysPath))
        .SetApplicationName("relay");
-builder.Services.AddSingleton<MemorySecureStorage>();
 
 // UI state management services
 builder.Services.AddScoped<CardSelectionService>();        // Manages selection state in list screens
@@ -215,9 +207,10 @@ builder.Services.AddSingleton<Refund.Components.Jobs.IJobPreviewRenderer, JobCar
 builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
        .AddCookie(options =>
        {
-           options.ExpireTimeSpan = TimeSpan.FromDays(30);
+           options.ExpireTimeSpan = RelayAuthentication.SessionLifetime;
            options.SlidingExpiration = true;
        })
+       .AddRelaySso(ssoConfig)
        .AddScheme<Microsoft.AspNetCore.Authentication.AuthenticationSchemeOptions, Relay.Services.PatAuthenticationHandler>(
            Relay.Services.PatAuthenticationHandler.SchemeName, null);
 
@@ -279,7 +272,6 @@ app.Use(async (context, next) =>
         && !path.StartsWithSegments("/process-login")
         && !path.StartsWithSegments("/register")
         && !path.StartsWithSegments("/start-sso")
-        && !path.StartsWithSegments("/sso-callback")
         && !path.StartsWithSegments("/process-logout")
         && !path.StartsWithSegments("/_blazor")
         && !path.StartsWithSegments("/_framework")

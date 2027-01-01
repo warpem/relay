@@ -56,24 +56,19 @@ Relay loads configuration from two sources:
 
 ### Authentication
 
-Relay supports two authentication modes:
-
-- **`native`** (default) — built-in username/password authentication, no external dependencies
-- **`sso`** — OpenID Connect single sign-on with an external identity provider
-
-To enable SSO, add to your `relay.json`:
+Relay keeps its own user accounts unless `relay.json` names an OpenID Connect provider for single sign-on:
 
 ```json
 {
-  "Authentication": {
-    "AuthenticationType": "sso"
-  },
-  "AuthService": {
-    "Authority": "https://your-idp.example.com",
-    "ClientId": "your-client-id"
+  "Sso": {
+    "Authority": "https://sso.example.org/realms/cryoem",
+    "ClientId": "relay"
   }
 }
 ```
+
+`Authority` is the provider's issuer URL. Register Relay there as a public client with the redirect URI
+`https://<relay address>/sso-callback`.
 
 ## Run
 

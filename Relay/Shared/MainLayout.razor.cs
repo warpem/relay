@@ -96,9 +96,9 @@ public partial class MainLayout
                 if (user != null)
                     await Session.SetAuthenticated(true, user);
             }
-            else
+            else if (NavigationManager.ToBaseRelativePath(NavigationManager.Uri).Split('?', '#')[0] != "login")
             {
-                // Redirect to login if not authenticated
+                // Redirect to login if not authenticated. The login page itself keeps its query (?error=sso).
                 NavigationManager.NavigateTo("/login");
             }
 

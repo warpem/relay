@@ -2,8 +2,6 @@ using Blazored.LocalStorage;
 using Microsoft.AspNetCore.Components;
 using Microsoft.FluentUI.AspNetCore.Components;
 using Refund.Components.FileBrowser;
-using Refund.Configuration.Constants;
-using Refund.Configuration;
 using Refund.Services.Core.Session;
 using Relay.Services;
 
@@ -26,13 +24,6 @@ public partial class LeftBar : ComponentBase, IDisposable
     private string _lastBrowsedFolder;
 
     private const string LastBrowsedFolderKey = "fileBrowser.lastFolder";
-
-    /// <summary>
-    /// Authentication configuration that determines the authentication type 
-    /// (Native or SSO) used by the application.
-    /// </summary>
-    [Inject]
-    private AuthenticationConfiguration AuthenticationConfiguration { get; set; }
 
     /// <summary>
     /// HTTP client for making requests to the server.
@@ -197,18 +188,6 @@ public partial class LeftBar : ComponentBase, IDisposable
 
     /// <summary>
     /// Logs the user out of the application.
-    /// Handles both native authentication and SSO authentication types by
-    /// redirecting to the appropriate logout endpoint.
     /// </summary>
-    private async Task Logout()
-    {
-        if (AuthenticationConfiguration.AuthenticationType == AuthenticationConfigurationConstants.AuthenticationTypeNative)
-        {
-            Navigation.NavigateTo("/process-logout", forceLoad: true);
-        }
-        if (AuthenticationConfiguration.AuthenticationType == AuthenticationConfigurationConstants.AuthenticationTypeSSO)
-        {
-            Navigation.NavigateTo("/process-logout", forceLoad: true);
-        }
-    }
+    private void Logout() => Navigation.NavigateTo("/process-logout", forceLoad: true);
 }

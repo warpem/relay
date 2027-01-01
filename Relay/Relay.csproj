@@ -26,7 +26,6 @@
     <PackageReference Include="Microsoft.FluentUI.AspNetCore.Components.Emoji" Version="5.0.1" />
     <PackageReference Include="Microsoft.FluentUI.AspNetCore.Components.Icons" Version="5.0.1" />
     <PackageReference Include="Microsoft.AspNetCore.Mvc.Razor.RuntimeCompilation" Version="10.0.*" />
-	<PackageReference Include="Microsoft.Authentication.WebAssembly.Msal" Version="10.0.*" />
 	<PackageReference Include="Microsoft.AspNetCore.Authentication.OpenIdConnect" Version="10.0.*" />
 	<PackageReference Include="ModelContextProtocol.AspNetCore" Version="1.4.0" />
 	<PackageReference Include="Serilog.AspNetCore" Version="10.0.*" />

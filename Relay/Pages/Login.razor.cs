@@ -3,7 +3,7 @@ using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.Extensions.Logging;
 using Microsoft.FluentUI.AspNetCore.Components;
-using Refund.Configuration;
+using Relay.Services;
 using Refund.Services.Core.DataManager;
 using Microsoft.AspNetCore.Http;
 using Microsoft.JSInterop;
@@ -18,10 +18,16 @@ namespace Relay.Pages;
 public partial class Login : IAsyncDisposable
 {
     /// <summary>
-    /// Authentication configuration that determines the authentication type and behavior.
+    /// Single sign-on settings; with SSO, the page offers only sign-in through the provider.
     /// </summary>
     [Inject]
-    public AuthenticationConfiguration AuthConfig { get; set; }
+    public SsoConfiguration Sso { get; set; }
+
+    /// <summary>
+    /// Set to "sso" when a sign-in through the provider failed.
+    /// </summary>
+    [SupplyParameterFromQuery(Name = "error")]
+    public string? Error { get; set; }
     
     /// <summary>
     /// Navigation manager for handling client-side navigation and redirects after authentication.

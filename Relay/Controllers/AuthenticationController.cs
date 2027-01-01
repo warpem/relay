@@ -1,60 +1,40 @@
-﻿using System.Security.Claims;
-using Microsoft.AspNetCore.Authentication;
+﻿using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Mvc;
-using Refund.Configuration;
 using Refund.DataModel;
 using Refund.Services;
 using Refund.Services.Core.DataManager;
 using Relay.Pages;
-using AuthenticationService = Refund.Services.AuthenticationService;
+using Relay.Services;
 
 namespace Relay.Controllers;
 
 /// <summary>
 /// Controller handling all authentication-related HTTP endpoints including login, logout,
-/// single sign-on (SSO), and user registration.
+/// single sign-on (SSO), and user registration. The SSO callback itself is handled by the
+/// OpenID Connect scheme that <see cref="RelayAuthentication.AddRelaySso"/> registers.
 /// </summary>
 public class AuthenticationController : ControllerBase
 {
-    private readonly AuthenticationConfiguration authenticationConfiguration;
-    private readonly AuthServiceConfiguration authServiceConfiguration;
-    private readonly AuthenticationService authenticationService;
+    private readonly SsoConfiguration sso;
     private readonly IHttpContextAccessor httpContextAccessor;
     private readonly DataManager dataManager;
     private readonly SecurityTokenService tokenService;
-    private readonly ILogger<AuthenticationController> _logger;
 
     /// <summary>
     /// Gets the current HTTP context from the accessor.
     /// </summary>
     private HttpContext httpContext => httpContextAccessor.HttpContext;
 
-    /// <summary>
-    /// Initializes a new instance of the <see cref="AuthenticationController"/> class.
-    /// </summary>
-    /// <param name="authenticationConfiguration">Configuration for authentication methods</param>
-    /// <param name="authServiceConfiguration">Configuration for the SSO authentication service</param>
-    /// <param name="authenticationService">Service that handles authentication logic</param>
-    /// <param name="httpContextAccessor">Accessor for HTTP context</param>
-    /// <param name="dataManager">Data manager for user operations</param>
-    /// <param name="tokenService">Service for managing security tokens</param>
-    /// <param name="logger">Logger for authentication events</param>
-    public AuthenticationController(AuthenticationConfiguration authenticationConfiguration,
-                                    AuthServiceConfiguration authServiceConfiguration,
-                                    AuthenticationService authenticationService,
+    public AuthenticationController(SsoConfiguration sso,
                                     IHttpContextAccessor httpContextAccessor,
                                     DataManager dataManager,
-                                    SecurityTokenService tokenService,
-                                    ILogger<AuthenticationController> logger)
+                                    SecurityTokenService tokenService)
     {
-        this.authenticationConfiguration = authenticationConfiguration;
-        this.authServiceConfiguration = authServiceConfiguration;
-        this.authenticationService = authenticationService;
+        this.sso = sso;
         this.httpContextAccessor = httpContextAccessor;
         this.dataManager = dataManager;
         this.tokenService = tokenService;
-        _logger = logger;
     }
 
     /// <summary>
@@ -72,100 +52,48 @@ public class AuthenticationController : ControllerBase
         if (user == null || !Refund.DataModel.User.VerifyPassword(request.Password, user.PasswordHash))
             return Unauthorized();
 
-        var claims = new List<Claim> { new Claim(ClaimTypes.Name, user.Username) };
-        var identity = new ClaimsIdentity(claims, CookieAuthenticationDefaults.AuthenticationScheme);
-        var principal = new ClaimsPrincipal(identity);
-
         var props = new AuthenticationProperties
         {
             IsPersistent = request.RememberMe,
-            ExpiresUtc = DateTime.UtcNow.AddDays(30),
+            ExpiresUtc = DateTimeOffset.UtcNow.Add(RelayAuthentication.SessionLifetime),
         };
 
-        await httpContext.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme, principal, props);
+        await httpContext.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme,
+                                      RelayAuthentication.CreatePrincipal(user.Username), props);
 
         return Ok(new { success = true });
     }
 
     /// <summary>
-    /// Initiates the SSO authentication flow by redirecting to the identity provider's authorization endpoint.
-    /// Uses PKCE (Proof Key for Code Exchange) to ensure secure authorization code flow.
+    /// Sends the browser to the identity provider. It returns to the SSO callback, which signs the user in.
     /// </summary>
-    /// <returns>Redirect to the SSO provider's authorization endpoint</returns>
     [HttpGet]
     [Route("/start-sso")]
-    public IActionResult StartSso()
+    public async Task<IActionResult> StartSso()
     {
-        var baseUri = $"{httpContext.Request.Scheme}://{httpContext.Request.Host}{httpContext.Request.PathBase}/";
-
-        var ssoUrl = authenticationService.BuildAuthorizationUrlAndPkce(baseUri);
-
-        return Redirect(ssoUrl);
+        if (!sso.Enabled)
+            return Redirect("/login");
+        if (await RelayAuthentication.ProviderConfiguration(httpContext) == null)
+            return Redirect("/login?error=sso");
+        return Challenge(new AuthenticationProperties { RedirectUri = "/" }, RelayAuthentication.SsoScheme);
     }
 
     /// <summary>
-    /// Handles the callback from the SSO provider after user authentication.
-    /// Exchanges the authorization code for an access token and user information.
+    /// Ends the Relay session. With SSO, also ends the provider session when the provider supports it.
     /// </summary>
-    /// <param name="code">The authorization code returned by the SSO provider</param>
-    /// <returns>Redirect to the home page if successful, or to the login page with error if failed</returns>
-    [HttpGet]
-    [Route("/sso-callback")]
-    public async Task<IActionResult> SsoCallback(string code)
-    {
-        try
-        {
-            var baseUri = $"{httpContext.Request.Scheme}://{httpContext.Request.Host}{httpContext.Request.PathBase}/";
-
-            var user = await authenticationService.ExchangeCodeForUser(code, baseUri);
-
-            var claims = new List<Claim> { new Claim(ClaimTypes.Name, user.Username) };
-            var identity = new ClaimsIdentity(claims, CookieAuthenticationDefaults.AuthenticationScheme);
-            var principal = new ClaimsPrincipal(identity);
-            var props = new AuthenticationProperties
-            {
-                IsPersistent = false,
-                ExpiresUtc = DateTime.UtcNow.AddDays(30)
-            };
-            await httpContext.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme, principal, props);
-
-            return Redirect("/");
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "SSO callback failed");
-            return Redirect("/login?error=1");
-        }
-    }
-
-    /// <summary>
-    /// Processes a logout request, signing the user out of the application.
-    /// For SSO authentication, also redirects to the identity provider's logout endpoint.
-    /// </summary>
-    /// <param name="code">Optional authorization code (not used in current implementation)</param>
-    /// <returns>Redirect to the SSO provider's logout endpoint or login page</returns>
     [HttpGet]
     [Route("/process-logout")]
-    public async Task<IActionResult> ProcessLogout(string code)
+    public async Task<IActionResult> ProcessLogout()
     {
         await httpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
 
-        if (authenticationConfiguration.AuthenticationType == "sso")
-        {
-            var baseUri = $"{httpContext.Request.Scheme}://{httpContext.Request.Host}{httpContext.Request.PathBase}/";
+        // Cognito's discovery document, for one, has no end-session endpoint; then only the Relay session ends.
+        if (sso.Enabled && !string.IsNullOrEmpty((await RelayAuthentication.ProviderConfiguration(httpContext))?.EndSessionEndpoint))
+            return SignOut(RelayAuthentication.SsoScheme);
 
-            var logoutUrl = $"{authServiceConfiguration.LogoutEndpoint}" +
-                            $"?client_id={authServiceConfiguration.ClientId}" +
-                            $"&{authServiceConfiguration.LogoutRedirectParameter}={Uri.EscapeDataString(baseUri)}";
-            
-            return Redirect(logoutUrl);
-        }
-        else
-        {
-            return Redirect("/login");
-        }
+        return Redirect("/login");
     }
-    
+
     /// <summary>
     /// Processes a user registration request, creating a new user if all validations pass.
     /// Requires a valid security token that is consumed when used (can only be used once).

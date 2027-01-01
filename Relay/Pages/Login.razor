@@ -1,17 +1,22 @@
 @page "/login"
 
-@using Refund.Configuration.Constants
-@using Refund.Configuration
 
 <div class="login-container">
     @* Filled by Login.razor.js with a randomly chosen animated background (wwwroot/login-bg). *@
     <div class="login-bg" aria-hidden="true"></div>
 
-    @if (AuthConfig.AuthenticationType == AuthenticationConfigurationConstants.AuthenticationTypeSSO)
+    @if (Sso.Enabled)
     {
         <div class="sso-card">
             <h2>Relay nice to see you!</h2>
-            
+
+            @if (Error == "sso")
+            {
+                <FluentMessageBar Intent="MessageBarIntent.Error" Title="Sign in failed" Style="margin-bottom: 1rem;">
+                    Relay's log has the reason.
+                </FluentMessageBar>
+            }
+
             <FluentButton Appearance="ButtonAppearance.Primary"
                           OnClick="@(() => NavigationManager.NavigateTo("/start-sso", forceLoad: true))">
                 Sign in via SSO

@@ -93,9 +93,9 @@ Relay is a platform for cryo-EM data processing workflows with these key compone
 - Handles navigation between different parts of the application
 - Use `NavigateToAsync()` to change context
 
-#### Authentication (`/Refund/Services/AuthenticationService.cs`)
-- Handles user login, SSO, and token management
-- Uses PKCE for secure OAuth flows
+#### Authentication (`/Relay/Services/RelayAuthentication.cs`, `/Relay/Controllers/AuthenticationController.cs`)
+- Native accounts sign in with passwords; SSO uses ASP.NET's OpenID Connect handler (code flow, PKCE, discovery)
+- `SsoConfiguration` reads relay.json's `Sso` section (`Authority`, `ClientId`, `Scopes`)
 
 ### Job Queue System
 
