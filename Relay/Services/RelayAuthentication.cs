@@ -79,8 +79,11 @@ public static class RelayAuthentication
             options.Events.OnRedirectToIdentityProviderForSignOut = context =>
             {
                 // Relay keeps no ID token to send as id_token_hint, so the provider identifies Relay by its client ID.
+                // Cognito's end-session endpoint ignores post_logout_redirect_uri and returns to logout_uri instead.
+                var baseUri = BaseUri(context.Request);
                 context.ProtocolMessage.ClientId = sso.ClientId;
-                context.ProtocolMessage.PostLogoutRedirectUri = BaseUri(context.Request);
+                context.ProtocolMessage.PostLogoutRedirectUri = baseUri;
+                context.ProtocolMessage.SetParameter("logout_uri", baseUri);
                 return Task.CompletedTask;
             };
         });

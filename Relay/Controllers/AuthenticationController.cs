@@ -87,7 +87,7 @@ public class AuthenticationController : ControllerBase
     {
         await httpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
 
-        // Cognito's discovery document, for one, has no end-session endpoint; then only the Relay session ends.
+        // Without an end-session endpoint in the provider's discovery document, only the Relay session ends.
         if (sso.Enabled && !string.IsNullOrEmpty((await RelayAuthentication.ProviderConfiguration(httpContext))?.EndSessionEndpoint))
             return SignOut(RelayAuthentication.SsoScheme);
 

@@ -141,6 +141,7 @@ public class SsoTests
         var query = QueryHelpers.ParseQuery(location.Query);
         Assert.Equal(FakeProvider.ClientId, query["client_id"]);
         Assert.Equal("http://relay.test/", query["post_logout_redirect_uri"]);
+        Assert.Equal("http://relay.test/", query["logout_uri"]);
 
         Assert.Equal("", (await browser.FollowAsync("http://relay.test/")).Body);
     }
@@ -148,7 +149,7 @@ public class SsoTests
     [Fact]
     public async Task SigningOutWithoutAnEndSessionEndpointEndsOnlyTheRelaySession()
     {
-        // Cognito's discovery document lists no end-session endpoint, and its ID tokens name the user in cognito:username.
+        // Some providers publish no end-session endpoint. Cognito's ID tokens name the user in cognito:username.
         await using var h = await Harness.StartAsync(publishEndSession: false);
 
         h.Provider.NextUser = User("0f1e2d3c", ("cognito:username", "carol"));
