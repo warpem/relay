@@ -168,3 +168,11 @@ def test_the_backup_holds_the_state_files_wherever_relay_json_puts_them(tmp_path
     assert sorted(p.name for p in backup.iterdir()) == [
         "keys", "queues.relay", "queues.relay.executions", "relay.json", "users.relay"]
     assert (backup / "keys" / "key-1.xml").read_text() == "key"
+
+
+def test_the_version_stays_on_one_line(monkeypatch, capsys):
+    from relay_em import cli
+    monkeypatch.setattr(cli, "version_text", lambda: "relay-em 0.1.0.dev501+g78161a4; built against Warp " + "2.0.0.dev41+75.g1db03bf54fcf")
+    with pytest.raises(SystemExit):
+        cli.parser().parse_args(["--version"])
+    assert capsys.readouterr().out.count("\n") == 1

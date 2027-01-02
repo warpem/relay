@@ -3,6 +3,7 @@
 import os
 import re
 import signal
+import socket
 import subprocess
 import time
 from pathlib import Path
@@ -14,6 +15,7 @@ from relay_em.app import app_dir, relay_environment
 READY_MESSAGE = "Relay is ready"
 SETUP_FILE = "setup-url"
 LISTENING = re.compile(r"Now listening on: (\S+)")
+WILDCARD_HOST = re.compile(r"(?<=://)(0\.0\.0\.0|\[::\]|\*|\+)(?=:)")
 
 
 def log_path(home: Path) -> Path:
@@ -66,7 +68,8 @@ def start(home: Path, port: int | None = None, extra: list[str] = (), timeout: f
     while time.monotonic() < deadline:
         text = _read_from(log, offset)
         if READY_MESSAGE in text:
-            addresses = LISTENING.findall(text)
+            # Relay listening on every interface is reached through this machine's name.
+            addresses = [WILDCARD_HOST.sub(socket.getfqdn(), a) for a in LISTENING.findall(text)]
             print(f"Relay is running (PID {process.pid})" + (f" at {', '.join(addresses)}" if addresses else "") + ".")
             setup = home / SETUP_FILE
             if setup.is_file():

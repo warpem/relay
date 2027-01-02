@@ -1,4 +1,5 @@
 import os
+import socket
 
 import pytest
 
@@ -6,11 +7,12 @@ from relay_em import ManagerError, pidfile, process
 
 
 def test_start_waits_until_ready_and_stop_ends_it(installation, monkeypatch, capsys):
+    monkeypatch.setattr(socket, "getfqdn", lambda: "relay.test")
     monkeypatch.setenv("FAKE_SETUP", "http://relay.test:5001/login?token=abc123")
 
     process.start(installation, port=5002, timeout=20)
     output = capsys.readouterr().out
-    assert "Relay is running" in output and "http://0.0.0.0:5001" in output
+    assert "Relay is running" in output and "http://relay.test:5001" in output
     assert "http://relay.test:5001/login?token=abc123" in output
 
     record = pidfile.read(installation)

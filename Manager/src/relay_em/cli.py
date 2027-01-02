@@ -28,7 +28,8 @@ def parser() -> argparse.ArgumentParser:
     home = argparse.ArgumentParser(add_help=False)
     home.add_argument("--home", help=f"Relay's folder for relay.json, state and logs (default: $RELAY_HOME or {DEFAULT_HOME})")
 
-    main = argparse.ArgumentParser(prog="relay", description="Set up, start, stop and update Relay.")
+    main = argparse.ArgumentParser(prog="relay", description="Set up, start, stop and update Relay.",
+                                   formatter_class=argparse.RawDescriptionHelpFormatter)  # keeps --version on one line
     main.add_argument("--version", action="version", version=version_text())
     commands = main.add_subparsers(dest="command", required=True, metavar="command")
 
