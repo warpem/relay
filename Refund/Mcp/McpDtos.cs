@@ -3,7 +3,7 @@ namespace Refund.Mcp;
 /// <summary>Serializable shapes returned by the read-only MCP tools.</summary>
 public record ProjectDto(int Id, string Alias, string Role, string? Emoji, string? Notes);
 public record SpaceDto(int Id, string Alias, string? Emoji, string? Notes);
-public record JobDto(int Id, string Alias, string TypeName, string Status);
+public record JobDto(int Id, string Alias, string TypeName, string Status, string? Notes = null);
 
 /// <summary>A job's configured value for one parameter.</summary>
 public record JobParamDto(string Name, object? Value, bool Advanced);
@@ -26,7 +26,8 @@ public record JobDetailDto(
     IReadOnlyList<JobPortDto> Inputs,
     IReadOnlyList<JobPortDto> Outputs,
     JobPoolDto? Pool = null,
-    JobRemovalDto? Removal = null);
+    JobRemovalDto? Removal = null,
+    string? Notes = null);
 
 /// <summary>A clear or delete of the job's files in progress: its phase, and the files deleted of those counted (Total is
 /// null while the phase has no count).</summary>

@@ -36,7 +36,8 @@ public static class RelayMcpProjections
             string.IsNullOrEmpty(v.Notes) ? null : v.Notes);
 
     public static JobDto ToDto(ReadOnlyJob j) =>
-        new(j.Id, j.AliasOrId, j.TypeName, j.Status.ToString());
+        new(j.Id, j.AliasOrId, j.TypeName, j.Status.ToString(),
+            string.IsNullOrEmpty(j.Notes) ? null : j.Notes);
 
     public static JobDetailDto ToDetailDto(ReadOnlyJob j)
     {
@@ -80,7 +81,8 @@ public static class RelayMcpProjections
         return new JobDetailDto(
             j.Id, j.AliasOrId, j.TypeName, j.TypeGuid, j.Status.ToString(),
             parameters, inputs, outputs, ToPoolDto(j),
-            j.Removal is { } removal ? new JobRemovalDto(removal.Phase, removal.Done, removal.Total) : null);
+            j.Removal is { } removal ? new JobRemovalDto(removal.Phase, removal.Done, removal.Total) : null,
+            string.IsNullOrEmpty(j.Notes) ? null : j.Notes);
     }
 
     public static JobPoolDto? ToPoolDto(ReadOnlyJob job) =>

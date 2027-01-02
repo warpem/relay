@@ -169,6 +169,13 @@ names the worker group to resize and may be omitted for a job with one. The `Poo
 `get_job` reports `DesiredSize`, `Running`, `Pending`, `Stopping`, `Submitted`, and `CanResize` summed
 over the job's worker groups, and lists each group with its `Name` and `MinimumSize` in `Groups`.
 
+### Labelling jobs over MCP
+
+`update_job_info(projectId, spaceId, jobId, alias?, notes?)` sets a job's alias and notes, for example to
+describe what each arm of an A/B comparison changes. An omitted field is left alone and an empty string
+clears it. Notes are replaced, not appended. `list_jobs` and `get_job` return `Notes` when set. It needs
+`EditRun` access and also works on running jobs, since it never touches execution.
+
 ### Submission script template
 
 The script template is a shell script submitted to your scheduler for each job. It uses `{{ variable }}` placeholders that Relay fills in at submission time:

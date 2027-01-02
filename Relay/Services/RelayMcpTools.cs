@@ -440,6 +440,28 @@ public class RelayMcpTools(IHttpContextAccessor contextAccessor, DataManager dat
         return new OkDto(true);
     }
 
+    [McpServerTool(Name = "update_job_info"), Description("Set a job's alias (display name) and/or notes, e.g. to record what an A/B test arm changes. Omit a field to leave it unchanged; pass an empty string to clear it. Notes replace the existing text, so read them with get_job and append when preserving earlier content. Works on running and queued jobs; it does not affect execution.")]
+    public async Task<OkDto> UpdateJobInfo(
+        [Description("The project id.")] int projectId,
+        [Description("The space id.")] int spaceId,
+        [Description("The job id.")] int jobId,
+        [Description("New alias, or empty to clear. Omit to keep the current one.")] string? alias = null,
+        [Description("New notes, or empty to clear. Omit to keep the current ones.")] string? notes = null)
+    {
+        var user = CurrentUser();
+        Require(PermTier.Job, AccessLevel.EditRun);
+        if (alias == null && notes == null) throw new McpException("Provide alias and/or notes.");
+        var job = dataManager.GetUserProjects(user).FirstOrDefault(p => p.Id == projectId)?.FindSpace(spaceId)?.FindJob(jobId);
+        if (job == null) throw new McpException($"Job {jobId} not found.");
+
+        await Invoke(() => dataManager.UpdateJob(user, job, j =>
+        {
+            if (alias != null) j.Alias = alias.Trim();
+            if (notes != null) j.Notes = notes;
+        }));
+        return new OkDto(true);
+    }
+
     [McpServerTool(Name = "resize_job_pool"), Description("Set the worker count of one worker group of a running pooled job. A group's count cannot go below its minimum: at least 1 for a job's first group, while later groups declare their own, which may be 0 (get_job's Pool.Groups lists each group's MinimumSize). Excess workers are canceled immediately, without waiting for their tasks to finish. Changes only the current run; a target above the group's highest so far adds that many workers' share of the group's submission limit; shrinking and growing back adds none. Use get_job to inspect the current pool.")]
     public async Task<OkDto> ResizeJobPool(
         [Description("The project id.")] int projectId,
