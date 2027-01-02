@@ -89,3 +89,41 @@
     font-size: 0.8rem;
     margin-top: 0.25rem;
 }
+
+/* Native sign-in inputs (see Login.razor), styled like Fluent's outline text inputs. */
+.native-field {
+    display: flex;
+    flex-direction: column;
+    gap: var(--spacingVerticalXXS, 2px);
+}
+
+.native-field label {
+    font-family: var(--fontFamilyBase);
+    font-size: var(--fontSizeBase300);
+    line-height: var(--lineHeightBase300);
+    color: var(--colorNeutralForeground1);
+}
+
+.native-field input {
+    box-sizing: border-box;
+    width: 100%;
+    height: 32px;
+    padding: 0 var(--spacingHorizontalMNudge, 10px);
+    font-family: var(--fontFamilyBase);
+    font-size: var(--fontSizeBase300);
+    color: var(--colorNeutralForeground1);
+    background-color: var(--colorNeutralBackground1);
+    border: var(--strokeWidthThin, 1px) solid var(--colorNeutralStroke1);
+    border-bottom-color: var(--colorNeutralStrokeAccessible);
+    border-radius: var(--borderRadiusMedium, 4px);
+    outline: none;
+}
+
+.native-field input:hover {
+    border-color: var(--colorNeutralStroke1Hover);
+    border-bottom-color: var(--colorNeutralStrokeAccessibleHover);
+}
+
+.native-field input:focus {
+    border-bottom: 2px solid var(--colorCompoundBrandStroke);
+}
