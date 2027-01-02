@@ -112,37 +112,10 @@ public partial class BeamClass3DExpandedView
             if (_job == null || !CanExport)
                 return;
 
-            // Create a Class3DSelect job with the selected classes
-            var select3d = new Class3DSelect.Class3DSelect
-            {
-                // Convert 0-based UI indices to 1-based RELION class numbers
-                SelectedClasses = _selectedClasses.Select(i => i + 1).Order().ToArray(),
-                SelectedIteration = _expandedViewService.CurrentVisIteration
-            };
-
-            // Get the current view
-            var view = _session.View;
-            if (view == null)
-                throw new Exception("Current view not found");
-
-            // Create the selection job
-            var createdJob = await _dataManager.CreateJob(_session.User, view, select3d.TypeGuid, select3d);
-            if (createdJob == null)
-                throw new Exception("Failed to create selection job");
-
-            // Connect the input ports from this job to the new selection job
-            await _dataManager.CreateEdge(_job.Space,
-                                          _job.PortsOut["Reference"],
-                                          createdJob.PortsIn[Class3DSelect.Class3DSelect.PortInMaps]);
-            await _dataManager.CreateEdge(_job.Space,
-                                          _job.PortsOut["Particles"],
-                                          createdJob.PortsIn[Class3DSelect.Class3DSelect.PortInParticles]);
-
-            if (_job.IsTiltSeries)
-                await _dataManager.CreateEdge(_job.Space, _job.PortsOut["TiltSeries"], createdJob.PortsIn["TiltSeries"]);
-
-            // Queue the job for execution
-            await _dataManager.QueueLocalJob(_session.User, createdJob);
+            await _dataManager.CreateClass3DSelection(_session.User, _job,
+                                                      // 0-based UI indices to 1-based RELION class numbers
+                                                      _selectedClasses.Select(i => i + 1).ToArray(),
+                                                      _expandedViewService.CurrentVisIteration, _session.View);
 
             // Show success notification and clear selections
             _ = _toastService.ShowSuccessToastAsync($"Created selection from {_job.QualifiedName}");

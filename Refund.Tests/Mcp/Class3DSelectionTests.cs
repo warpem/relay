@@ -5,6 +5,7 @@ using Refund.DataModel.ReadOnly;
 using Refund.Jobs.Common.Notes.Note;
 using Refund.Jobs.Refinement.Classes3D.Class3D;
 using Refund.Jobs.Refinement.Classes3D.Class3DSelect;
+using Refund.Jobs.Refinement.InitialModel.BeamInit3D;
 using Refund.Services.Core.DataManager;
 using Refund.Services.Core.Repositories;
 using Select = Refund.Jobs.Refinement.Classes3D.Class3DSelect.Class3DSelect;
@@ -90,6 +91,28 @@ public sealed class Class3DSelectionTests : IAsyncLifetime
         Assert.Contains("Class 5 does not exist", ex.Message);
         await Assert.ThrowsAsync<InvalidOperationException>(() => _manager.CreateClass3DSelection(_user, source, [0]));
         await Assert.ThrowsAsync<InvalidOperationException>(() => _manager.CreateClass3DSelection(_user, source, []));
+        Assert.Single(CurrentSpace.Jobs);
+    }
+
+    [Fact]
+    public async Task RejectsBeamInitialModelsWithoutParticleAssignment()
+    {
+        var template = new BeamInit3D();
+        int final = template.IterationForUpdate(template.Updates);
+        var job = await _manager.CreateJob(_user, _view, template.TypeGuid, template);
+        await _manager.UpdateJob(_user, job, j =>
+        {
+            var beam = (BeamInit3D)j;
+            beam.Status = JobStatus.Finished;
+            beam.FinalOutputsAvailable = true;
+            beam.ParticleAssignmentAvailable = false;
+            beam.VisAvailableIteration = final;
+            beam.LogsAvailableIteration = final;
+        });
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _manager.CreateClass3DSelection(_user, CurrentSpace.FindJob(job.Id)!, [1], final));
+        Assert.Contains("Assign particles", ex.Message);
         Assert.Single(CurrentSpace.Jobs);
     }
 

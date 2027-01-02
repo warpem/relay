@@ -1,6 +1,7 @@
 using Refund.DataModel;
 using Refund.DataModel.ReadOnly;
 using Refund.JobResources;
+using Refund.Mcp;
 using Refund.Jobs.Refinement.Classes3D.BeamClass3D;
 using Refund.Jobs.Refinement.Classes3D.Class3D;
 using Refund.Jobs.Refinement.InitialModel.BeamInit3D;
@@ -64,14 +65,15 @@ public partial class DataManager
                         $"Job {source.Id} is a {job.TypeName} job; classes can only be selected from 3D classification and initial-model jobs.");
             }
 
-            iter = iteration ?? RelayResultIteration(job);
+            iter = RelayMcpProjections.ResolveResultIteration(iteration, job.LogsAvailableIteration, job.HasResultFilesForIteration);
             if (iter < 0 || !job.HasResultFilesForIteration(iter))
                 throw new InvalidOperationException(job.HasBeenCleaned
                                                         ? $"Iteration {iter}'s result files were removed when the job's intermediate files were cleaned."
                                                         : "The job has no results to select classes from yet.");
-            if (job is BeamInit3D beamInit && !beamInit.IsFinalUpdate(iter))
-                throw new InvalidOperationException(
-                    $"Only the final iteration of an initial-model job can be selected from; iteration {iter} is not final.");
+            if (job is BeamInit3D beamInit && !beamInit.HasParticleAssignment(iter))
+                throw new InvalidOperationException(beamInit.IsFinalUpdate(iter)
+                                                        ? "Class selection needs a run with Assign particles."
+                                                        : $"Only the final iteration of an initial-model job can be selected from; iteration {iter} is not final.");
 
             if (job.PortsOut[mapsPort].GetResource(iter) is not MapList maps)
                 throw new InvalidOperationException($"Iteration {iter} has no classes.");
@@ -117,13 +119,5 @@ public partial class DataManager
         }
 
         return created;
-    }
-
-    private static int RelayResultIteration(Job job)
-    {
-        for (int i = job.LogsAvailableIteration; i >= 0; i--)
-            if (job.HasResultFilesForIteration(i))
-                return i;
-        return -1;
     }
 }

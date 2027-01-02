@@ -628,7 +628,7 @@ public class RelayMcpTools(IHttpContextAccessor contextAccessor, DataManager dat
         [Description("The space id.")] int spaceId,
         [Description("The id of the 3D classification or initial-model job.")] int jobId,
         [Description("1-based class numbers to select, as numbered in the job's results (list_job_results shows 'Class N: ...'), as a comma-separated list and/or ranges: \"2\", \"1,3\" or \"2-4\". An initial model with a single class is \"1\".")] string classes,
-        [Description("Optional iteration to select from; omit for the latest iteration with results. Initial-model Beam jobs only allow their final iteration.")] int? iteration = null,
+        [Description("Optional iteration to select from; omit for the latest iteration with results. Beam initial-model jobs only allow their final iteration, and only from a run with Assign particles.")] int? iteration = null,
         [Description("Optional view id (from list_views); omit for the first view that shows the job.")] int? viewId = null)
     {
         var user = CurrentUser();

@@ -3,9 +3,6 @@ using Microsoft.AspNetCore.Components;
 using Microsoft.FluentUI.AspNetCore.Components;
 using Refund.DataModel.ReadOnly;
 using Refund.Jobs.Refinement.Classes3D.Class3D;
-// Class3DSelect now lives in a sibling namespace (Refinement.Classes3D) rather than a
-// shared parent; this alias keeps the existing Class3DSelect.Class3DSelect references valid.
-using Class3DSelect = Refund.Jobs.Refinement.Classes3D.Class3DSelect;
 using Refund.Services;
 using Refund.Services.Core.DataManager;
 using Refund.Services.Core.Session;
@@ -178,22 +175,8 @@ public partial class InitialReferenceExpandedView
     private bool IterationCleaned => _job is { HasBeenCleaned: true } && !_job.HasResultFilesForIteration(_expandedViewService.CurrentVisIteration);
 
     /// <summary>
-    /// Creates a new Class3DSelect job using the currently selected classes
+    /// Creates a 3D class selection job from the selected classes of the shown iteration.
     /// </summary>
-    /// <remarks>
-    /// This method implements the critical workflow step of creating a Class3DSelect job
-    /// from user-selected classes. It demonstrates the standard pattern for programmatic job creation:
-    /// 
-    /// 1. Creates a job instance with appropriate parameters (converting 0-based UI indices to 1-based RELION class numbers)
-    /// 2. Uses DataManager.CreateJob to register the job in the data model
-    /// 3. Creates edges connecting input ports from the parent job to the new selection job
-    /// 4. Queues the job for local execution
-    /// 5. Updates the view layout to incorporate the new job
-    /// 
-    /// This programmatic job creation pattern is a key architectural feature that enables
-    /// visual and interactive workflow building rather than requiring manual job configuration.
-    /// The same pattern is used in other selection components throughout the application.
-    /// </remarks>
     private async Task ExportClasses()
     {
         try
@@ -201,34 +184,10 @@ public partial class InitialReferenceExpandedView
             if (_job == null)
                 return;
 
-            // Create a Class3DSelect job with the selected classes
-            var select3d = new Class3DSelect.Class3DSelect
-            {
-                // Convert 0-based UI indices to 1-based RELION class numbers
-                SelectedClasses = _selectedClasses.Select(i => i + 1).Order().ToArray(),
-                SelectedIteration = _expandedViewService.CurrentVisIteration
-            };
-
-            // Get the current view
-            var view = _session.View;
-            if (view == null)
-                throw new Exception("Current view not found");
-
-            // Create the selection job
-            var createdJob = await _dataManager.CreateJob(_session.User, view, select3d.TypeGuid, select3d);
-            if (createdJob == null)
-                throw new Exception("Failed to create selection job");
-
-            // Connect the input ports from this job to the new selection job
-            await _dataManager.CreateEdge(_job.Space, 
-                                          _job.PortsOut[InitialReference.PortOutMaps], 
-                                          createdJob.PortsIn[Class3DSelect.Class3DSelect.PortInMaps]);
-            await _dataManager.CreateEdge(_job.Space, 
-                                          _job.PortsOut[InitialReference.PortOutParticles], 
-                                          createdJob.PortsIn[Class3DSelect.Class3DSelect.PortInParticles]);
-
-            // Queue the job for execution
-            await _dataManager.QueueLocalJob(_session.User, createdJob);
+            await _dataManager.CreateClass3DSelection(_session.User, _job,
+                                                      // 0-based UI indices to 1-based RELION class numbers
+                                                      _selectedClasses.Select(i => i + 1).ToArray(),
+                                                      _expandedViewService.CurrentVisIteration, _session.View);
 
             // Show success notification and clear selections
             _ = _toastService.ShowSuccessToastAsync($"Created selection from {_job.QualifiedName}");
