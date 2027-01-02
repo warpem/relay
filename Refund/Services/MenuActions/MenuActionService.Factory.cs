@@ -1,4 +1,5 @@
 using Microsoft.FluentUI.AspNetCore.Components;
+using Microsoft.JSInterop;
 using Refund.DataModel;
 using Refund.DataModel.ReadOnly;
 using Refund.Services.Core.DataManager;
@@ -584,6 +585,25 @@ public partial class MenuActionService
     }
 
     /// <summary>
+    /// Puts markup for the definition on the clipboard, for pasting through From markup in any space.
+    /// </summary>
+    public async Task CopyDefinitionMarkupAsync(ReadOnlySpace space, ReadOnlyFactoryDefinition definition)
+    {
+        try
+        {
+            string markup = await _dataManager.CopyFactoryDefinitionMarkup(space, definition);
+            if (await _jsRuntime.InvokeAsync<bool>("relayCopyText", markup))
+                _ = _toastService.ShowSuccessToastAsync($"Markup for {definition.QualifiedName} copied");
+            else
+                _ = _toastService.ShowErrorToastAsync("Couldn't copy markup: the browser blocked clipboard access");
+        }
+        catch (Exception exc)
+        {
+            _ = _toastService.ShowErrorToastAsync($"Couldn't copy markup: {exc.Message}");
+        }
+    }
+
+    /// <summary>
     /// Gets the list of available actions for one or more factory definitions.
     /// </summary>
     /// <param name="definitions">The factory definitions to get actions for</param>
@@ -631,66 +651,27 @@ public partial class MenuActionService
 
         #endregion
 
-        #region Copy to another space
+        #region Copy markup
 
-        if (_session.Space is { } sourceSpace)
         {
-            var actionCopy = new MenuAction()
+            var actionCopyMarkup = new MenuAction()
             {
-                Name = isSingle ? "Copy definition to" : $"Copy {defList.Count} definitions to",
+                Name = "Copy markup",
                 NeedsConfirmation = false,
                 Appearance = null,
-                TextColor = null,
-                BorderColor = null,
-                IconSmall = new Icons.Regular.Size16.DocumentCopy(),
-                IconLarge = new Icons.Regular.Size20.DocumentCopy()
+                IconSmall = new Icons.Regular.Size16.Code(),
+                IconLarge = new Icons.Regular.Size20.Code()
             };
 
-            // Project → space, for every space the user can reach other than this one.
-            foreach (var project in _dataManager.GetUserProjects(_session.User).OrderBy(p => p.Id))
+            if (!isSingle || _session.Space == null)
             {
-                var targets = project.Spaces.Where(s => s.Id != sourceSpace.Id || project.Id != sourceSpace.Project.Id).ToList();
-                if (targets.Count == 0)
-                    continue;
-
-                var projectAction = new MenuAction()
-                {
-                    Name = project.Id == sourceSpace.Project.Id ? $"{project.Alias} (current)" : project.Alias
-                };
-
-                foreach (var target in targets)
-                    projectAction.SubActions.Add(new MenuAction()
-                    {
-                        Name = target.Alias,
-                        Action = async () =>
-                        {
-                            Task.Run(async () =>
-                            {
-                                try
-                                {
-                                    await _dataManager.CopyFactoryDefinitions(_session.User, sourceSpace, defList, target);
-                                    _ = _toastService.ShowSuccessToastAsync(isSingle
-                                        ? $"{first.QualifiedName} copied to {project.Alias} / {target.Alias}"
-                                        : $"{defList.Count} definitions copied to {project.Alias} / {target.Alias}");
-                                }
-                                catch (Exception exc)
-                                {
-                                    _ = _toastService.ShowErrorToastAsync($"Couldn't copy: {exc.Message}");
-                                }
-                            });
-                        }
-                    });
-
-                actionCopy.SubActions.Add(projectAction);
+                actionCopyMarkup.IsDisabled = true;
+                actionCopyMarkup.DisabledBecause = "Markup holds one definition at a time";
             }
+            else
+                actionCopyMarkup.Action = () => CopyDefinitionMarkupAsync(_session.Space, first);
 
-            if (actionCopy.SubActions.Count == 0)
-            {
-                actionCopy.IsDisabled = true;
-                actionCopy.DisabledBecause = "There is no other space you can copy to";
-            }
-
-            result.Add(actionCopy);
+            result.Add(actionCopyMarkup);
         }
 
         #endregion

@@ -150,7 +150,7 @@ public partial class DataManager
     }
 
     /// <summary>
-    /// Deep-clones a factory definition. The clone is always in Building status.
+    /// Clones a factory definition within its space, through the same markup as copying it elsewhere.
     /// </summary>
     public async Task<ReadOnlyFactoryDefinition> CloneFactoryDefinition(
         ReadOnlyUser user, ReadOnlySpace space, ReadOnlyFactoryDefinition definition)
@@ -165,9 +165,9 @@ public partial class DataManager
                 var originalDef = originalSpace.FindFactoryDefinition(definition.Id)
                     ?? throw new Exception($"Factory definition {definition.Id} not found");
 
-                var newDef = CopyDefinitionInto(originalDef, originalSpace, keepExternalEdges: true);
+                var plan = PlanMarkupPaste(JobGraphMarkup.FromDefinition(originalDef, originalSpace), originalSpace);
+                var newDef = CreateDefinitionFromPlan(originalSpace, plan);
                 newDef.Alias = $"Clone of {originalDef.Alias}";
-
                 newDef.UpdateLayouts();
                 _dataRepository.MarkSpaceForSave(originalSpace);
                 cloned = newDef.AsReadOnly();
@@ -189,151 +189,83 @@ public partial class DataManager
         return cloned;
     }
 
-    /// <summary>
-    /// Copies factory definitions into a space of another project (or another space of the same project), so a
-    /// tested pipeline can be reused elsewhere. Each copy keeps its alias (numbered if the target already has one
-    /// with that name). Fixed external edges name jobs of the source space, so they are dropped; the sub-job ports
-    /// they connected are exposed on the copy instead, so instances can be wired up in the target space.
-    /// </summary>
-    /// <returns>The copies, in the order of <paramref name="definitions"/>.</returns>
-    public async Task<IReadOnlyList<ReadOnlyFactoryDefinition>> CopyFactoryDefinitions(
-        ReadOnlyUser user, ReadOnlySpace sourceSpace, IEnumerable<ReadOnlyFactoryDefinition> definitions,
-        ReadOnlySpace targetSpace)
-    {
-        var copies = new List<ReadOnlyFactoryDefinition>();
-        var definitionList = definitions.ToList();
+    /// <summary>Writes markup for a factory definition, for pasting through From markup in any space.</summary>
+    public Task<string> CopyFactoryDefinitionMarkup(ReadOnlySpace space, ReadOnlyFactoryDefinition definition) =>
+        ExecuteWithLock(() =>
+        {
+            var originalSpace = ResolveSpace(space.Project.Id, space.Id);
+            var originalDef = originalSpace.FindFactoryDefinition(definition.Id)
+                ?? throw new Exception($"Factory definition {definition.Id} not found");
+            return Task.FromResult(JobGraphMarkup.FromDefinition(originalDef, originalSpace).ToText());
+        });
 
+    /// <summary>
+    /// Creates the factory definition in <paramref name="markup"/> in the space. It keeps its name, numbered if the
+    /// space already has a definition with it.
+    /// </summary>
+    public async Task<ReadOnlyFactoryDefinition> CreateFactoryDefinitionFromMarkup(
+        ReadOnlyUser user, ReadOnlySpace space, JobGraphMarkup markup)
+    {
+        if (markup.Definition == null)
+            throw new ArgumentException("The markup isn't a factory definition.", nameof(markup));
+
+        ReadOnlyFactoryDefinition created = null;
         await ExecuteWithLock(async () =>
         {
             try
             {
-                var accessible = GetUserProjects(user).Select(p => p.Id).ToHashSet();
-                if (!accessible.Contains(sourceSpace.Project.Id) || !accessible.Contains(targetSpace.Project.Id))
-                    throw new Exception("You need access to both projects to copy factory definitions between them.");
-
-                var originalSource = ResolveSpace(sourceSpace.Project.Id, sourceSpace.Id);
-                var originalTarget = ResolveSpace(targetSpace.Project.Id, targetSpace.Id);
-                bool sameSpace = ReferenceEquals(originalSource, originalTarget);
-
-                var originals = definitionList.Select(d => originalSource.FindFactoryDefinition(d.Id)
-                    ?? throw new Exception($"Factory definition {d.Id} not found")).ToList();
-
-                foreach (var originalDef in originals)
-                {
-                    var newDef = CopyDefinitionInto(originalDef, originalTarget, keepExternalEdges: sameSpace);
-                    newDef.Alias = UniqueDefinitionAlias(originalTarget, newDef, originalDef.Alias);
-                    newDef.UpdateLayouts();
-                    copies.Add(newDef.AsReadOnly());
-                }
-
-                _dataRepository.MarkSpaceForSave(originalTarget);
+                var originalSpace = ResolveSpace(space.Project.Id, space.Id);
+                var plan = PlanMarkupPaste(markup, originalSpace);
+                var definition = CreateDefinitionFromPlan(originalSpace, plan);
+                definition.Alias = UniqueDefinitionAlias(originalSpace, definition, plan.Definition.Alias);
+                definition.UpdateLayouts();
+                _dataRepository.MarkSpaceForSave(originalSpace);
+                created = definition.AsReadOnly();
             }
             catch (Exception e)
             {
                 Log.ForContext<DataManager>().Error(e,
-                    "Failed to copy factory definitions from space {SourceSpaceId} to space {TargetSpaceId} by user {UserId}",
-                    sourceSpace.Id, targetSpace.Id, user.Id);
+                    "Failed to create a factory definition from markup by user {UserId} in space {SpaceId}",
+                    user.Id, space.Id);
                 throw;
             }
         });
 
-        foreach (var copy in copies)
-            await FactoryDefinitionCreated.InvokeHierarchy(copy,
-                GroupName.FactoryDefinitionHierarchy(targetSpace.Project.Id, targetSpace.Id, null));
-        await SpaceUpdated.InvokeHierarchy(targetSpace,
-            GroupName.SpaceHierarchy(targetSpace.Project.Id, targetSpace.Id));
+        await FactoryDefinitionCreated.InvokeHierarchy(created,
+            GroupName.FactoryDefinitionHierarchy(space.Project.Id, space.Id, null));
+        await SpaceUpdated.InvokeHierarchy(space,
+            GroupName.SpaceHierarchy(space.Project.Id, space.Id));
 
-        return copies;
+        return created;
     }
 
     /// <summary>
-    /// Deep-copies a definition into <paramref name="target"/> as a new definition with the next free ID there.
-    /// Sub-job blueprints keep their definition-local IDs, so internal edges, exposures, queue assignments and the
-    /// layout stay valid. External edges are kept only within the same space; otherwise the ports they connected
-    /// are exposed instead.
+    /// Materializes a definition paste plan as a new definition with the next free ID in the space. Sub-jobs keep
+    /// their definition-local IDs, which the edges, exposures and queue assignments refer to. Runs under the lock.
     /// </summary>
-    private static FactoryDefinition CopyDefinitionInto(FactoryDefinition originalDef, Space target, bool keepExternalEdges)
+    private static FactoryDefinition CreateDefinitionFromPlan(Space space, JobGraphPastePlan plan)
     {
-        // Create new definition and copy scalar state via JSON round-trip
-        var newDef = target.CreateFactoryDefinition();
-        var correctId = newDef.Id; // Save ID assigned by CreateFactoryDefinition
-        var json = originalDef.ToJson();
-        newDef.ReadFromJson(json); // Copies scalar properties but overwrites Id
-        newDef.Id = correctId; // Restore the correct new ID
+        if (!plan.CanCreate)
+            throw new Exception(plan.Errors.Count > 0 ? string.Join("\n", plan.Errors) : "The markup contains no jobs.");
 
-        // Clone sub-job blueprints without materializing them in the space.
-        // Preserve the blueprint-local IDs (1, 2, 3...) so that InternalEdges,
-        // ExposedPorts, QueueAssignments, and DiagramLayout references stay valid.
-        newDef.SubJobs.Clear();
-        foreach (var blueprint in originalDef.SubJobs)
+        var definition = space.CreateFactoryDefinition();
+        foreach (var blueprint in plan.Jobs)
         {
-            var clonedBlueprint = Job.CreateBlueprint(blueprint.TypeGuid, blueprint);
-            clonedBlueprint.Id = blueprint.Id; // Preserve blueprint-local ID
-            clonedBlueprint.Status = JobStatus.Building;
-            clonedBlueprint.ClearProperties();
-            newDef.SubJobs.Add(clonedBlueprint);
+            var subJob = Job.CreateBlueprint(blueprint.TypeGuid, blueprint);
+            subJob.Id = blueprint.Id;
+            subJob.Status = JobStatus.Building;
+            subJob.ClearProperties();
+            definition.SubJobs.Add(subJob);
         }
 
-        // Copy collections
-        newDef.InternalEdges = new List<FactoryEdge>(originalDef.InternalEdges);
-        newDef.ExposedPortsIn = originalDef.ExposedPortsIn.Select(p =>
-            ExposedPort.FromJson(p.ToJson())).ToList();
-        newDef.ExposedPortsOut = originalDef.ExposedPortsOut.Select(p =>
-            ExposedPort.FromJson(p.ToJson())).ToList();
-        newDef.ExposedProperties = originalDef.ExposedProperties.Select(p =>
-            ExposedProperty.FromJson(p.ToJson())).ToList();
-        // Queues are shared by all projects, so assignments stay meaningful anywhere.
-        newDef.QueueAssignments = new Dictionary<int, int?>(originalDef.QueueAssignments);
-
-        if (keepExternalEdges)
-        {
-            newDef.ExternalEdges = new List<FactoryExternalEdge>(originalDef.ExternalEdges);
-
-            // Deep-copy DiagramLayout via JSON round-trip to avoid sharing the reference
-            newDef.DiagramLayout = originalDef.DiagramLayout != null
-                ? FactoryDefinition.DeserializeDiagramLayout(
-                    FactoryDefinition.SerializeDiagramLayout(originalDef.DiagramLayout).AsObject())
-                : null;
-        }
-        else
-        {
-            // External job IDs mean other (or no) jobs in the target space.
-            newDef.ExternalEdges = new List<FactoryExternalEdge>();
-            foreach (var edge in originalDef.ExternalEdges)
-            {
-                var subJob = newDef.SubJobs.FirstOrDefault(j => j.Id == edge.SubJobId);
-                if (subJob == null)
-                    continue;
-
-                if (subJob.PortsIn.TryGetValue(edge.SubJobPort, out var portIn))
-                {
-                    if (!newDef.ExposedPortsIn.Any(p => p.SubJobId == subJob.Id && p.PortName == portIn.Name))
-                        newDef.ExposedPortsIn.Add(new ExposedPort
-                        {
-                            SubJobId = subJob.Id,
-                            PortName = portIn.Name,
-                            CustomName = portIn.Alias,
-                            ResourceType = portIn.ResourceType.Name
-                        });
-                }
-                else if (subJob.PortsOut.TryGetValue(edge.SubJobPort, out var portOut))
-                {
-                    if (!newDef.ExposedPortsOut.Any(p => p.SubJobId == subJob.Id && p.PortName == portOut.Name))
-                        newDef.ExposedPortsOut.Add(new ExposedPort
-                        {
-                            SubJobId = subJob.Id,
-                            PortName = portOut.Name,
-                            CustomName = portOut.Alias,
-                            ResourceType = portOut.ResourceType.Name
-                        });
-                }
-            }
-
-            // The layout draws the dropped external jobs; UpdateLayouts computes it afresh.
-            newDef.DiagramLayout = null;
-        }
-
-        return newDef;
+        var exposures = plan.Definition.Copy();
+        definition.InternalEdges = new List<FactoryEdge>(plan.InternalEdges);
+        definition.ExternalEdges = new List<FactoryExternalEdge>(plan.ExternalEdges);
+        definition.ExposedPortsIn = exposures.ExposedPortsIn;
+        definition.ExposedPortsOut = exposures.ExposedPortsOut;
+        definition.ExposedProperties = exposures.ExposedProperties;
+        definition.QueueAssignments = exposures.QueueAssignments.ToDictionary(a => a.Key, a => (int?)a.Value);
+        return definition;
     }
 
     /// <summary><paramref name="alias"/>, or "alias (2)", "alias (3)"... if another definition in the space has it.</summary>

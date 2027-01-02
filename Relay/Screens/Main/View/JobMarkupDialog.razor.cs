@@ -9,8 +9,8 @@ using Refund.Utils;
 namespace Relay.Screens.Main.View;
 
 /// <summary>
-/// Previews the jobs that markup would create in the current view, with the connections it has to
-/// leave out, and creates them on confirmation.
+/// Previews the jobs (or factory definition) that markup would create in the current view, with the connections it
+/// has to leave out, and creates them on confirmation.
 /// </summary>
 public partial class JobMarkupDialog : ComponentBase
 {
@@ -34,7 +34,8 @@ public partial class JobMarkupDialog : ComponentBase
 
     private bool CanCreate => _plan?.CanCreate == true && !_creating;
 
-    private string CreateLabel => _plan?.Jobs.Count is int n and > 1 ? $"Create {n} jobs" : "Create job";
+    private string CreateLabel => _plan?.Definition != null ? "Create definition"
+        : _plan?.Jobs.Count is int n and > 1 ? $"Create {n} jobs" : "Create job";
 
     protected override async Task OnInitializedAsync()
     {
@@ -97,12 +98,22 @@ public partial class JobMarkupDialog : ComponentBase
         _creating = true;
         try
         {
-            var (jobs, _) = await DataManager.CreateJobsFromMarkup(Session.User, Session.View, _markup, Session.Folder);
-            await Dialog.CloseAsync(new JobMarkupDialogResult { Jobs = jobs });
+            if (_markup.Definition != null)
+            {
+                var definition = await DataManager.CreateFactoryDefinitionFromMarkup(Session.User, Session.Space, _markup);
+                await Dialog.CloseAsync(new JobMarkupDialogResult { Definition = definition });
+            }
+            else
+            {
+                var (jobs, _) = await DataManager.CreateJobsFromMarkup(Session.User, Session.View, _markup, Session.Folder);
+                await Dialog.CloseAsync(new JobMarkupDialogResult { Jobs = jobs });
+            }
         }
         catch (Exception exc)
         {
-            _createError = $"Couldn't create the jobs: {exc.Message}";
+            _createError = _markup.Definition != null
+                ? $"Couldn't create the definition: {exc.Message}"
+                : $"Couldn't create the jobs: {exc.Message}";
         }
         finally
         {
@@ -137,4 +148,7 @@ public class JobMarkupDialogParameters
 public class JobMarkupDialogResult
 {
     public IReadOnlyList<ReadOnlyJob> Jobs { get; init; } = [];
+
+    /// <summary>The definition created from definition markup.</summary>
+    public ReadOnlyFactoryDefinition Definition { get; init; }
 }

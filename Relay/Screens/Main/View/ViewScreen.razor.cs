@@ -678,7 +678,9 @@ public partial class ViewScreen : ListingScreenLogic<IViewItem>
         try
         {
             var result = await JobMarkupDialog.ShowAsync(DialogService, text);
-            if (result?.Jobs.Count > 0)
+            if (result?.Definition != null)
+                _ = ToastService.ShowSuccessToastAsync($"{result.Definition.QualifiedName} created");
+            else if (result?.Jobs.Count > 0)
             {
                 await Selection.Replace(result.Jobs.Select(j => SelectionKey.ForJob(j.Id)));
                 _ = ToastService.ShowSuccessToastAsync(result.Jobs.Count == 1 ? "1 job created" : $"{result.Jobs.Count} jobs created");

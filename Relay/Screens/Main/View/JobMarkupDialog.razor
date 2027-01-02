@@ -4,7 +4,7 @@
     <div class="markup-dialog">
         @if (_markup == null)
         {
-            <textarea class="markup-input" placeholder="Paste job markup" spellcheck="false" autofocus
+            <textarea class="markup-input" placeholder="Paste job or definition markup" spellcheck="false" autofocus
                       value="@_text" @oninput="HandleInput"></textarea>
             @if (_readError != null)
             {

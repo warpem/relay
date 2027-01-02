@@ -9,7 +9,7 @@ using Refund.Services.Core.Repositories;
 
 namespace Refund.Tests.Services;
 
-/// <summary>Copying factory definitions into spaces of other projects.</summary>
+/// <summary>Copying factory definitions as markup, into other projects and within their space.</summary>
 [Collection("JobRegistry")]
 public sealed class FactoryDefinitionCopyTests : IAsyncLifetime
 {
@@ -58,11 +58,12 @@ public sealed class FactoryDefinitionCopyTests : IAsyncLifetime
     private static T Field<T>(object target, string name) =>
         (T)target.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(target)!;
 
-    /// <summary>ImportMap → CreateMask, with CreateMask's input also fixed to a job outside the factory.</summary>
+    /// <summary>ImportMap → CreateMask, with a second CreateMask's input fixed to a job outside the factory.</summary>
     private async Task<ReadOnlyFactoryDefinition> CreateDefinitionAsync(string alias = "Masking")
     {
         var external = await _manager.CreateJob(_user, _sourceView, new ImportMap().TypeGuid);
         var definition = await _manager.CreateFactoryDefinition(_user, _source);
+        int localQueue = _manager.LocalQueue.Id;
         await _manager.UpdateFactoryDefinition(_user, _source, definition, mutable =>
         {
             mutable.Alias = alias;
@@ -71,31 +72,49 @@ public sealed class FactoryDefinitionCopyTests : IAsyncLifetime
             mutable.SubJobs.Add(new CreateMask { Id = 3 });
             mutable.InternalEdges.Add(new FactoryEdge($"1.{ImportMap.PortOutMap}", $"2.{CreateMask.PortInMap}"));
             mutable.ExternalEdges.Add(new FactoryExternalEdge(3, CreateMask.PortInMap, external.Id, ImportMap.PortOutMap));
-            mutable.ExposedProperties.Add(new ExposedProperty { SubJobId = 2, PropertyName = "Threshold", CustomName = "Threshold" });
-            mutable.QueueAssignments[2] = 7;
+            mutable.ExposedProperties.Add(new ExposedProperty { SubJobId = 2, PropertyName = nameof(CreateMask.BinarizationThreshold), CustomName = "Threshold" });
+            mutable.ExposedProperties.Add(new ExposedProperty { SubJobId = 2, PropertyName = "Retired", CustomName = "Retired" });
+            mutable.QueueAssignments[2] = localQueue;
+            mutable.QueueAssignments[3] = 999;
         });
         return definition;
     }
 
+    /// <summary>Copies the definition's markup and pastes it into <paramref name="target"/>, through its text.</summary>
+    private async Task<(ReadOnlyFactoryDefinition Copy, JobGraphPastePlan Plan)> PasteAsync(
+        ReadOnlyFactoryDefinition definition, ReadOnlySpace target)
+    {
+        var markup = JobGraphMarkup.Parse(await _manager.CopyFactoryDefinitionMarkup(_source, definition));
+        var plan = await _manager.PlanJobMarkupPaste(target, markup);
+        return (await _manager.CreateFactoryDefinitionFromMarkup(_user, target, markup), plan);
+    }
+
     [Fact]
-    public async Task CopyToAnotherProjectKeepsTheBlueprintAndDropsSpaceSpecificLinks()
+    public async Task PastingIntoAnotherProjectKeepsTheBlueprintAndExposesSpaceSpecificLinks()
     {
         var definition = await CreateDefinitionAsync();
 
-        var copy = Assert.Single(await _manager.CopyFactoryDefinitions(_user, _source, [definition], _target));
+        var (copy, plan) = await PasteAsync(definition, _target);
 
         Assert.Same(copy, Assert.Single(_target.FactoryDefinitions));
         Assert.Equal("Masking", copy.Alias);
         Assert.Equal(new[] { (1, "Import"), (2, ""), (3, "") },
                      copy.SubJobs.Select(j => (j.Id, j.Alias ?? "")).ToArray());
         Assert.Equal(definition.InternalEdges, copy.InternalEdges);
-        Assert.Equal("Threshold", Assert.Single(copy.ExposedProperties).PropertyName);
-        Assert.Equal(7, copy.QueueAssignments[2]);
+        // Exposures of parameters the sub-job doesn't have are dropped.
+        Assert.Equal(nameof(CreateMask.BinarizationThreshold), Assert.Single(copy.ExposedProperties).PropertyName);
+        Assert.Contains(plan.Warnings, w => w.Contains("'Retired'"));
 
-        // The external job belongs to the source space; its input is exposed instead.
+        // The external job belongs to the source space; its input becomes an input of the definition.
         Assert.Empty(copy.ExternalEdges);
         var exposed = Assert.Single(copy.ExposedPortsIn);
         Assert.Equal((3, CreateMask.PortInMap), (exposed.SubJobId, exposed.PortName));
+        Assert.Contains(plan.Warnings, w => w.Contains("becomes an input of the definition"));
+
+        // Queues that exist here are kept; others are dropped with a warning.
+        Assert.Equal(_manager.LocalQueue.Id, copy.QueueAssignments[2]);
+        Assert.False(copy.QueueAssignments.ContainsKey(3));
+        Assert.Contains(plan.Warnings, w => w.Contains("ID 999"));
 
         // The source is unchanged, and the copy is independent of it.
         Assert.Single(definition.ExternalEdges);
@@ -111,12 +130,13 @@ public sealed class FactoryDefinitionCopyTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task CopiesGetUniqueNamesInTheTarget()
+    public async Task PastedDefinitionsGetUniqueNames()
     {
         var definition = await CreateDefinitionAsync();
 
-        await _manager.CopyFactoryDefinitions(_user, _source, [definition], _target);
-        await _manager.CopyFactoryDefinitions(_user, _source, [definition, definition], _target);
+        await PasteAsync(definition, _target);
+        await PasteAsync(definition, _target);
+        await PasteAsync(definition, _target);
 
         Assert.Equal(new[] { "Masking", "Masking (2)", "Masking (3)" },
                      _target.FactoryDefinitions.Select(d => d.Alias).ToArray());
@@ -124,11 +144,11 @@ public sealed class FactoryDefinitionCopyTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task CopyWithinTheSameSpaceKeepsExternalEdges()
+    public async Task PastingIntoTheSourceSpaceKeepsExternalEdges()
     {
         var definition = await CreateDefinitionAsync();
 
-        var copy = Assert.Single(await _manager.CopyFactoryDefinitions(_user, _source, [definition], _source));
+        var (copy, _) = await PasteAsync(definition, _source);
 
         Assert.Equal("Masking (2)", copy.Alias);
         Assert.Equal(definition.ExternalEdges, copy.ExternalEdges);
@@ -136,17 +156,28 @@ public sealed class FactoryDefinitionCopyTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task CopyIntoAProjectTheUserCannotAccessIsRefused()
+    public async Task CloningGoesThroughTheSamePath()
     {
         var definition = await CreateDefinitionAsync();
-        var stranger = await _manager.CreateUser(new User { Name = "Stranger" });
-        Directory.CreateDirectory(Path.Combine(_directory, "c"));
-        var foreign = await _manager.CreateSpace(stranger, await _manager.CreateProject(stranger),
-                                                 new Space { RootDirectory = Path.Combine(_directory, "c") });
 
-        var error = await Assert.ThrowsAnyAsync<Exception>(() =>
-            _manager.CopyFactoryDefinitions(_user, _source, [definition], foreign));
-        Assert.Contains("access to both projects", error.Message);
-        Assert.Empty(foreign.FactoryDefinitions);
+        var clone = await _manager.CloneFactoryDefinition(_user, _source, definition);
+
+        Assert.Equal("Clone of Masking", clone.Alias);
+        Assert.Equal(definition.ExternalEdges, clone.ExternalEdges);
+        Assert.Equal(definition.InternalEdges, clone.InternalEdges);
+        Assert.Equal(_manager.LocalQueue.Id, clone.QueueAssignments[2]);
+    }
+
+    [Fact]
+    public async Task DefinitionMarkupIsNotPastedAsJobs()
+    {
+        var definition = await CreateDefinitionAsync();
+        string text = await _manager.CopyFactoryDefinitionMarkup(_source, definition);
+
+        // Relays that predate definition markup refuse it instead of creating its sub-jobs as jobs.
+        Assert.Contains("\"Version\": 2", text);
+        await Assert.ThrowsAnyAsync<Exception>(() =>
+            _manager.CreateJobsFromMarkup(_user, _targetView, JobGraphMarkup.Parse(text)));
+        Assert.Empty(_target.Jobs);
     }
 }

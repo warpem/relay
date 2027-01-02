@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Globalization;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
@@ -9,14 +10,16 @@ using Refund.Utils;
 namespace Refund.DataModel;
 
 /// <summary>
-/// Portable text form of a set of jobs and the connections into them. Jobs carry their parameters but
-/// no run state. Connections between the copied jobs are always recreated; connections from parents
+/// Portable text form of a set of jobs and the connections into them, or of a factory definition. Jobs carry their
+/// parameters but no run state. Connections between the copied jobs are always recreated; connections from parents
 /// outside the set name their source space and are recreated only when pasting into that space.
 /// </summary>
 public sealed class JobGraphMarkup
 {
     public const string FormatName = "relay-job-graph";
-    public const int FormatVersion = 1;
+
+    /// <summary>Highest version this Relay reads. Job markup is written as version 1, definitions as 2.</summary>
+    public const int FormatVersion = 2;
 
     /// <summary>Copied jobs as blueprints, keyed by their ID in the source space.</summary>
     public List<Job> Jobs { get; } = new();
@@ -31,6 +34,9 @@ public sealed class JobGraphMarkup
 
     /// <summary>Jobs that couldn't be read, such as types this Relay doesn't have. Any error blocks pasting.</summary>
     public List<string> Errors { get; } = new();
+
+    /// <summary>Set when the markup is a factory definition, whose sub-jobs are <see cref="Jobs"/>.</summary>
+    public DefinitionMarkup Definition { get; private set; }
 
     #region Capture
 
@@ -50,12 +56,7 @@ public sealed class JobGraphMarkup
 
         foreach (var job in jobs)
         {
-            var blueprint = Job.CreateBlueprint(job.TypeGuid, job);
-            blueprint.Id = job.Id;
-            blueprint.ClearProperties();
-            blueprint.Status = JobStatus.Building;
-            blueprint.FactoryInstanceId = null;
-            markup.Jobs.Add(blueprint);
+            markup.Jobs.Add(CopyBlueprint(job));
 
             foreach (var (portName, port) in job.PortsIn)
                 foreach (var edge in port.Edges)
@@ -73,6 +74,36 @@ public sealed class JobGraphMarkup
         return markup;
     }
 
+    /// <summary>
+    /// Captures a factory definition of <paramref name="space"/>: its sub-jobs, their connections, what it exposes
+    /// and its queue assignments.
+    /// </summary>
+    public static JobGraphMarkup FromDefinition(FactoryDefinition definition, Space space)
+    {
+        var markup = new JobGraphMarkup
+        {
+            Origin = MarkupOrigin.For(space),
+            Definition = DefinitionMarkup.From(definition)
+        };
+        markup.Jobs.AddRange(definition.SubJobs.Select(CopyBlueprint));
+        markup.InternalEdges.AddRange(definition.InternalEdges);
+        markup.ExternalEdges.AddRange(definition.ExternalEdges.Select(e => new MarkupExternalEdge(
+            e.SubJobId, e.SubJobPort, e.ExternalJobId, e.ExternalPort, space.FindJob(e.ExternalJobId)?.QualifiedName,
+            e.ClassSelection)));
+        return markup;
+    }
+
+    /// <summary>A blueprint with the job's parameters and ID, but no run state.</summary>
+    private static Job CopyBlueprint(Job job)
+    {
+        var blueprint = Job.CreateBlueprint(job.TypeGuid, job);
+        blueprint.Id = job.Id;
+        blueprint.ClearProperties();
+        blueprint.Status = JobStatus.Building;
+        blueprint.FactoryInstanceId = null;
+        return blueprint;
+    }
+
     #endregion
 
     #region Text form
@@ -82,12 +113,15 @@ public sealed class JobGraphMarkup
         var root = new JsonObject
         {
             ["Format"] = FormatName,
-            ["Version"] = FormatVersion,
+            // Relays that predate definition markup refuse version 2 rather than pasting its sub-jobs as jobs.
+            ["Version"] = Definition != null ? 2 : 1,
             ["Origin"] = Origin.ToJson(),
             ["Jobs"] = new JsonArray(Jobs.Select(WriteJob).ToArray()),
             ["Edges"] = new JsonArray(InternalEdges.Select(e => e.ToJson()).ToArray()),
             ["ExternalEdges"] = new JsonArray(ExternalEdges.Select(e => e.ToJson()).ToArray())
         };
+        if (Definition != null)
+            root["Definition"] = Definition.ToJson();
         return root.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
     }
 
@@ -142,7 +176,11 @@ public sealed class JobGraphMarkup
         if (version > FormatVersion)
             throw new FormatException($"This markup was written by a newer version of Relay (format version {version}).");
 
-        var markup = new JobGraphMarkup { Origin = MarkupOrigin.FromJson(root["Origin"]) };
+        var markup = new JobGraphMarkup
+        {
+            Origin = MarkupOrigin.FromJson(root["Origin"]),
+            Definition = root["Definition"] is JsonObject definition ? DefinitionMarkup.FromJson(definition) : null
+        };
         var users = new ReadOnlyCollection<User>([]);
         var ids = new HashSet<int>();
 
@@ -208,7 +246,8 @@ public sealed class JobGraphMarkup
         var plan = new JobGraphPastePlan
         {
             Jobs = Jobs,
-            IsSourceSpace = Origin?.Matches(target) == true
+            IsSourceSpace = Origin?.Matches(target) == true,
+            Definition = Definition?.Copy()
         };
         plan.Errors.AddRange(Errors);
         var byId = Jobs.ToDictionary(j => j.Id);
@@ -235,25 +274,33 @@ public sealed class JobGraphMarkup
             if (!byId.TryGetValue(edge.SubJobId, out var child) || !child.PortsIn.TryGetValue(edge.SubJobPort, out var input))
                 continue;
 
-            string inputName = $"{Name(child)} · {input.Alias}";
             string parentName = string.IsNullOrWhiteSpace(edge.ExternalJobName) ? $"J{edge.ExternalJobId}" : edge.ExternalJobName;
-            if (!plan.IsSourceSpace)
-            {
-                plan.Warnings.Add($"{inputName} is left unconnected: its parent {parentName} is in another space.");
-                continue;
-            }
+            var parent = plan.IsSourceSpace ? target.FindJob(edge.ExternalJobId) : null;
+            PortOut output = null;
+            string reason =
+                !plan.IsSourceSpace ? $"its parent {parentName} is in another space." :
+                parent == null ? $"its parent {parentName} no longer exists." :
+                !parent.PortsOut.TryGetValue(edge.ExternalPort, out output) || output.ResourceType != input.ResourceType
+                    ? $"{parent.QualifiedName} has no matching output." :
+                Edge.SelectionError(input, output, edge.ClassSelection) is { } selectionError
+                    ? $"its class selection from {parent.QualifiedName} no longer applies ({selectionError})" :
+                null;
 
-            var parent = target.FindJob(edge.ExternalJobId);
-            if (parent == null)
-                plan.Warnings.Add($"{inputName} is left unconnected: its parent {parentName} no longer exists.");
-            else if (!parent.PortsOut.TryGetValue(edge.ExternalPort, out var output) || output.ResourceType != input.ResourceType)
-                plan.Warnings.Add($"{inputName} is left unconnected: {parent.QualifiedName} has no matching output.");
-            else if (Edge.SelectionError(input, output, edge.ClassSelection) is { } selectionError)
-                plan.Warnings.Add($"{inputName} is left unconnected: its class selection from {parent.QualifiedName} no longer applies ({selectionError})");
-            else
+            if (reason == null)
                 plan.ExternalEdges.Add(new FactoryExternalEdge(edge.SubJobId, edge.SubJobPort, edge.ExternalJobId,
                                                                edge.ExternalPort, edge.ClassSelection));
+            else if (plan.Definition != null)
+            {
+                // A definition's instances can still be connected there.
+                plan.Definition.Expose(child, input);
+                plan.Warnings.Add($"{Name(child)} · {input.Alias} becomes an input of the definition: {reason}");
+            }
+            else
+                plan.Warnings.Add($"{Name(child)} · {input.Alias} is left unconnected: {reason}");
         }
+
+        if (plan.Definition != null)
+            plan.Definition.DropMissing(byId, plan.Warnings);
 
         return plan;
     }
@@ -291,6 +338,9 @@ public sealed class JobGraphPastePlan
 
     /// <summary>Whether the target is the space the markup was copied from.</summary>
     public bool IsSourceSpace { get; init; }
+
+    /// <summary>For definition markup, what the created definition exposes and where its sub-jobs run.</summary>
+    public DefinitionMarkup Definition { get; init; }
 
     public List<string> Warnings { get; } = new();
     public List<string> Errors { get; } = new();
@@ -372,5 +422,100 @@ public readonly record struct MarkupExternalEdge(
                                       node["SourcePort"]?.GetValue<string>() ?? "",
                                       node["SourceName"]?.GetValue<string>() ?? "",
                                       ClassSelection.FromJson(node["ClassSelection"]));
+    }
+}
+
+/// <summary>
+/// What factory definition markup adds to its sub-jobs and connections. Sub-jobs are named by their IDs in the
+/// definition, as in <see cref="FactoryDefinition"/>.
+/// </summary>
+public sealed class DefinitionMarkup
+{
+    public string Alias { get; set; } = "";
+    public List<ExposedPort> ExposedPortsIn { get; private init; } = new();
+    public List<ExposedPort> ExposedPortsOut { get; private init; } = new();
+    public List<ExposedProperty> ExposedProperties { get; private init; } = new();
+
+    /// <summary>Queue per sub-job ID; sub-jobs without one run where the instance is queued.</summary>
+    public Dictionary<int, int> QueueAssignments { get; private init; } = new();
+
+    public static DefinitionMarkup From(FactoryDefinition definition) => new()
+    {
+        Alias = definition.Alias,
+        ExposedPortsIn = definition.ExposedPortsIn.Select(p => ExposedPort.FromJson(p.ToJson())).ToList(),
+        ExposedPortsOut = definition.ExposedPortsOut.Select(p => ExposedPort.FromJson(p.ToJson())).ToList(),
+        ExposedProperties = definition.ExposedProperties.Select(p => ExposedProperty.FromJson(p.ToJson())).ToList(),
+        QueueAssignments = definition.QueueAssignments.Where(a => a.Value.HasValue)
+                                     .ToDictionary(a => a.Key, a => a.Value!.Value)
+    };
+
+    public DefinitionMarkup Copy() => FromJson(ToJson());
+
+    /// <summary>Exposes a sub-job input unless it already is.</summary>
+    public void Expose(Job subJob, PortIn input)
+    {
+        if (!ExposedPortsIn.Any(p => p.SubJobId == subJob.Id && p.PortName == input.Name))
+            ExposedPortsIn.Add(new ExposedPort
+            {
+                SubJobId = subJob.Id,
+                PortName = input.Name,
+                CustomName = input.Alias,
+                ResourceType = input.ResourceType.Name
+            });
+    }
+
+    /// <summary>
+    /// Drops exposures of ports and parameters the sub-jobs don't have in this Relay, and assignments of sub-jobs
+    /// that aren't there.
+    /// </summary>
+    internal void DropMissing(IReadOnlyDictionary<int, Job> subJobs, List<string> warnings)
+    {
+        string Name(int id) => !subJobs.TryGetValue(id, out var job) ? $"Sub-job {id}"
+                               : string.IsNullOrWhiteSpace(job.Alias) ? job.TypeName : $"'{job.Alias}'";
+
+        ExposedPortsIn.RemoveAll(p =>
+        {
+            bool missing = !subJobs.TryGetValue(p.SubJobId, out var job) || !job.PortsIn.ContainsKey(p.PortName);
+            if (missing) warnings.Add($"{Name(p.SubJobId)} has no input '{p.PortName}', so it isn't exposed.");
+            return missing;
+        });
+        ExposedPortsOut.RemoveAll(p =>
+        {
+            bool missing = !subJobs.TryGetValue(p.SubJobId, out var job) || !job.PortsOut.ContainsKey(p.PortName);
+            if (missing) warnings.Add($"{Name(p.SubJobId)} has no output '{p.PortName}', so it isn't exposed.");
+            return missing;
+        });
+        ExposedProperties.RemoveAll(p =>
+        {
+            bool missing = !subJobs.TryGetValue(p.SubJobId, out var job) || job.GetType().GetProperty(p.PropertyName) == null;
+            if (missing) warnings.Add($"{Name(p.SubJobId)} has no parameter '{p.PropertyName}', so it isn't exposed.");
+            return missing;
+        });
+        foreach (int id in QueueAssignments.Keys.Where(id => !subJobs.ContainsKey(id)).ToList())
+            QueueAssignments.Remove(id);
+    }
+
+    public JsonNode ToJson() => new JsonObject
+    {
+        ["Alias"] = Alias,
+        ["ExposedPortsIn"] = new JsonArray(ExposedPortsIn.Select(p => p.ToJson()).ToArray()),
+        ["ExposedPortsOut"] = new JsonArray(ExposedPortsOut.Select(p => p.ToJson()).ToArray()),
+        ["ExposedProperties"] = new JsonArray(ExposedProperties.Select(p => p.ToJson()).ToArray()),
+        ["QueueAssignments"] = new JsonObject(QueueAssignments.Select(a =>
+            KeyValuePair.Create(a.Key.ToString(CultureInfo.InvariantCulture), (JsonNode)JsonValue.Create(a.Value))))
+    };
+
+    public static DefinitionMarkup FromJson(JsonNode node)
+    {
+        var markup = new DefinitionMarkup { Alias = node["Alias"]?.GetValue<string>() ?? "" };
+        markup.ExposedPortsIn.AddRange((node["ExposedPortsIn"]?.AsArray() ?? []).OfType<JsonNode>().Select(ExposedPort.FromJson));
+        markup.ExposedPortsOut.AddRange((node["ExposedPortsOut"]?.AsArray() ?? []).OfType<JsonNode>().Select(ExposedPort.FromJson));
+        markup.ExposedProperties.AddRange((node["ExposedProperties"]?.AsArray() ?? []).OfType<JsonNode>().Select(ExposedProperty.FromJson));
+        if (node["QueueAssignments"] is JsonObject assignments)
+            foreach (var (key, value) in assignments)
+                if (int.TryParse(key, NumberStyles.Integer, CultureInfo.InvariantCulture, out int subJobId) &&
+                    value?.GetValueKind() == JsonValueKind.Number)
+                    markup.QueueAssignments[subJobId] = value.GetValue<int>();
+        return markup;
     }
 }

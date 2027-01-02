@@ -21,7 +21,26 @@ public partial class DataManager
     /// Previews what pasting <paramref name="markup"/> into the space would create and leave out.
     /// </summary>
     public Task<JobGraphPastePlan> PlanJobMarkupPaste(ReadOnlySpace space, JobGraphMarkup markup) =>
-        ExecuteWithLock(() => Task.FromResult(markup.PlanPaste(ResolveSpace(space.Project.Id, space.Id))));
+        ExecuteWithLock(() => Task.FromResult(PlanMarkupPaste(markup, ResolveSpace(space.Project.Id, space.Id))));
+
+    /// <summary>
+    /// <see cref="JobGraphMarkup.PlanPaste"/>, plus what only this Relay knows: a definition's queue assignments
+    /// name queues of the Relay it was copied from, so those that don't exist here are dropped. Runs under the lock.
+    /// </summary>
+    private JobGraphPastePlan PlanMarkupPaste(JobGraphMarkup markup, Space space)
+    {
+        var plan = markup.PlanPaste(space);
+        if (plan.Definition != null)
+            foreach (var (subJobId, queueId) in plan.Definition.QueueAssignments.ToList())
+                if (_queueRepository.FindQueue(queueId) == null)
+                {
+                    plan.Definition.QueueAssignments.Remove(subJobId);
+                    var subJob = plan.Jobs.First(j => j.Id == subJobId);
+                    string name = string.IsNullOrWhiteSpace(subJob.Alias) ? subJob.TypeName : $"'{subJob.Alias}'";
+                    plan.Warnings.Add($"{name} runs where the instance is queued: its queue (ID {queueId}) doesn't exist here.");
+                }
+        return plan;
+    }
 
     /// <summary>
     /// Creates the jobs in <paramref name="markup"/> in the view (and folder), connected as
@@ -43,7 +62,9 @@ public partial class DataManager
                 if (targetFolder != null)
                     folder = originalView.FindFolder(targetFolder.Id) ?? throw new Exception($"Folder {targetFolder.Id} not found");
 
-                plan = markup.PlanPaste(originalSpace);
+                plan = PlanMarkupPaste(markup, originalSpace);
+                if (plan.Definition != null)
+                    throw new Exception("This markup is a factory definition, not jobs.");
                 created = CreateJobsFromPlan(ResolveUser(user.Id), originalSpace, originalView, folder, plan);
             }
             catch (Exception e)
