@@ -10,11 +10,11 @@ import numpy as np
 import starfile
 import typer
 from cmap import Colormap
-from scipy.spatial.transform import Rotation
 from scipy.sparse import csr_matrix
 
 from ._cli import cli
 from ..figure_export import save_figure
+from ..point_groups import point_group
 from ..spherical_hexbin.utils import (
     generate_rot_grid,
     generate_tilt_grid,
@@ -56,9 +56,8 @@ def orientation_and_fourier_sampling(
     - catalog: https://cmap-docs.readthedocs.io/en/stable/catalog/
 
 
-    Symmetry strings are supplied to scipy.spatial.transform.Rotation.create_group()
-    - Must be one of ‘I’, ‘O’, ‘T’, ‘Dn’, ‘Cn’, where n is a positive integer
-    c.f. https://docs.scipy.org/doc/scipy/reference/generated/scipy.spatial.transform.Rotation.create_group.html
+    Symmetry is a point group as RELION names and orients it, e.g. C2, D7, T, O, I1–I4 or C2v; a comma-separated
+    list gives each class its own.
     """
     symmetry = class_symmetry(symmetry, class_number)
     particles = particle_angles(particles_file)
@@ -101,7 +100,7 @@ def orientation_and_fourier_sampling(
             if not np.allclose(np.linalg.norm(directions, axis=1), 1., atol=1e-3):
                 raise ValueError('Projection directions must be unit vectors')
             if symmetry is not None:
-                directions = np.einsum('sij,nj->sni', Rotation.create_group(symmetry).as_matrix(),
+                directions = np.einsum('sij,nj->sni', point_group(symmetry),
                                        directions).reshape(-1, 3)
             directions = np.where(directions[:, 2:3] < 0, -directions, directions)
             h_to_count = count_particles_per_h3_cell(xyz_to_cell(directions, res=grid_resolution))

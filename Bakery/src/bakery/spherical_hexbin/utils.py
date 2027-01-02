@@ -6,6 +6,8 @@ import numpy as np
 import starfile
 from scipy.spatial.transform import Rotation as R
 
+from ..point_groups import point_group
+
 
 def rottilt_from_relion_star_file(particles_file: Path) -> np.ndarray:
     star = starfile.read(particles_file, always_dict=True)
@@ -180,7 +182,7 @@ def cell_to_rotation_matrix(h: np.ndarray) -> np.ndarray:
 
 
 def symmetrize(rotation_matrices: np.ndarray, symmetry: str) -> np.ndarray:
-    symmetry_matrices = R.create_group(symmetry.upper()).as_matrix()
+    symmetry_matrices = point_group(symmetry)
     rotation_matrices = einops.rearrange(rotation_matrices, '... i j -> ... 1 i j')
     result = symmetry_matrices @ rotation_matrices
     result = einops.rearrange(result, '... s i j -> s ... i j')

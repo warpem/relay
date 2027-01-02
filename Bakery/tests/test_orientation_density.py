@@ -46,7 +46,7 @@ def test_isotropic_monte_carlo_has_only_counting_noise_after_area_normalization(
     assert .7 < reduced_chisq < 1.3
 
 
-@pytest.mark.parametrize('symmetry', ['C1', 'D2', 'T'])
+@pytest.mark.parametrize('symmetry', ['C1', 'D2', 'T', 'I', 'I1', 'I3', 'C2v', 'Oh'])
 def test_symmetrized_directions_stay_in_plotted_hemisphere(tmp_path, monkeypatch, symmetry):
     import pandas as pd
     import starfile
