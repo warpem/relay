@@ -1,8 +1,10 @@
 import json
 import os
 import stat
+import subprocess
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,6 +22,19 @@ def test_a_bare_pid_from_the_old_script_is_read_as_this_machine(tmp_path):
     record = pidfile.read(tmp_path)
     assert record.pid == os.getpid() and record.host == pidfile.this_host()
     assert pidfile.state(record) == "running"
+
+
+def test_an_exited_process_nobody_reaps_is_not_running():
+    # Relay's parent after relay start exits is PID 1, which in a container often never reaps it.
+    parent = subprocess.Popen([sys.executable, "-c", "import os, time\npid = os.fork()\nif pid == 0:\n    os._exit(0)\n"
+                               "print(pid, flush=True)\ntime.sleep(60)"], stdout=subprocess.PIPE, text=True)
+    try:
+        pid = int(parent.stdout.readline())
+        time.sleep(0.5)
+        assert not pidfile.alive(pid)
+    finally:
+        parent.kill()
+        parent.wait()
 
 
 def test_a_reused_pid_is_stale(tmp_path):

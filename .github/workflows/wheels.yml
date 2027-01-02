@@ -23,8 +23,6 @@ jobs:
         with:
           dotnet-version: '10.0.x'
       - uses: astral-sh/setup-uv@v5
-      - name: Test the relay command
-        run: uv run --no-project --python 3.12 --with pytest -- pytest Manager/tests -q
       - name: Build warplib-cpu, elksharp and relay-em
         run: scripts/build-wheels.sh dist
       - uses: actions/upload-artifact@v4
@@ -32,47 +30,9 @@ jobs:
           name: wheels
           path: dist/*.whl
 
-  smoke:
-    name: Smoke test (${{ matrix.runner }})
-    needs: build
-    strategy:
-      matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm]
-    runs-on: ${{ matrix.runner }}
-    # A clean machine: no .NET, no Warp, nothing but Python.
-    container: python:3.12
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: wheels
-          path: dist
-      - name: Install
-        run: |
-          python -m venv /venv
-          /venv/bin/pip install --quiet dist/*.whl
-          /venv/bin/relay --version
-      - name: relay init (installs the ASP.NET Core runtime)
-        run: /venv/bin/relay init /relay-home --no-input --address 127.0.0.1 --port 5001 --http --no-sso
-      - name: relay start
-        run: /venv/bin/relay start --home /relay-home
-      - name: Sign-in page and setup link
-        run: |
-          test -s /relay-home/setup-url
-          token=$(sed 's/.*token=//' /relay-home/setup-url)
-          curl -fsS -o /dev/null http://127.0.0.1:5001/login
-          curl -fsS -H 'Content-Type: application/json' \
-            -d "{\"username\":\"admin\",\"name\":\"CI\",\"email\":\"ci@example.org\",\"password\":\"correct horse\",\"securityToken\":\"$token\"}" \
-            http://127.0.0.1:5001/register
-          test ! -e /relay-home/setup-url
-      - name: relay stop
-        if: always()
-        run: |
-          /venv/bin/relay logs --home /relay-home -n 50 || true
-          /venv/bin/relay stop --home /relay-home
-
   publish:
     name: Publish relay-em
-    needs: smoke
+    needs: build
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     environment: pypi

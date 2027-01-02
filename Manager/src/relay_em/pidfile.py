@@ -72,11 +72,24 @@ def alive(pid: int) -> bool:
         pass
     try:
         os.kill(pid, 0)
-        return True
     except ProcessLookupError:
         return False
     except PermissionError:
         return True
+    # An exited process whose parent doesn't reap it (a container's PID 1 often doesn't) still answers signals.
+    return not _zombie(pid)
+
+
+def _zombie(pid: int) -> bool:
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+        return stat[stat.rindex(")") + 2:].startswith("Z")
+    except (OSError, ValueError):
+        pass
+    try:
+        return subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.startswith("Z")
+    except OSError:
+        return False
 
 
 def state(record: PidRecord | None) -> str:

@@ -119,7 +119,10 @@ def stop(home: Path, timeout: float = 90) -> None:
                 os.kill(record.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
+        deadline = time.monotonic() + 10
         while pidfile.alive(record.pid):
+            if time.monotonic() > deadline:
+                raise ManagerError(f"Relay (PID {record.pid}) survived SIGKILL; check it with: ps -p {record.pid}")
             time.sleep(0.2)
     pidfile.remove(home)
     print("Relay stopped.")
