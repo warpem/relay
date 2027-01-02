@@ -29,17 +29,17 @@ public class UiHealpix : UiFieldBase
     public override Type ViewType => typeof(UiHealpixView);
 
     /// <summary>
+    /// Coarsest order offered in the dropdown. RELION jobs set this to 1, as RELION has no 60° sampling.
+    /// </summary>
+    public int MinOrder { get; init; } = 0;
+
+    /// <summary>
     /// Creates a new HEALPix order selection field with the specified properties
     /// </summary>
     /// <param name="cliName">Command-line argument name (e.g., "healpix_order" or "auto_local_healpix_order")</param>
     /// <param name="label">Display label in the UI (e.g., "Angular sampling" or "Local searches from angular sampling")</param>
     /// <param name="helpText">Optional tooltip text explaining HEALPix usage in this context</param>
     /// <param name="isAdvanced">Whether this is an advanced option (typically false as angular sampling is a critical parameter)</param>
-    /// <summary>
-    /// Coarsest order offered in the dropdown. RELION jobs set this to 1, as RELION has no 60° sampling.
-    /// </summary>
-    public int MinOrder { get; init; } = 0;
-
     public UiHealpix(string cliName, string label, string helpText = "", bool isAdvanced = false)
         : base(cliName, label, helpText, isAdvanced)
     {

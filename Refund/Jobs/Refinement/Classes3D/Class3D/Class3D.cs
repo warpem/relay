@@ -947,6 +947,27 @@ public class Class3D : RelionJob, IClusterJob, IPooledJob, IPoolStatus
                                     : $"mpirun -n {NProcesses} relion_refine_mpi");
 
     /// <summary>
+    /// Converts the angular and offset search parameters in <paramref name="result"/> from the UI's conventions to
+    /// RELION's, as the RELION GUI does: the HEALPix order is given before adaptive oversampling (one lower),
+    /// the offset step is doubled, and helical angular ranges become Gaussian sigmas,
+    /// which the GUI only passes for global searches.
+    /// </summary>
+    /// <param name="result">Arguments as composed by the base class.</param>
+    public Dictionary<string, string> ApplySamplingArguments(Dictionary<string, string> result)
+    {
+        result["healpix_order"] = RelionSampling.ToCliHealpixOrder(HealpixOrder).ToString(CultureInfo.InvariantCulture);
+
+        RelionSampling.ConvertOffsetStep(result);
+
+        if (!DoAlignment || AlignmentType == Class3DAlignmentType.Local)
+            RelionSampling.RemoveHelicalSigmas(result);
+        else
+            RelionSampling.ConvertHelicalSigmas(result);
+
+        return result;
+    }
+
+    /// <summary>
     /// Composes the command-line arguments for the RELION 3D classification job.
     /// This method builds a comprehensive dictionary of parameter name-value pairs
     /// that will be passed to the RELION command-line program.
@@ -968,27 +989,6 @@ public class Class3D : RelionJob, IClusterJob, IPooledJob, IPoolStatus
     /// Like other RelionJob subclasses, this implementation follows a consistent pattern of
     /// parameter handling, making it easier to maintain across the codebase.
     /// </remarks>
-    /// <summary>
-    /// Converts the angular and offset search parameters in <paramref name="result"/> from the UI's conventions to
-    /// RELION's, as the RELION GUI does: the HEALPix order is given before adaptive oversampling (one lower),
-    /// the offset step is doubled, and helical angular ranges become Gaussian sigmas,
-    /// which the GUI only passes for global searches.
-    /// </summary>
-    /// <param name="result">Arguments as composed by the base class.</param>
-    public Dictionary<string, string> ApplySamplingArguments(Dictionary<string, string> result)
-    {
-        result["healpix_order"] = RelionSampling.ToCliHealpixOrder(HealpixOrder).ToString(CultureInfo.InvariantCulture);
-
-        RelionSampling.ConvertOffsetStep(result);
-
-        if (!DoAlignment || AlignmentType == Class3DAlignmentType.Local)
-            RelionSampling.RemoveHelicalSigmas(result);
-        else
-            RelionSampling.ConvertHelicalSigmas(result);
-
-        return result;
-    }
-
     public override Dictionary<string, string> ComposeCommandArguments()
     {
         // Start with base arguments from RelionJob, IClusterJob

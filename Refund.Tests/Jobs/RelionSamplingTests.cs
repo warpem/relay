@@ -46,7 +46,7 @@ public class RelionSamplingTests
     [InlineData(15f, 5f)]
     [InlineData(9f, 3f)]
     [InlineData(120f, 30f)] // GUI caps the range at 90°
-    [InlineData(-1f, -1f)]  // "no prior"
+    [InlineData(-1f, 0f)]   // GUI clamps negative ranges to 0
     [InlineData(0f, 0f)]
     public void HelicalRange_BecomesSigma(float range, float sigma) =>
         Assert.Equal(sigma, RelionSampling.ToCliSigma(range), 4);
@@ -153,7 +153,7 @@ public class RelionSamplingTests
 
         var args = job.ComposeCommandArguments();
 
-        Assert.Equal("-1", args["sigma_rot"]);
+        Assert.Equal("0", args["sigma_rot"]);
         Assert.Equal("5", args["sigma_tilt"]);
         Assert.Equal("3", args["sigma_psi"]);
     }

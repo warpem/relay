@@ -43,11 +43,12 @@ public static class RelionSampling
     public static decimal ToCliOffsetStep(decimal pixels) => pixels * (decimal)Math.Pow(2, Oversampling);
 
     /// <summary>
-    /// Converts a helical angular search range in degrees to the sigma of <c>--sigma_rot/tilt/psi</c>. Negative
-    /// values mean "no prior" and are passed on unchanged; ranges are capped at <see cref="MaxHelicalRange"/>.
+    /// Converts a helical angular search range in degrees to the sigma of <c>--sigma_rot/tilt/psi</c>. As in the
+    /// RELION GUI, the range is clamped to 0..<see cref="MaxHelicalRange"/> first, so a negative range (no local
+    /// search) becomes sigma 0.
     /// </summary>
     public static float ToCliSigma(float range) =>
-        range < 0 ? range : Math.Min(range, MaxHelicalRange) / 3f;
+        Math.Clamp(range, 0f, MaxHelicalRange) / 3f;
 
     public static string Format(decimal value) => value.ToString("0.######", CultureInfo.InvariantCulture);
 
