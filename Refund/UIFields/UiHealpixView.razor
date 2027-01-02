@@ -11,12 +11,17 @@
 
 @code
 {
-    private IReadOnlyList<SelectOption<string>> Options => Enumerable.Range(0, (FieldDescriptionT?.MaxOrder ?? 9) + 1)
-        .Select(order => new SelectOption<string> { Text = UiHealpix.Angle(order), Value = order.ToString() }).ToArray();
+    private IReadOnlyList<SelectOption<string>> Options =>
+        Enumerable.Range(MinOrder, MaxOrder - MinOrder + 1)
+                  .Select(order => new SelectOption<string> { Text = UiHealpix.Angle(order), Value = order.ToString() }).ToArray();
 
     private UiHealpix FieldDescriptionT => FieldDescription as UiHealpix;
 
+    private int MinOrder => FieldDescriptionT?.MinOrder ?? 0;
+
+    private int MaxOrder => FieldDescriptionT?.MaxOrder ?? 9;
+
     private string ValueT => ((int)EditingValue).ToString();
 
-    private Task SetValueTAsync(string value) => SetValueAsync(value == null ? 0 : int.Parse(value));
+    private Task SetValueTAsync(string value) => SetValueAsync(value == null ? MinOrder : int.Parse(value));
 }

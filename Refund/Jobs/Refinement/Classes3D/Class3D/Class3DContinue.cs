@@ -4,6 +4,7 @@ using Refund.DataModel.ReadOnly;
 using Refund.JobExecution;
 using Refund.JobResources;
 using Refund.UIFields;
+using Refund.Utils;
 using Warp.Tools;
 
 namespace Refund.Jobs.Refinement.Classes3D.Class3D;
@@ -142,9 +143,10 @@ public class Class3DContinue : Class3D
         // Alignment parameters
         if (!DoAlignment)
             result["skip_align"] = "";
-        result["healpix_order"] = Math.Max(1, HealpixOrder - 1).ToString(CultureInfo.InvariantCulture);
         result["offset_range"] = OffsetRange.ToString(CultureInfo.InvariantCulture);
-        result["offset_step"] = (OffsetSampling * 2).ToString(CultureInfo.InvariantCulture);
+        result["offset_step"] = OffsetSampling.ToString(CultureInfo.InvariantCulture);
+        // HEALPix order before oversampling, doubled offset step
+        ApplySamplingArguments(result);
         if (AllowCoarserSampling)
             result["allow_coarser_sampling"] = "";
         if (AlignmentType == Class3DAlignmentType.Local)
