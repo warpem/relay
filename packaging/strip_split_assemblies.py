@@ -35,11 +35,12 @@ def main(app: Path, wheels: list[Path]) -> None:
     kept = reachable({"Relay"}, SPLIT_ROOTS)
     removed = everything - kept
 
-    assemblies = {}
+    assemblies, native = {}, []
     for key, entry in target.items():
         if key.split("/")[0] in removed:
             for asset in entry.get("runtime", {}):
                 assemblies[PurePosixPath(asset).name] = key
+            native += [*entry.get("native", {}), *entry.get("runtimeTargets", {}), *entry.get("resources", {})]
     shipped = set()
     for wheel in wheels:
         with zipfile.ZipFile(wheel) as archive:
@@ -48,9 +49,15 @@ def main(app: Path, wheels: list[Path]) -> None:
     if missing:
         sys.exit(f"error: no wheel ships {', '.join(missing)}, which Relay would then lack")
 
-    for name in assemblies:
-        for suffix in ("", ".pdb", ".xml"):
-            (app / (Path(name).stem + (suffix or ".dll"))).unlink(missing_ok=True)
+    files = [Path(name).stem + suffix for name in assemblies for suffix in (".dll", ".pdb", ".xml", ".dll.config")]
+    files += native
+    for file in files:
+        (app / file).unlink(missing_ok=True)
+    # No copy of them may stay anywhere in Relay's wheel: legal keeps GPL binaries out of it.
+    names = {PurePosixPath(file).name for file in files}
+    left = sorted(str(f.relative_to(app)) for f in app.rglob("*") if f.is_file() and f.name in names)
+    if left:
+        sys.exit(f"error: files of split-out assemblies remain in {app}: {', '.join(left)}")
     for key in [k for k in target if k.split("/")[0] in removed]:
         del target[key]
         deps["libraries"].pop(key, None)
