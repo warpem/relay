@@ -1,3 +1,4 @@
+using Refund.Utils;
 using System.Collections.ObjectModel;
 using System.Text;
 using System.Text.Json;
@@ -684,35 +685,7 @@ public sealed class QueueRepository
             ["Local"] = _localQueue.ToJson(),
             ["Cluster"] = new JsonArray(queues)
         };
-        string json = document.ToJsonString(_jsonOptions);
-        string directory = Path.GetDirectoryName(_statePath);
-        if (!string.IsNullOrEmpty(directory))
-            Directory.CreateDirectory(directory);
-
-        string temporaryPath =
-            $"{_statePath}.tmp.{Environment.ProcessId}.{Guid.NewGuid():N}";
-        try
-        {
-            using (var stream = new FileStream(
-                       temporaryPath,
-                       FileMode.CreateNew,
-                       FileAccess.Write,
-                       FileShare.None,
-                       4096,
-                       FileOptions.WriteThrough))
-            {
-                byte[] bytes = Encoding.UTF8.GetBytes(json);
-                stream.Write(bytes);
-                stream.Flush(flushToDisk: true);
-            }
-
-            File.Move(temporaryPath, _statePath, overwrite: true);
-        }
-        finally
-        {
-            if (File.Exists(temporaryPath))
-                File.Delete(temporaryPath);
-        }
+        DurableFile.Write(_statePath, Encoding.UTF8.GetBytes(document.ToJsonString(_jsonOptions)));
     }
 
     private static ExecutionQueuePolicy PolicyFor(JobQueue queue)

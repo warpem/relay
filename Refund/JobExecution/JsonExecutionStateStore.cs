@@ -1,3 +1,4 @@
+using Refund.Utils;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -68,44 +69,19 @@ public sealed class JsonExecutionStateStore : IExecutionStateStore
         document["Version"] = FormatVersion;
     }
 
-    public async Task SaveAsync(
+    public Task SaveAsync(
         ExecutionCoordinatorSnapshot snapshot,
         CancellationToken cancellationToken)
     {
         string json = JsonSerializer.Serialize(
             new ExecutionStateDocument(FormatVersion, snapshot), _options);
         if (json == _lastDocument)
-            return;
+            return Task.CompletedTask;
 
-        string directory = Path.GetDirectoryName(_path);
-        if (!string.IsNullOrEmpty(directory))
-            Directory.CreateDirectory(directory);
-
-        string temporaryPath = $"{_path}.tmp.{Environment.ProcessId}.{Guid.NewGuid():N}";
-        try
-        {
-            await using (var stream = new FileStream(
-                             temporaryPath,
-                             FileMode.CreateNew,
-                             FileAccess.Write,
-                             FileShare.None,
-                             4096,
-                             FileOptions.Asynchronous | FileOptions.WriteThrough))
-            {
-                byte[] bytes = Encoding.UTF8.GetBytes(json);
-                await stream.WriteAsync(bytes, cancellationToken);
-                await stream.FlushAsync(cancellationToken);
-                stream.Flush(flushToDisk: true);
-            }
-
-            File.Move(temporaryPath, _path, overwrite: true);
-            _lastDocument = json;
-        }
-        finally
-        {
-            if (File.Exists(temporaryPath))
-                File.Delete(temporaryPath);
-        }
+        cancellationToken.ThrowIfCancellationRequested();
+        DurableFile.Write(_path, Encoding.UTF8.GetBytes(json));
+        _lastDocument = json;
+        return Task.CompletedTask;
     }
 
     private sealed record ExecutionStateDocument(

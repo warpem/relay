@@ -222,8 +222,7 @@ public class Project : RelayBase
             try
             {
                 var space = new Space { Project = this };
-                var spaceJson = JsonNode.Parse(File.ReadAllText(path))
-                    ?? throw new InvalidDataException("Space file contains no JSON object.");
+                var spaceJson = Refund.Services.Core.Repositories.DataRepository.ReadDocument(path);
                 space.ReadFromJson(spaceJson, users);
 
                 if (space.Id < 0)

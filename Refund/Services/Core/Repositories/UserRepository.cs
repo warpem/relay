@@ -1,3 +1,5 @@
+using Refund.Utils;
+using System.Text;
 using System.Collections.ObjectModel;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -213,10 +215,6 @@ public class UserRepository : IDisposable
     /// </summary>
     private void SaveUsers()
     {
-        var directoryPath = Path.GetDirectoryName(_usersPath);
-        if (!string.IsNullOrWhiteSpace(directoryPath) && !Directory.Exists(directoryPath))
-            Directory.CreateDirectory(directoryPath);
-
         var usersJson = new JsonObject();
         usersJson["Users"] = new JsonArray(_users.Select(u =>
         {
@@ -225,7 +223,7 @@ public class UserRepository : IDisposable
             return writer;
         }).ToArray<JsonNode>());
 
-        File.WriteAllText(_usersPath, usersJson.ToJsonString(_jsonOptions));
+        DurableFile.Write(_usersPath, Encoding.UTF8.GetBytes(usersJson.ToJsonString(_jsonOptions)));
     }
 
     /// <summary>

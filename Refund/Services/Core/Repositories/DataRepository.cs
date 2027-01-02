@@ -1,3 +1,4 @@
+using Refund.Utils;
 using System.Collections.ObjectModel;
 using System.Text;
 using System.Text.Json;
@@ -135,17 +136,13 @@ public class DataRepository : IDisposable
 
     private void LoadProjects(ReadOnlyCollection<User> users)
     {
-        if (!File.Exists(_projectsPath))
+        if (!DurableFile.ExistsWithBackup(_projectsPath))
         {
             _logger.Information("No previous project data found at {ProjectsPath}", Path.GetFullPath(_projectsPath));
             return;
         }
 
-        var projectsString = File.ReadAllText(_projectsPath);
-        var projectsNode = JsonNode.Parse(projectsString);
-
-        if (projectsNode == null)
-            throw new Exception($"Couldn't parse JSON from {Path.GetFullPath(_projectsPath)}");
+        var projectsNode = ReadDocument(_projectsPath);
 
         if (projectsNode["Projects"] != null)
         {
@@ -251,27 +248,14 @@ public class DataRepository : IDisposable
         }
     }
 
-    private static void WriteDocument(string path, string document)
-    {
-        var directoryPath = Path.GetDirectoryName(path);
-        if (!string.IsNullOrWhiteSpace(directoryPath) && !Directory.Exists(directoryPath))
-            Directory.CreateDirectory(directoryPath);
+    // The previous version stays as a backup that loading falls back to.
+    private static void WriteDocument(string path, string document) =>
+        DurableFile.Write(path, Encoding.UTF8.GetBytes(document), keepBackup: true);
 
-        string tempPath = $"{path}.{Guid.NewGuid():N}.tmp";
-        try
-        {
-            // Encode once: small text-writer buffers turn a space save into many
-            // network round trips on SSHFS.
-            File.WriteAllBytes(tempPath, Encoding.UTF8.GetBytes(document));
-            File.Move(tempPath, path, true);
-        }
-        catch
-        {
-            if (File.Exists(tempPath))
-                File.Delete(tempPath);
-            throw;
-        }
-    }
+    /// <summary>A space or project file's JSON, restored from its backup if it can't be read.</summary>
+    internal static JsonNode ReadDocument(string path) =>
+        DurableFile.ReadWithBackup(path, text =>
+            JsonNode.Parse(text) ?? throw new InvalidDataException($"{path} contains no JSON object."));
 
     internal void SaveSpaceImmediately(Space space)
     {
@@ -419,7 +403,7 @@ public class DataRepository : IDisposable
         lock (_saveLock)
         {
             // Verify the space file exists
-            if (!File.Exists(spacePath))
+            if (!DurableFile.ExistsWithBackup(spacePath))
                 throw new Exception($"Space file not found at {spacePath}");
             
             // Get the directory containing the space file
@@ -428,9 +412,7 @@ public class DataRepository : IDisposable
                 throw new Exception("Invalid space path: cannot determine root directory");
 
             // Load the space from the file
-            var spaceJson = JsonNode.Parse(File.ReadAllText(spacePath));
-            if (spaceJson == null)
-                throw new Exception("Failed to parse space file: invalid JSON");
+            var spaceJson = ReadDocument(spacePath);
             
             var space = new Space
             {
