@@ -141,6 +141,48 @@ public class ClusterQueueBatchTests
     }
 
     [Theory]
+    [InlineData("alice")]
+    [InlineData("a.lice_b-2")]
+    [InlineData("alice@example.org")]
+    [InlineData("")]
+    public void SubstituteUsername_AcceptsShellSafeNames(string username) =>
+        Assert.Equal($"ssh {username}@login", ClusterQueue.SubstituteUsername("ssh {{ username }}@login", username));
+
+    [Theory]
+    [InlineData("a;touch x")]
+    [InlineData("$(id)")]
+    [InlineData("a b")]
+    [InlineData("-oProxyCommand")]
+    [InlineData("a'b")]
+    public void SubstituteUsername_RefusesNamesThatCouldInjectShellSyntaxOrOptions(string username) =>
+        Assert.Throws<InvalidOperationException>(() => ClusterQueue.SubstituteUsername("ssh {{ username }}@login", username));
+
+    [Fact]
+    public void SubstituteUsername_IgnoresTheNameWhenTheTemplateDoesNotUseIt() =>
+        Assert.Equal("squeue --me", ClusterQueue.SubstituteUsername("squeue --me", "a;b"));
+
+    [Fact]
+    public async Task UnsafeUsernameNeverReachesTheShell()
+    {
+        string marker = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName());
+        var queue = new ClusterQueue
+        {
+            SchedulerType = ClusterScheduler.Custom,
+            SendCommmandTemplate = "echo {{ username }} {{ command }}",
+            SubmitJobTemplate = "echo 1 {{ script_path_abs }}",
+            StatusJobTemplate = "printf RUNNING",
+            JobStatusParseTemplateRunning = "RUNNING"
+        };
+        string username = $"x; touch {marker}";
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => queue.SubmitScript("/tmp/script.sh", username: username));
+        var observation = await queue.ObserveReceipt("123", username);
+
+        Assert.NotEqual(BackendObservationKind.Running, observation.Kind);
+        Assert.False(File.Exists(marker));
+    }
+
+    [Theory]
     [InlineData("123\n456\n", new[] { "123", "456" })]
     [InlineData("123\r\n456\r\n", new[] { "123", "456" })]
     [InlineData("  789  \n\n1011\n", new[] { "789", "1011" })]

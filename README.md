@@ -191,6 +191,7 @@ The script template is a shell script submitted to your scheduler for each job. 
 | `{{ gpu_memory_gb }}` | GPU memory in GB |
 | `{{ run_directory }}` | Job working directory |
 | `{{ std_out }}` / `{{ std_err }}` | Paths for stdout/stderr logs |
+| `{{ username }}` | Relay username of whoever queued the job |
 
 #### Module blocks
 
@@ -322,12 +323,14 @@ Single braces such as `{status}` are Flux's own format fields and pass through R
 
 | Template | Variable | Purpose |
 |---|---|---|
-| **Send command** | `{{ command }}` | How to run a command on the cluster host, e.g. `ssh user@host {{ command }}` |
-| **Submit job** | `{{ script_path_abs }}` | How to submit the generated script, e.g. `sbatch {{ script_path_abs }}` |
+| **Send command** | `{{ command }}`, `{{ username }}` | How to run a command on the cluster host, e.g. `ssh {{ username }}@host {{ command }}` |
+| **Submit job** | `{{ script_path_abs }}`, `{{ username }}` | How to submit the generated script, e.g. `sbatch {{ script_path_abs }}` |
 | **Status job** | `{{ job_id }}` | How to check a job's state; output must be parseable by Relay's status patterns |
 | **Abort job** | `{{ job_id }}` | How to cancel a single job, e.g. `scancel {{ job_id }}` |
 | **List jobs** *(GPU worker pools only)* | — | Lists running jobs as `<id>,<state>` one per line; use a comma separator (not quoted) so state survives a remote SSH hop |
 | **Cancel many jobs** *(GPU worker pools only)* | `{{ job_ids }}` | Cancels a batch of jobs at once |
+
+`{{ username }}` is the Relay username of whoever queued the job; with SSO, that is the name the provider reports. Because these templates run in a shell, a job is refused if the template uses `{{ username }}` and the name contains anything other than letters, digits, `.`, `_`, `@` and `-`, or starts with `-`.
 
 ## Project structure
 

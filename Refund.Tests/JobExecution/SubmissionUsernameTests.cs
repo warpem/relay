@@ -17,11 +17,11 @@ public class SubmissionUsernameTests
         string root = Path.Combine(Path.GetTempPath(), "relay-username-" + Guid.NewGuid());
         var job = new Note
         {
-            Id = 1, Space = new Space { RootDirectory = root }, SubmittedByUsername = "alice$1"
+            Id = 1, Space = new Space { RootDirectory = root }, SubmittedByUsername = "alice.b-1"
         };
         var queue = new ClusterQueue
         {
-            SubmitJobTemplate = "test '{{ username }}' = 'alice$1' && printf 'Submitted batch job 123'"
+            SubmitJobTemplate = "test '{{ username }}' = 'alice.b-1' && printf 'Submitted batch job 123'"
         };
         var coordinator = new ExecutionCoordinator([
             new ExecutionQueuePolicy(1, ExecutionBackendKind.ExternalScheduler,
@@ -51,7 +51,7 @@ public class SubmissionUsernameTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task ManagerAndWorkerScriptsExpandUsernameLiterally(bool worker)
+    public async Task ManagerAndWorkerScriptsReceiveSubmittingUsername(bool worker)
     {
         JobRegistry.EnsurePopulated();
         string root = Path.Combine(Path.GetTempPath(), "relay-username-script-" + Guid.NewGuid());
@@ -64,17 +64,17 @@ public class SubmissionUsernameTests
             {
                 var job = new MotionAndCTF2D
                 {
-                    Id = 1, Space = space, SubmittedByUsername = "alice$1", UseWorkerPool = true, PoolQueueId = 1
+                    Id = 1, Space = space, SubmittedByUsername = "alice.b-1", UseWorkerPool = true, PoolQueueId = 1
                 };
                 script = queue.BuildWorkerScript("worker", SinglePool.Definition(job).GetResourceValues(root),
                     [], Path.Combine(root, "worker.sh"));
             }
             else
             {
-                var job = new Note { Id = 1, Space = space, SubmittedByUsername = "alice$1" };
+                var job = new Note { Id = 1, Space = space, SubmittedByUsername = "alice.b-1" };
                 script = await queue.PrepareAndWriteScript(job, Guid.NewGuid());
             }
-            Assert.StartsWith("# user=alice$1\n", await File.ReadAllTextAsync(script));
+            Assert.StartsWith("# user=alice.b-1\n", await File.ReadAllTextAsync(script));
         }
         finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
     }

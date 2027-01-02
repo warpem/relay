@@ -126,6 +126,27 @@ public sealed class ClusterStatusPollIntervalTests : IDisposable
     }
 
     [Fact]
+    public async Task WithInterval_UsersShareAListingUnlessTheSendCommandNamesThem()
+    {
+        ClusterQueue.StatusPollInterval = TimeSpan.FromMinutes(5);
+        string list = Counted("list", "1,RUNNING\\n");
+        ClusterQueue Sent(string sendTemplate)
+        {
+            var queue = Queue(list);
+            queue.SendCommmandTemplate = sendTemplate;
+            return queue;
+        }
+
+        await Sent("{{ command }}").ObserveReceipt("1", "alice");
+        await Sent("{{ command }}").ObserveReceipt("1", "bob");
+        Assert.Equal(1, Runs("list"));
+
+        await Sent("true {{ username }}; {{ command }}").ObserveReceipt("1", "alice");
+        await Sent("true {{ username }}; {{ command }}").ObserveReceipt("1", "bob");
+        Assert.Equal(3, Runs("list"));
+    }
+
+    [Fact]
     public async Task WithInterval_CancellationIsNeverDeferred()
     {
         ClusterQueue.StatusPollInterval = TimeSpan.FromMinutes(5);

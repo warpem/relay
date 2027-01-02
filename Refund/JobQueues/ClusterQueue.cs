@@ -30,6 +30,26 @@ public sealed class ClusterQueue : JobQueue
     /// </summary>
     public static TimeSpan StatusPollInterval { get; set; } = TimeSpan.Zero;
 
+    private static readonly Regex UsernamePlaceholder = new("{{\\s*username\\s*}}", RegexOptions.Compiled);
+    private static readonly Regex ShellSafeUsername = new("^([A-Za-z0-9._@][A-Za-z0-9._@-]*)?$", RegexOptions.Compiled);
+
+    /// <summary>
+    /// Replaces <c>{{ username }}</c> in a template that a shell will run. Usernames can come from an SSO provider
+    /// that lets people choose them, so one that could carry shell syntax or a command-line option is refused
+    /// rather than quoted: quoting would change what the template means, e.g. inside <c>ssh "{{ username }}@host"</c>.
+    /// </summary>
+    internal static string SubstituteUsername(string template, string username)
+    {
+        if (string.IsNullOrEmpty(template) || !UsernamePlaceholder.IsMatch(template))
+            return template;
+        username ??= string.Empty;
+        if (!ShellSafeUsername.IsMatch(username))
+            throw new InvalidOperationException(
+                $"The username \"{username}\" can't be used in cluster commands: it may only contain letters, digits, " +
+                "'.', '_', '@' and '-', and may not start with '-'.");
+        return UsernamePlaceholder.Replace(template, _ => username);
+    }
+
     [RelayProperty]
     public ClusterScheduler SchedulerType { get; set; } = ClusterScheduler.Slurm;
 
@@ -143,10 +163,9 @@ public sealed class ClusterQueue : JobQueue
         if (string.IsNullOrWhiteSpace(SubmitJobTemplate))
             throw new InvalidOperationException($"Queue \"{Alias}\" has no submission command.");
 
-        string command = SubmitJobTemplate.ReplaceRegex(
-            "{{\\s*script_path_abs\\s*}}",
-            scriptPath)
-            .ReplaceRegex("{{\\s*username\\s*}}", username ?? string.Empty);
+        string command = SubstituteUsername(
+            SubmitJobTemplate.ReplaceRegex("{{\\s*script_path_abs\\s*}}", scriptPath),
+            username);
         string output = await ExecuteOnCluster(command, username);
         onRawOutput?.Invoke(output);
         return ParseClusterJobId(output);
@@ -312,6 +331,12 @@ public sealed class ClusterQueue : JobQueue
 
         foreach (var (name, value) in resourceValues)
         {
+            if (name == "username")
+            {
+                result = SubstituteUsername(result, value);
+                continue;
+            }
+
             string pattern = $"{{{{\\s*{Regex.Escape(name)}\\s*}}}}";
             result = Regex.Replace(result, pattern, _ => value);
         }
@@ -487,7 +512,8 @@ public sealed class ClusterQueue : JobQueue
         if (interval <= TimeSpan.Zero)
             return ExecuteOnCluster(command, username);
 
-        string key = string.Join('\n', CustomShell, CustomShellArguments, SendCommmandTemplate, username, command);
+        // Keyed by what actually runs, so users share a listing unless the send command names them.
+        string key = string.Join('\n', CustomShell, CustomShellArguments, SendCommand(command, username));
         while (true)
         {
             long now = Environment.TickCount64;
@@ -553,13 +579,15 @@ public sealed class ClusterQueue : JobQueue
         }
     }
 
+    // The command as the send command template wraps it, e.g. in ssh to a login node.
+    private string SendCommand(string command, string username) =>
+        string.IsNullOrWhiteSpace(SendCommmandTemplate)
+            ? command
+            : SubstituteUsername(SendCommmandTemplate, username).ReplaceRegex("{{\\s*command\\s*}}", command);
+
     private async Task<string> ExecuteClusterCommand(string command, string username)
     {
-        string fullCommand = string.IsNullOrWhiteSpace(SendCommmandTemplate)
-            ? command
-            : SendCommmandTemplate
-                .ReplaceRegex("{{\\s*username\\s*}}", username ?? string.Empty)
-                .ReplaceRegex("{{\\s*command\\s*}}", command);
+        string fullCommand = SendCommand(command, username);
         using var process = new Process();
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
 
