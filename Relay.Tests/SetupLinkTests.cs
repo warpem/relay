@@ -50,6 +50,22 @@ public class SetupLinkTests
     }
 
     [Fact]
+    public async Task UsernamesAreCheckedOnTheServerWithoutSpendingTheToken()
+    {
+        await using var h = await Harness.StartAsync();
+        await h.Link.IssueAsync(h.Services, NullLogger.Instance);
+        var url = File.ReadAllText(h.Link.FilePath).Trim();
+        var token = Uri.UnescapeDataString(url[(url.IndexOf("?token=", StringComparison.Ordinal) + "?token=".Length)..]);
+
+        var refused = await h.RegisterAsync("x;touch y", token);
+        Assert.Equal(HttpStatusCode.BadRequest, refused.StatusCode);
+        Assert.Empty(h.Manager.Users);
+
+        var created = await h.RegisterAsync("admin", token);
+        Assert.Equal(HttpStatusCode.OK, created.StatusCode);
+    }
+
+    [Fact]
     public async Task EachStartInvalidatesTheEarlierLinks()
     {
         await using var h = await Harness.StartAsync();

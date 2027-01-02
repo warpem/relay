@@ -1,4 +1,5 @@
-﻿using Microsoft.AspNetCore.Authentication;
+﻿using System.ComponentModel.DataAnnotations;
+using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Mvc;
 using Refund.DataModel;
@@ -110,6 +111,18 @@ public class AuthenticationController : ControllerBase
     {
         try
         {
+            // This controller isn't an [ApiController], so the request's annotations are checked here. Validate before
+            // using the token, so a rejected form doesn't spend it.
+            var invalid = new List<ValidationResult>();
+            if (request == null || !Validator.TryValidateObject(request, new ValidationContext(request), invalid, validateAllProperties: true))
+            {
+                return BadRequest(new RegistrationResponse
+                {
+                    Success = false,
+                    Message = request == null ? "Missing registration details" : string.Join(" ", invalid.Select(r => r.ErrorMessage))
+                });
+            }
+
             var isFirstUser = !dataManager.Users.Any();
 
             // Every account needs a token; the first one's comes from the setup link Relay issues at startup.
