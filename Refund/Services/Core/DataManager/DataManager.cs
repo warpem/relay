@@ -312,6 +312,8 @@ public partial class DataManager
         // These ensure that data changes are persisted to disk at regular intervals
         _userRepository.StartAutoSave(500);
         _dataRepository.StartAutoSave(500);
+        ClusterQueue.StatusPollInterval = TimeSpan.FromSeconds(
+            Math.Max(0, config.Scheduler?.StatusPollIntervalSeconds ?? 0));
         _queueRepository.StartDaemon(1_000);
     }
 
