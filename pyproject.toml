@@ -1,0 +1,58 @@
+# The relay-em wheel: the relay command, Bakery, and the published Relay application (Manager/src/relay_em/app,
+# filled by scripts/build-wheels.sh). WarpLib and ElkSharp come from the warplib-cpu and elksharp wheels.
+# Development: `pip install -e .` and RELAY_APP_DIR pointing at a Relay build such as bin/debug.
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "relay-em"
+description = "Relay: cryo-EM data processing workflows in the browser"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+dynamic = ["version", "dependencies"]
+
+[project.scripts]
+relay = "relay_em.cli:main"
+bakery = "bakery:cli"
+
+[project.urls]
+Homepage = "https://github.com/warpem/relay"
+
+[tool.hatch.metadata.hooks.custom]
+path = "packaging/hatch_build.py"
+# Bakery's; scripts/build-wheels.sh adds exact warplib-cpu and elksharp pins.
+dependencies = [
+    "cmap>=0.5.0",
+    "einops>=0.8.0",
+    "h3>=4.0.0a0",
+    "lxml>=5.3.0",
+    "matplotlib>=3.10.0",
+    "mrcfile>=1.5.3",
+    "numpy>=2.2.1",
+    "pydantic>=2.10.5",
+    "scikit-image>=0.24.0",
+    "scipy>=1.15.1",
+    "starfile>=0.5.11",
+    "tifffile>=2024.8.30",
+    "imagecodecs>=2024.9.22",
+    "typer>=0.15.1",
+    "imodmodel>=0.0.15",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["Manager/src/relay_em", "Bakery/src/bakery"]
+artifacts = ["Manager/src/relay_em/app/**"]
+
+[tool.hatch.build.targets.wheel.hooks.custom]
+path = "packaging/hatch_build.py"
+
+[tool.hatch.build.targets.sdist]
+only-include = ["Manager/src", "Bakery/src", "packaging", "pyproject.toml", "README.md", "LICENSE"]
+
+[tool.pytest.ini_options]
+testpaths = ["Manager/tests", "Bakery/tests"]
+pythonpath = ["Manager/src", "Bakery/src"]

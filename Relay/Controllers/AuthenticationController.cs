@@ -20,6 +20,7 @@ public class AuthenticationController : ControllerBase
     private readonly IHttpContextAccessor httpContextAccessor;
     private readonly DataManager dataManager;
     private readonly SecurityTokenService tokenService;
+    private readonly SetupLink setupLink;
 
     /// <summary>
     /// Gets the current HTTP context from the accessor.
@@ -29,12 +30,14 @@ public class AuthenticationController : ControllerBase
     public AuthenticationController(SsoConfiguration sso,
                                     IHttpContextAccessor httpContextAccessor,
                                     DataManager dataManager,
-                                    SecurityTokenService tokenService)
+                                    SecurityTokenService tokenService,
+                                    SetupLink setupLink)
     {
         this.sso = sso;
         this.httpContextAccessor = httpContextAccessor;
         this.dataManager = dataManager;
         this.tokenService = tokenService;
+        this.setupLink = setupLink;
     }
 
     /// <summary>
@@ -109,17 +112,14 @@ public class AuthenticationController : ControllerBase
         {
             var isFirstUser = !dataManager.Users.Any();
 
-            // First user on a fresh install doesn't need a token; all others do
-            if (!isFirstUser)
+            // Every account needs a token; the first one's comes from the setup link Relay issues at startup.
+            if (!await tokenService.ValidateAndUseToken(request.SecurityToken))
             {
-                if (!await tokenService.ValidateAndUseToken(request.SecurityToken))
+                return BadRequest(new RegistrationResponse
                 {
-                    return BadRequest(new RegistrationResponse
-                    {
-                        Success = false,
-                        Message = "Invalid or expired security token"
-                    });
-                }
+                    Success = false,
+                    Message = "Invalid or expired security token"
+                });
             }
 
             // Check for existing username
@@ -151,6 +151,8 @@ public class AuthenticationController : ControllerBase
                 PasswordHash = Refund.DataModel.User.HashPassword(request.Password),
                 Role = isFirstUser ? UserRole.Admin : UserRole.User
             });
+            if (isFirstUser)
+                setupLink.Delete();
 
             return Ok(new RegistrationResponse 
             { 

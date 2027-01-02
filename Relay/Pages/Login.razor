@@ -67,13 +67,10 @@
                                          Required="true"
                                          TextInputType="TextInputType.Password"/>
 
-                        @if (!_isFirstUser)
-                        {
-                            <RelayTextInput @bind-Value="_registrationModel.SecurityToken"
-                                             Label="Security Token"
-                                             Required="true"
-                                             AutoComplete="off" />
-                        }
+                        <RelayTextInput @bind-Value="_registrationModel.SecurityToken"
+                                         Label="@(_isFirstUser ? "Setup token" : "Security Token")"
+                                         Required="true"
+                                         AutoComplete="off" />
 
                         <div class="button-row">
                             @if (!_isFirstUser)

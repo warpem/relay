@@ -66,21 +66,17 @@ public sealed class ManagedRunnerProcessTests
             string pidFile = Path.Combine(directory, "payload.pid");
             string script = Path.Combine(directory, "payload.sh");
             await File.WriteAllTextAsync(script, $"echo $$ > '{pidFile}'\nexec sleep 30\n");
-            runner.StartInfo = new ProcessStartInfo
-            {
-                FileName = Path.Combine(AppContext.BaseDirectory,
-                    OperatingSystem.IsWindows() ? "Relay.Runner.exe" : "Relay.Runner"),
-                UseShellExecute = false,
-                ArgumentList =
-                {
-                    "--control-handle", control.GetClientHandleAsString(),
-                    "--ready-handle", ready.GetClientHandleAsString(),
-                    "--script", script,
-                    "--working-directory", directory,
-                    "--stdout", Path.Combine(directory, "stdout"),
-                    "--stderr", Path.Combine(directory, "stderr")
-                }
-            };
+            runner.StartInfo = ManagedExecutionHost.RunnerStartInfo();
+            foreach (var argument in new[]
+                     {
+                         "--control-handle", control.GetClientHandleAsString(),
+                         "--ready-handle", ready.GetClientHandleAsString(),
+                         "--script", script,
+                         "--working-directory", directory,
+                         "--stdout", Path.Combine(directory, "stdout"),
+                         "--stderr", Path.Combine(directory, "stderr")
+                     })
+                runner.StartInfo.ArgumentList.Add(argument);
             launched = runner.Start();
             control.DisposeLocalCopyOfClientHandle();
             ready.DisposeLocalCopyOfClientHandle();

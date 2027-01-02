@@ -2,64 +2,56 @@
 
 Relay is a web-based platform for cryo-EM data processing workflows. It provides a visual interface for building, running, and monitoring computational pipelines that process electron microscopy data — from raw micrographs through to 3D reconstructions.
 
-## Prerequisites
+## Install
 
-- [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)
-- Python 3.10+ (for the Bakery visualization package)
-
-## Clone
+Relay runs on one Linux host (x86-64 or ARM64) and sends the heavy processing to your cluster, or to the host's own
+GPUs. On that host, with Python 3.10 or newer:
 
 ```bash
-git clone --recurse-submodules https://github.com/warpem/relay.git
-cd relay
+python3 -m venv ~/relay-venv
+~/relay-venv/bin/pip install relay-em
+~/relay-venv/bin/relay init     # address, port, HTTPS, sign-in; installs the .NET runtime if it's missing
+~/relay-venv/bin/relay start    # prints the link that creates the administrator account
 ```
 
-If you already cloned without `--recurse-submodules`:
+`pipx install relay-em` or `uv tool install relay-em` work as well. No administrator rights are needed. The processing
+tools themselves (Warp, IMOD, AreTomo2, RELION, ...) are installed on the compute nodes separately.
 
-```bash
-git submodule update --init --recursive
-```
+relay-em (MIT) installs two packages with it, at exactly the versions it was built against: warplib-cpu (GPL-3.0,
+built from [Warp](https://github.com/warpem/warp)) and elksharp (EPL-2.0, built from
+[ElkSharp](https://github.com/warpem/elksharp)).
 
-## Build
+## The relay command
 
-```bash
-dotnet build
-```
+| Command | What it does |
+|---|---|
+| `relay init [folder]` | Sets up Relay's folder: address, port, certificate, single sign-on, .NET runtime |
+| `relay start [--port N]` | Starts Relay in the background and waits until it's ready |
+| `relay run [--port N]` | Runs Relay in the foreground, for job scripts, containers and systemd |
+| `relay stop`, `relay restart`, `relay status` | |
+| `relay logs [-f]` | Shows Relay's log |
+| `relay update [--version X]` | Stops Relay, copies its state files to `backups/`, installs the new version |
+| `relay service install [--user]` | Writes a systemd unit |
 
-To publish a deployment using the installed .NET 10 runtime:
+Relay's folder is `~/relay` unless `--home` or `RELAY_HOME` names another. It holds `relay.json`, Relay's state files
+and its logs.
 
-```bash
-dotnet publish Relay -c Release -o publish/
-```
-
-The solution includes `Relay.Runner`, a standalone console supervisor for managed jobs.
-The standard build and publish automatically include its executable, DLL, and runtime files
-alongside Relay. Deploy the complete output directory; the runner needs no separate service or
-configuration. It depends only on the .NET runtime, with no web or scientific-library dependencies.
-
-## Install Bakery (visualization)
-
-Bakery generates plots and thumbnails for job results. Install it into a Python environment:
-
-```bash
-pip install -e Bakery
-```
-
-Ensure the `bakery` command is on your `PATH` when running Relay.
+If a space can't be loaded, for example because its file system isn't mounted, Relay refuses to start and names the
+project and space folder. `relay start --drop-unloadable-spaces` starts without those spaces and removes them from
+their projects when the projects are saved next.
 
 ## Configure
 
-Relay loads configuration from two sources:
-
-1. **Built-in defaults** — `Relay/appsettings.json` (ships with the application)
-2. **Local overrides** — `relay.json` in the working directory (your site-specific settings)
-
-### Authentication
-
-Relay keeps its own user accounts unless `relay.json` names an OpenID Connect provider for single sign-on:
+`relay init` writes `relay.json`; queues and user accounts are set up in the browser.
 
 ```json
 {
+  "Server": {
+    "Address": "0.0.0.0",
+    "Port": 5001,
+    "Certificate": "/etc/relay/relay.example.org.pem",
+    "CertificateKey": "/etc/relay/relay.example.org.key"
+  },
   "Sso": {
     "Authority": "https://sso.example.org/realms/cryoem",
     "ClientId": "relay"
@@ -67,69 +59,37 @@ Relay keeps its own user accounts unless `relay.json` names an OpenID Connect pr
 }
 ```
 
-`Authority` is the provider's issuer URL. Register Relay there as a public client with the redirect URI
-`https://<relay address>/sso-callback`.
+- `Certificate` is a `.pem` file with its key in `CertificateKey`, or a `.pfx` bundle with `CertificatePassword`.
+  Without it, Relay serves plain HTTP.
+- `Sso` replaces Relay's own accounts with sign-in through an OpenID Connect provider. `Authority` is the provider's
+  issuer URL. Register Relay there as a public client with the redirect URI `https://<relay address>/sso-callback`.
+- Environment variables and command-line options override `relay.json`, e.g. `Server__Port=5002`.
 
-## Run
+## Build from source
 
-From your project directory (where `relay.json` lives):
-
-```bash
-dotnet /path/to/publish/Relay.dll
-```
-
-Or during development:
+You need the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0), Python 3.10 or newer and
+[uv](https://docs.astral.sh/uv/).
 
 ```bash
-dotnet run --project Relay
+git clone --recurse-submodules https://github.com/warpem/relay.git
+cd relay
+dotnet build
 ```
 
-`dotnet Relay.dll` listens on ASP.NET Core's default, `http://localhost:5000`; `dotnet run` uses
-`http://localhost:5001` from `Relay/Properties/launchSettings.json`. To choose the address, set `Urls`
-(or a `Kestrel` endpoint) in `relay.json`, or the `ASPNETCORE_URLS` environment variable.
+If you already cloned without `--recurse-submodules`, run `git submodule update --init --recursive`.
 
-If any space cannot be loaded (for example, because its filesystem is unavailable or its file is corrupt), Relay refuses to start and reports the project and space path. Restore access to the space before restarting.
-
-To intentionally recover by dropping spaces that cannot be loaded, run:
+To run the build with the `relay` command, install this folder into a Python environment and point the command at
+the build:
 
 ```bash
-dotnet /path/to/publish/Relay.dll --drop-unloadable-spaces
-# During development:
-dotnet run --project Relay -- --drop-unloadable-spaces
+pip install -e .
+RELAY_APP_DIR=$PWD/bin/debug relay start --home /tmp/relay-dev
 ```
 
-This logs each dropped space and starts with the remaining spaces. Subsequent project saves persist the removals in the projects file.
+`dotnet run --project Relay` works as well and listens on `http://localhost:5001`.
 
-## Deploy (Linux server)
-
-A management script is provided at `scripts/relay.sh`. It expects an environment file at `~/relay/relay.env` (or the path in `$RELAY_ENV_FILE`).
-
-Create `~/relay/relay.env`:
-
-```bash
-RELAY_HOME="$HOME/relay"
-RELAY_PORT=5001
-RELAY_CERT_PATH="/path/to/cert.pfx"
-RELAY_CERT_PASSWORD="your-password"
-
-# Module system (if using Lmod)
-LMOD_INIT="/path/to/lmod/init/bash"
-CONDA_MODULE="miniconda3"
-CONDA_ENV="relay"
-
-# .NET and Warp native libraries
-DOTNET_ROOT="/path/to/dotnet"
-WARP_LIB_PATH="/path/to/warp/native/libs"
-```
-
-Then:
-
-```bash
-scripts/relay.sh start    # Start in background
-scripts/relay.sh stop     # Stop gracefully
-scripts/relay.sh status   # Check if running
-scripts/relay.sh restart  # Stop + start
-```
+`scripts/build-wheels.sh dist/` builds the three wheels from this checkout, including warplib-cpu and elksharp from
+the submodules, as the releases and our own deployments do.
 
 ## Configure a cluster queue
 
@@ -369,10 +329,12 @@ Single braces such as `{status}` are Flux's own format fields and pass through R
 | `Relay/` | ASP.NET Blazor Server application (entry point) |
 | `Refund/` | Core library: data model, job definitions, services |
 | `Bakery/` | Python package for generating visualizations |
+| `Manager/` | The `relay` command (Python package `relay_em`) |
+| `packaging/` | Wheel build helpers used by `scripts/build-wheels.sh` |
 | `Warp/` | Submodule: Warp cryo-EM processing library |
 | `ElkSharp/` | Submodule: graph layout engine for workflow diagrams |
 | `Emoji/` | Submodule: Fluent UI emoji assets |
-| `scripts/` | Deployment and management scripts |
+| `scripts/` | Build and development scripts |
 
 ## License
 

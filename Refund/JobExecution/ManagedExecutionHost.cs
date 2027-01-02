@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO.Pipes;
+using System.Runtime.InteropServices;
 using Relay.Runner;
 
 namespace Refund.JobExecution;
@@ -220,15 +221,7 @@ public sealed class ManagedExecutionHost
         string controlHandle,
         string readyHandle)
     {
-        var info = new ProcessStartInfo
-        {
-            FileName = Path.Combine(AppContext.BaseDirectory,
-                OperatingSystem.IsWindows() ? "Relay.Runner.exe" : "Relay.Runner"),
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            WorkingDirectory = Path.GetTempPath()
-        };
-
+        var info = RunnerStartInfo();
         Add(info, "control-handle", controlHandle);
         Add(info, "ready-handle", readyHandle);
         Add(info, "script", scriptPath);
@@ -240,6 +233,29 @@ public sealed class ManagedExecutionHost
         var process = new Process { StartInfo = info };
         process.Start();
         return process;
+    }
+
+    /// <summary>
+    /// Runs Relay.Runner.dll on the dotnet host of the runtime Relay itself runs on, so the runner has no
+    /// platform-specific launcher and one published Relay serves every platform. In a framework-dependent install the
+    /// runtime folder is &lt;dotnet root&gt;/shared/Microsoft.NETCore.App/&lt;version&gt;/.
+    /// </summary>
+    internal static ProcessStartInfo RunnerStartInfo()
+    {
+        var root = Path.GetFullPath(Path.Combine(RuntimeEnvironment.GetRuntimeDirectory(), "..", "..", ".."));
+        var dotnet = Path.Combine(root, OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet");
+        if (!File.Exists(dotnet))
+            throw new InvalidOperationException($"Relay.Runner needs the dotnet host, which isn't at {dotnet}.");
+
+        var info = new ProcessStartInfo
+        {
+            FileName = dotnet,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            WorkingDirectory = Path.GetTempPath()
+        };
+        info.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "Relay.Runner.dll"));
+        return info;
     }
 
     private static void Add(ProcessStartInfo info, string name, string value)

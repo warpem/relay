@@ -28,7 +28,18 @@ static extern uint umask(uint mask);
 if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
     umask(0x007);
 
-var builder = WebApplication.CreateBuilder(args);
+// A published Relay finds its web assets next to Relay.dll wherever it is started; relay.json, state and logs stay in
+// the working directory. Development runs keep ASP.NET's default so static web assets resolve from the project.
+var development = string.Equals(Environment.GetEnvironmentVariable("ASPNETCORE_ENVIRONMENT")
+                                ?? Environment.GetEnvironmentVariable("DOTNET_ENVIRONMENT"), "Development",
+                                StringComparison.OrdinalIgnoreCase);
+var builder = WebApplication.CreateBuilder(new WebApplicationOptions
+{
+    Args = args,
+    ContentRootPath = development || !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("ASPNETCORE_CONTENTROOT"))
+        ? null
+        : AppContext.BaseDirectory
+});
 
 // Configure Serilog for file logging with automatic routing by source context
 var timestamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
@@ -55,15 +66,16 @@ if (builder.Environment.IsDevelopment())
     IdentityModelEventSource.ShowPII = true;
 }
 
-// Set up configuration based on environment
-builder.Configuration.SetBasePath(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location)!)
-       .AddJsonFile(builder.Environment.IsDevelopment() ? "appsettings.Development.json" : "appsettings.json")
-       .AddJsonFile(Path.Combine(Directory.GetCurrentDirectory(), "relay.json"), optional: true, reloadOnChange: true)
-       .Build();
+// appsettings.json < relay.json < environment < command line
+RelaySettings.AddSources(builder.Configuration, Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location)!,
+                         Directory.GetCurrentDirectory(), builder.Environment.IsDevelopment(), args);
 
 // Parse command-line arguments using CommandLineParser
 Cli cli = new();
 Parser.Default.ParseArguments<Cli>(args).WithParsed(x => cli = x);
+
+// Address, port and certificate from relay.json's "Server" section and --port
+ServerEndpoint.Configure(builder, cli.Port);
 
 // Register core ASP.NET services
 builder.Services.AddRazorPages();
@@ -101,6 +113,7 @@ builder.Services.AddHostedService(sp => sp.GetRequiredService<Refund.Services.St
 // SecurityTokenService manages security tokens for user registration
 builder.Services.AddSingleton<SecurityTokenService>();
 builder.Services.AddHostedService<SecurityTokenService>();
+builder.Services.AddSingleton(new SetupLink(Directory.GetCurrentDirectory()));
 
 // PersonalAccessTokenService stores PATs used to authenticate agents over MCP.
 // Register once and reuse the same instance as the hosted service so there is a single store.
@@ -223,6 +236,22 @@ builder.Services.AddMcpServer()
 
 // Build the application
 var app = builder.Build();
+
+// Once requests are accepted: the first-account link while there are no accounts, then the line the relay command
+// waits for.
+app.Lifetime.ApplicationStarted.Register(() =>
+{
+    var logger = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("Relay");
+    try
+    {
+        app.Services.GetRequiredService<SetupLink>().IssueAsync(app.Services, logger).GetAwaiter().GetResult();
+    }
+    catch (Exception ex)
+    {
+        logger.LogError(ex, "Couldn't issue the setup link");
+    }
+    logger.LogInformation(SetupLink.ReadyMessage);
+});
 
 // Stop the execution loop and supervised processes during graceful shutdown.
 app.Lifetime.ApplicationStopping.Register(() =>

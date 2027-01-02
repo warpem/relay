@@ -246,6 +246,7 @@ public class SsoTests
             builder.Services.AddSingleton(sso);
             builder.Services.AddSingleton(relayConfig);
             builder.Services.AddSingleton<SecurityTokenService>();
+            builder.Services.AddSingleton(new SetupLink(h._directory));
             builder.Services.AddHttpContextAccessor();
             builder.Services.AddControllers().AddApplicationPart(typeof(AuthenticationController).Assembly);
             builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)

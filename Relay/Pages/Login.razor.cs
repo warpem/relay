@@ -28,6 +28,12 @@ public partial class Login : IAsyncDisposable
     /// </summary>
     [SupplyParameterFromQuery(Name = "error")]
     public string? Error { get; set; }
+
+    /// <summary>
+    /// The first-account token from the setup link Relay logs and `relay start` prints.
+    /// </summary>
+    [SupplyParameterFromQuery(Name = "token")]
+    public string? Token { get; set; }
     
     /// <summary>
     /// Navigation manager for handling client-side navigation and redirects after authentication.
@@ -90,12 +96,11 @@ public partial class Login : IAsyncDisposable
         if (isAuthenticated)
             NavigationManager.NavigateTo("/");
 
+        // The first account, or anyone following a link with a registration token, starts on the registration form.
         _isFirstUser = !DataManager.Users.Any();
-        if (_isFirstUser)
-        {
-            _isRegistering = true;
-            _registrationModel.SecurityToken = "------"; // Placeholder to pass client validation; server skips token check for first user
-        }
+        _isRegistering = _isFirstUser || !string.IsNullOrEmpty(Token);
+        if (!string.IsNullOrEmpty(Token))
+            _registrationModel.SecurityToken = Token;
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)

@@ -19,4 +19,15 @@ public sealed class CliTests
         var options = Assert.IsType<Parsed<Cli>>(result).Value;
         Assert.Equal(recover, options.DropUnloadableSpaces);
     }
+
+    [Fact]
+    public void ThePortOptionIsOptional()
+    {
+        using var parser = new Parser(settings => settings.HelpWriter = null);
+        Assert.Null(Assert.IsType<Parsed<Cli>>(parser.ParseArguments<Cli>([])).Value.Port);
+
+        string[] args = ["--port", "5002"];
+        _ = new ConfigurationBuilder().AddCommandLine(args).Build();
+        Assert.Equal(5002, Assert.IsType<Parsed<Cli>>(parser.ParseArguments<Cli>(args)).Value.Port);
+    }
 }

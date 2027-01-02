@@ -7,10 +7,11 @@ Bakery is a Python CLI tool that produces SVG/PNG figures embedded in Relay job 
 
 ## Installation
 
+Bakery ships inside the `relay-em` package, which installs the `bakery` command next to `relay`. For development,
+install the repository root into a Python environment:
+
 ```bash
-conda create -n bakery python=3.12
-conda activate bakery
-pip install ./Bakery
+pip install -e .
 ```
 
 ## Usage

@@ -227,3 +227,7 @@ Relay/wwwroot/js/volstar.js
 
 # local review notes (not tracked)
 docs/superpowers/2026-07-15-relion-pool-class3d-review.md
+
+# Filled by scripts/build-wheels.sh
+Manager/src/relay_em/app/
+/dist/

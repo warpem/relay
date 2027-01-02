@@ -4,7 +4,8 @@
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>disable</Nullable>
-    <UseAppHost>true</UseAppHost>
+    <!-- Relay starts Relay.Runner.dll with its own dotnet host (ManagedExecutionHost.RunnerStartInfo). -->
+    <UseAppHost>false</UseAppHost>
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Refund" />

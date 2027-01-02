@@ -106,8 +106,8 @@ Relay is a platform for cryo-EM data processing workflows with these key compone
 - `ClusterQueue`: Templates and scheduler protocol; `Managed` uses a supervised host process.
 - `Relay.Runner`: Standalone console project with only .NET runtime dependencies. Owns the
   control-pipe protocol and process supervision; `Refund` references it for the shared protocol
-  and live process-group helpers. Normal SDK build/publish includes its executable and runtime
-  files beside Relay. `ManagedExecutionHost` launches that sibling executable directly.
+  and live process-group helpers. Build/publish puts `Relay.Runner.dll` beside Relay (no apphost);
+  `ManagedExecutionHost.RunnerStartInfo` runs it with the dotnet host of Relay's own runtime.
 - Managed admission is strict FIFO among dependency-ready attempts. Reruns create new attempts.
 - Managed runners stop on ownership-channel EOF. Restart interrupts the old attempt and releases
   its reservation; do not adopt, probe, or kill saved PIDs, or block admission waiting for them.
@@ -128,6 +128,20 @@ Relay is a platform for cryo-EM data processing workflows with these key compone
   replacements off; longer-lived and preempted (Slurm PREEMPTED) ones give their submission back.
 - See `docs/superpowers/specs/2026-09-06-unified-job-execution-design.md` for the contract and
   `docs/execution-review-2026-09-13.md` for review findings, corrections, and accepted boundaries.
+
+## Distribution
+
+- Three wheels, built from one checkout by `scripts/build-wheels.sh`: `relay-em` (MIT: Relay published
+  framework-dependent without apphosts, the `relay` command in `Manager/src/relay_em`, Bakery), `warplib-cpu`
+  (GPL-3.0, `Warp/scripts/build-warplib-wheel.sh`) and `elksharp` (EPL-2.0, `ElkSharp/scripts/build-wheel.sh`).
+  Legal requires GPL binaries to stay out of non-GPL packages, so `packaging/strip_split_assemblies.py` removes
+  everything only WarpLib/ElkSharp bring in; `ExternalAssemblies` (a module initializer) loads it from
+  `RELAY_ASSEMBLY_PATH`, which the `relay` command sets. relay-em pins the other two exactly.
+- Relay's settings: `appsettings.json` < `relay.json` (working directory = Relay's home) < environment < command
+  line (`RelaySettings`). `Server` (address, port, certificate) and `--port` configure Kestrel (`ServerEndpoint`);
+  `Sso` configures sign-in. With no accounts, `SetupLink` issues the first-account token and writes `setup-url`;
+  Relay logs "Relay is ready" afterwards, which `relay start` waits for.
+- Don't call Warp's native code (libNativeAcceleration) from Relay's process: installed Relay doesn't have it.
 
 ## Resource Types
 
