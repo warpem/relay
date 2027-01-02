@@ -4,61 +4,8 @@ from pathlib import Path
 import mrcfile
 import matplotlib.pyplot as plt
 from ..image_utils import process_image_for_visualization
+from ..particle_coordinates import read_particle_coordinates
 from ..map_preview import project_z, draw_map_preview
-
-
-def parse_star_file_coordinates(star_file: Path) -> np.ndarray:
-    """
-    Parse RELION STAR file to extract particle coordinates.
-    
-    Returns:
-        Array of coordinates with shape (N, 3) where columns are [X, Y, Z]
-    """
-    coordinates = []
-    
-    with open(star_file, 'r') as f:
-        lines = f.readlines()
-    
-    # Find the data section
-    in_data_section = False
-    header_map = {}
-    
-    for line in lines:
-        line = line.strip()
-        
-        if line.startswith('data_'):
-            in_data_section = False
-            continue
-            
-        if line.startswith('loop_'):
-            in_data_section = True
-            continue
-            
-        if in_data_section and line.startswith('_'):
-            # Parse header to find coordinate columns
-            parts = line.split()
-            column_name = parts[0]
-            column_index = len(header_map)
-            
-            if 'rlnCoordinateX' in column_name:
-                header_map['x'] = column_index
-            elif 'rlnCoordinateY' in column_name:
-                header_map['y'] = column_index
-            elif 'rlnCoordinateZ' in column_name:
-                header_map['z'] = column_index
-                
-        elif in_data_section and not line.startswith('_') and line:
-            # Parse data line
-            parts = line.split()
-            if len(parts) > max(header_map.values()) if header_map else False:
-                x = float(parts[header_map.get('x', 0)])
-                y = float(parts[header_map.get('y', 1)])
-                z = float(parts[header_map.get('z', 2)])
-                coordinates.append([x, y, z])
-    
-    result = np.array(coordinates) if coordinates else np.empty((0, 3))
-    print(f"Loaded {len(result)} particles from {star_file}")
-    return result
 
 
 def plot_ts_template_match_job_card(
@@ -92,7 +39,7 @@ def plot_ts_template_match_job_card(
         tomogram_slice = np.mean(tomogram[z_min:z_max], axis=0)
         
         # Parse particle coordinates from STAR file
-        coordinates = parse_star_file_coordinates(star_file)
+        coordinates = read_particle_coordinates(star_file)
         
         # Normalize tomogram like in C# code (following lines 784-791)
         # Calculate mean and std from central quarter for normalization
