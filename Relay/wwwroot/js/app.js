@@ -20,5 +20,21 @@ window.exampleLogin = {
         }
 
         return true;
+    },
+
+    // From the browser, not the server: the address the browser uses (a proxy, an ssh tunnel) may not reach Relay
+    // from its own machine.
+    registerViaFetch: async function (registration) {
+        const response = await fetch("/register", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(registration),
+            credentials: "include"
+        });
+        try {
+            return await response.json();
+        } catch {
+            return { success: false, message: null };
+        }
     }
 };

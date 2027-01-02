@@ -121,7 +121,6 @@ builder.Services.AddSingleton<PersonalAccessTokenService>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<PersonalAccessTokenService>());
 
 // Register utility services
-builder.Services.AddScoped<HttpClient>();
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddSingleton(typeof(UniqueIdGeneratorService<>));
 builder.Services.AddBlazoredLocalStorage();

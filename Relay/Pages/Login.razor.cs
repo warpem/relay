@@ -56,12 +56,6 @@ public partial class Login : IAsyncDisposable
     public IHttpContextAccessor HttpContextAccessor { get; set; }
     
     /// <summary>
-    /// HTTP client for making API requests to the registration endpoint.
-    /// </summary>
-    [Inject]
-    public HttpClient HttpClient { get; set; }
-    
-    /// <summary>
     /// Data manager for checking whether any users exist (fresh install detection).
     /// </summary>
     [Inject]
@@ -197,23 +191,17 @@ public partial class Login : IAsyncDisposable
             _isLoading = true;
             _errorMessage = null;
 
-            var response = await HttpClient.PostAsJsonAsync(NavigationManager.BaseUri + "register", _registrationModel);
-
-            if (response.IsSuccessStatusCode)
+            var result = await JsRuntime.InvokeAsync<RegistrationResponse>("exampleLogin.registerViaFetch", _registrationModel);
+            if (result?.Success == true)
             {
-                var result = await response.Content.ReadFromJsonAsync<RegistrationResponse>();
-                if (result?.Success == true)
-                {
-                    _ = ToastService.ShowSuccessToastAsync("Registration successful! You can now log in.");
-                    _isRegistering = false;
-                    // Pre-fill the login form with the registration username
-                    _loginModel.Username = _registrationModel.Username;
-                    return;
-                }
+                _ = ToastService.ShowSuccessToastAsync("Registration successful! You can now log in.");
+                _isRegistering = false;
+                // Pre-fill the login form with the registration username
+                _loginModel.Username = _registrationModel.Username;
+                return;
             }
 
-            var error = await response.Content.ReadFromJsonAsync<RegistrationResponse>();
-            _errorMessage = error?.Message ?? "Registration failed. Please try again.";
+            _errorMessage = result?.Message ?? "Registration failed. Please try again.";
         }
         catch (Exception ex)
         {

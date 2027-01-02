@@ -26,12 +26,6 @@ public partial class LeftBar : ComponentBase, IDisposable
     private const string LastBrowsedFolderKey = "fileBrowser.lastFolder";
 
     /// <summary>
-    /// HTTP client for making requests to the server.
-    /// </summary>
-    [Inject]
-    public HttpClient HttpClient { get; set; }
-
-    /// <summary>
     /// Navigation manager for handling client-side navigation.
     /// </summary>
     [Inject]
