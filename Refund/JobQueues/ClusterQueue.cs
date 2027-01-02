@@ -147,7 +147,7 @@ public sealed class ClusterQueue : JobQueue
             "{{\\s*script_path_abs\\s*}}",
             scriptPath)
             .ReplaceRegex("{{\\s*username\\s*}}", username ?? string.Empty);
-        string output = await ExecuteOnCluster(command);
+        string output = await ExecuteOnCluster(command, username);
         onRawOutput?.Invoke(output);
         return ParseClusterJobId(output);
     }
@@ -187,7 +187,7 @@ public sealed class ClusterQueue : JobQueue
         }
     }
 
-    public async Task<BackendObservation> ObserveReceipt(string receiptId)
+    public async Task<BackendObservation> ObserveReceipt(string receiptId, string username = "")
     {
         if (IsManaged)
             throw new InvalidOperationException("Managed execution is observed by relay-runner.");
@@ -205,7 +205,7 @@ public sealed class ClusterQueue : JobQueue
         {
             try
             {
-                if (ParseActiveReceipts(await QueryCluster(ListJobsTemplate))
+                if (ParseActiveReceipts(await QueryCluster(ListJobsTemplate, username))
                         .TryGetValue(receiptId, out var listed) && IsSettledObservation(listed))
                     return listed;
             }
@@ -220,7 +220,7 @@ public sealed class ClusterQueue : JobQueue
         try
         {
             active = ParseBackendObservation(await QueryCluster(
-                ReplaceJobId(StatusJobTemplate, receiptId)));
+                ReplaceJobId(StatusJobTemplate, receiptId), username));
         }
         catch (Exception exception)
         {
@@ -247,7 +247,7 @@ public sealed class ClusterQueue : JobQueue
         try
         {
             terminal = ParseBackendObservation(await QueryCluster(
-                ReplaceJobId(terminalTemplate, receiptId)));
+                ReplaceJobId(terminalTemplate, receiptId), username));
         }
         catch (Exception exception)
         {
@@ -269,7 +269,7 @@ public sealed class ClusterQueue : JobQueue
             : terminal;
     }
 
-    public async Task CancelReceipt(string receiptId)
+    public async Task CancelReceipt(string receiptId, string username = "")
     {
         if (IsManaged)
             throw new InvalidOperationException("Managed execution is canceled through relay-runner.");
@@ -278,7 +278,7 @@ public sealed class ClusterQueue : JobQueue
         if (string.IsNullOrWhiteSpace(AbortJobTemplate))
             throw new InvalidOperationException($"Queue \"{Alias}\" has no cancellation command.");
 
-        await ExecuteOnCluster(ReplaceJobId(AbortJobTemplate, receiptId));
+        await ExecuteOnCluster(ReplaceJobId(AbortJobTemplate, receiptId), username);
     }
 
     internal BackendObservation ParseBackendObservation(string output) =>
@@ -373,7 +373,8 @@ public sealed class ClusterQueue : JobQueue
     }
 
     public async Task<IReadOnlyDictionary<string, BackendObservation>> ObserveReceipts(
-        IEnumerable<string> receiptIds)
+        IEnumerable<string> receiptIds,
+        string username = "")
     {
         string[] ids = receiptIds
             .Where(id => !string.IsNullOrWhiteSpace(id))
@@ -383,16 +384,16 @@ public sealed class ClusterQueue : JobQueue
             return new Dictionary<string, BackendObservation>();
 
         if (string.IsNullOrWhiteSpace(ListJobsTemplate))
-            return await ObserveReceiptsIndividually(ids);
+            return await ObserveReceiptsIndividually(ids, username);
 
         string output;
         try
         {
-            output = await QueryCluster(ListJobsTemplate);
+            output = await QueryCluster(ListJobsTemplate, username);
         }
         catch
         {
-            return await ObserveReceiptsIndividually(ids);
+            return await ObserveReceiptsIndividually(ids, username);
         }
 
         var active = ParseActiveReceipts(output);
@@ -402,7 +403,7 @@ public sealed class ClusterQueue : JobQueue
             if (active.TryGetValue(id, out var observation) && IsSettledObservation(observation))
                 observations[id] = observation;
             else
-                observations[id] = await ObserveReceipt(id);
+                observations[id] = await ObserveReceipt(id, username);
         }
 
         return observations;
@@ -428,7 +429,7 @@ public sealed class ClusterQueue : JobQueue
         return result;
     }
 
-    public async Task CancelReceipts(IEnumerable<string> receiptIds)
+    public async Task CancelReceipts(IEnumerable<string> receiptIds, string username = "")
     {
         string[] ids = receiptIds
             .Where(id => !string.IsNullOrWhiteSpace(id))
@@ -439,14 +440,14 @@ public sealed class ClusterQueue : JobQueue
 
         if (string.IsNullOrWhiteSpace(CancelManyJobsTemplate))
         {
-            await Task.WhenAll(ids.Select(CancelReceipt));
+            await Task.WhenAll(ids.Select(id => CancelReceipt(id, username)));
             return;
         }
 
         string command = CancelManyJobsTemplate.ReplaceRegex(
             "{{\\s*job_ids\\s*}}",
             string.Join(" ", ids));
-        await ExecuteOnCluster(command);
+        await ExecuteOnCluster(command, username);
     }
 
     internal string ParseClusterJobId(string output) =>
@@ -480,13 +481,13 @@ public sealed class ClusterQueue : JobQueue
     // Runs a read-only status command, or reuses the result of an identical one that is still in
     // flight or ended less than StatusPollInterval ago. Failures are reused too, so a scheduler
     // that refuses or times out is not asked again on every tick.
-    private Task<string> QueryCluster(string command)
+    private Task<string> QueryCluster(string command, string username)
     {
         TimeSpan interval = StatusPollInterval;
         if (interval <= TimeSpan.Zero)
-            return ExecuteOnCluster(command);
+            return ExecuteOnCluster(command, username);
 
-        string key = string.Join('\n', CustomShell, CustomShellArguments, SendCommmandTemplate, command);
+        string key = string.Join('\n', CustomShell, CustomShellArguments, SendCommmandTemplate, username, command);
         while (true)
         {
             long now = Environment.TickCount64;
@@ -494,7 +495,7 @@ public sealed class ClusterQueue : JobQueue
             if (existing != null && !existing.ExpiredAt(now, interval))
                 return existing.Output.Value;
 
-            var query = new StatusQuery(() => ExecuteOnCluster(command));
+            var query = new StatusQuery(() => ExecuteOnCluster(command, username));
             bool stored = existing == null
                 ? StatusQueries.TryAdd(key, query)
                 : StatusQueries.TryUpdate(key, query, existing);
@@ -534,7 +535,7 @@ public sealed class ClusterQueue : JobQueue
         }
     }
 
-    private async Task<string> ExecuteOnCluster(string command)
+    private async Task<string> ExecuteOnCluster(string command, string username = "")
     {
         var commandGate = ClusterCommandGates.GetOrAdd(
             Id,
@@ -544,7 +545,7 @@ public sealed class ClusterQueue : JobQueue
 
         try
         {
-            return await ExecuteClusterCommand(command);
+            return await ExecuteClusterCommand(command, username);
         }
         finally
         {
@@ -552,11 +553,13 @@ public sealed class ClusterQueue : JobQueue
         }
     }
 
-    private async Task<string> ExecuteClusterCommand(string command)
+    private async Task<string> ExecuteClusterCommand(string command, string username)
     {
         string fullCommand = string.IsNullOrWhiteSpace(SendCommmandTemplate)
             ? command
-            : SendCommmandTemplate.ReplaceRegex("{{\\s*command\\s*}}", command);
+            : SendCommmandTemplate
+                .ReplaceRegex("{{\\s*username\\s*}}", username ?? string.Empty)
+                .ReplaceRegex("{{\\s*command\\s*}}", command);
         using var process = new Process();
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
 
@@ -636,10 +639,11 @@ public sealed class ClusterQueue : JobQueue
         template.ReplaceRegex("{{\\s*job_id\\s*}}", receiptId);
 
     private async Task<IReadOnlyDictionary<string, BackendObservation>> ObserveReceiptsIndividually(
-        IEnumerable<string> receiptIds)
+        IEnumerable<string> receiptIds,
+        string username)
     {
         var pairs = await Task.WhenAll(receiptIds.Select(async id =>
-            new KeyValuePair<string, BackendObservation>(id, await ObserveReceipt(id))));
+            new KeyValuePair<string, BackendObservation>(id, await ObserveReceipt(id, username))));
         return pairs.ToDictionary(pair => pair.Key, pair => pair.Value);
     }
 }
